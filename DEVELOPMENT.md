@@ -38,8 +38,10 @@ the [README](README.md) and under [`docs/`](docs/Home.md).
   Types that hold a key do not show it in `Debug`. Guards, for `TlsMaterial`, `CertSource` and
   `RecipientKey`: `debug_never_leaks_the_key` in `tests/selfsigned.rs` and
   `the_key_is_redacted_in_debug` in `src/envelope.rs`.
-- **`unsafe`:** the library forbids it (`#![forbid(unsafe_code)]`). The binding has one `unsafe`
-  block, in `nettls-py/src/stream.rs`, with its reason written beside it.
+- **`unsafe`:** the library forbids it (`#![forbid(unsafe_code)]`). The binding denies it
+  (`#![deny(unsafe_code)]`) *(0.12.0)* and has one marked exception, the block in
+  `nettls-py/src/stream.rs` that takes over a socket's descriptor, with its reason written
+  beside it.
 - **State on disk is kept in the directories the consumer gives:** the announcer's files, the
   certificate pair and the archive. A peer's state is the consumer's to keep.
 - **The minimum Rust version is `rust-version` in `Cargo.toml`.** CI checks every target with

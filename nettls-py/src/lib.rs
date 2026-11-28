@@ -16,6 +16,9 @@
 //! `nettls_py.sslcontext`, an `ssl.SSLContext` built on it. Rust consumers
 //! drive rustls themselves.
 
+// One marked exception: taking over the socket's descriptor in `stream`.
+#![deny(unsafe_code)]
+
 mod aegis;
 mod announcement;
 mod announcer;

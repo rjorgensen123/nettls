@@ -256,6 +256,7 @@ fn take_socket(sock: &Bound<'_, PyAny>) -> PyResult<TcpStream> {
     }
     // SAFETY: `socket.detach()` hands the descriptor over; the socket object
     // no longer owns or closes it, so this is its only owner.
+    #[allow(unsafe_code)]
     let tcp = TcpStream::from(unsafe { OwnedFd::from_raw_fd(fd) });
     tcp.set_nonblocking(false)?;
     tcp.set_read_timeout(timeout)?;
