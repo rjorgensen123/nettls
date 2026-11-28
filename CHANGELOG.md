@@ -203,6 +203,11 @@ need.
 `tests/corrupted_input.rs` corrupts a valid instance of each kind of input
 nettls reads and requires that every call returns.
 
+### Changed — the guard between docs/API.md and the code looks both ways *(2026-11-28)*
+
+What the code has must be in the document, and what the document declares
+must be in the code.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

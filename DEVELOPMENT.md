@@ -131,11 +131,27 @@ compare.
 
 ## The public surface
 
-**`docs/API.md` is the contract.** Every public name is in it. Guard:
-`every_public_name_is_in_the_contract_docs` in `tests/docs.rs`, which checks that each name
-declared `pub` in `src/` (functions, constants, types, traits and modules) and each name in the
-root's `pub use` lists appears in the document. What the text says about behaviour has no guard:
-it is read against the code.
+**`docs/API.md` is the contract.** Guard:
+`the_api_document_names_what_the_code_has_and_nothing_else` in `tests/docs.rs`. It reads every `.rs`
+file directly under `src/` and the `pub mod` lines of `src/lib.rs`, and checks that each public
+module, function, method, type, constant, enum variant and field is declared in a `rust` block of
+the document or written in backticks in its text, whole: a method as `Type::name`. A field or a
+variant also passes on the name after its `.` or `::`, as in a list of a type's fields. The other
+way, each name a `rust` block declares must be in the code. A public item of a kind the guard does
+not know is listed as it stands, so it fails the test rather than passing. The guard does not see:
+
+- a parameter or return type that changes under the same name;
+- where a function, type, constant or module is named: its bare name in backticks anywhere in the
+  document passes, so the module it stands under is not checked, and a name that equals another
+  backticked word passes;
+- which type a field or variant is named under: its last word in backticks anywhere passes, so one
+  type's list covers another type's field of the same name;
+- an item of another crate re-exported with `pub use`, or a module declared inside a module file:
+  neither is read;
+- whether the Python section matches `nettls-py/`;
+- a name in a table or in prose that the code no longer has.
+
+What the text says about behaviour has no guard: it is read against the code.
 
 **Rust and Python have the same surface.** Anything only one side has is listed with a written
 reason. Guard: `the_python_api_is_the_rust_api` in `nettls-py/tests/surface.rs`.
