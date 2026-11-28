@@ -87,6 +87,18 @@ jobs:
       - name: Test
         run: cargo test --locked --all-targets
 
+      # `--all-targets` leaves out the examples in the doc comments. This builds
+      # them, so an example that no longer compiles fails here.
+      - name: Doc examples
+        run: cargo test --locked --doc
+
+      # A warning from rustdoc is an error: a link that no longer resolves stops
+      # the build instead of becoming a dead link in the published documentation.
+      - name: Documentation (warnings are errors)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --no-deps
+
       # --- The Python binding (0.11.0) ----------------------------------------- #
       #
       # `nettls-py` is this crate, run from Python through PyO3: one implementation,

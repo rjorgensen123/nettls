@@ -605,7 +605,7 @@ impl TlsMaterial {
     }
 
     /// Like [`TlsMaterial::server_config_with_alpn`], with an explicit
-    /// [`TransportPolicy`](crate::transport::TransportPolicy) (0.8.3).
+    /// [`TransportPolicy`] (0.8.3).
     ///
     /// The ALPN list holds at most 16 entries of 1 to 255 bytes each; any
     /// other list is [`TlsError::Params`] *(0.12.0)*.

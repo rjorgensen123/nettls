@@ -204,7 +204,9 @@ reviewer is named in the Reviews section of `README.md` and `docs/Home.md`.
 
 - CI runs, the same in both workflow files:
   - `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`,
-    `cargo test --locked --all-targets` and `cargo package --locked`;
+    `cargo test --locked --all-targets`, `cargo test --locked --doc` for the examples in the doc
+    comments *(0.12.0)*, `cargo doc --locked --no-deps` with `RUSTDOCFLAGS="-D warnings"`
+    *(0.12.0)*, and `cargo package --locked`;
   - for the binding, in a virtual environment with the packages from
     `nettls-py/requirements-ci.txt`:
     `cargo clippy --locked -p nettls-py --all-targets -- -D warnings`,

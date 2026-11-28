@@ -213,6 +213,10 @@ must be in the code.
 `nettls-py` has `#![deny(unsafe_code)]`, with one marked exception: taking
 over a socket's descriptor.
 
+### Changed — CI builds the documentation and its examples *(2026-11-28)*
+
+A warning from rustdoc and an example that no longer compiles now fail CI.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python
