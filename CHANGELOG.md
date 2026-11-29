@@ -217,6 +217,11 @@ over a socket's descriptor.
 
 A warning from rustdoc and an example that no longer compiles now fail CI.
 
+### ⚠ Fixed — a time that cannot be calculated with is an error *(2026-11-29)*
+
+An extreme time could make the crate panic, or answer wrongly without a
+word. `Schedule::next_retry` and `Schedule::status` now return a `Result`.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

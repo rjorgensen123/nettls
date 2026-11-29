@@ -64,10 +64,29 @@ pub const MIN_BETWEEN_ROLLS_S: i64 = DAY_S;
 /// The spread is **symmetric**: it keeps the stated cadence honest — "roughly
 /// every 7 days" is then true — and gives a better worst case, since an
 /// *earlier* rotation gives **more** margin, not less.
+///
+/// Any `issued` is taken. When the drawn time does not fit in an `i64`, it is
+/// [`TlsError::Params`], and only then: the 7 days and the offset are added
+/// together before they are added to `issued` *(0.12.0)*.
 pub fn draw_roll_time(issued: i64) -> Result<i64, TlsError> {
     let span = 2 * SPREAD_DAYS * DAY_S; // ±2 days = 4 days total
     let offset = random_below(span as u64)? as i64 - SPREAD_DAYS * DAY_S;
-    Ok(issued + NOMINAL_AGE_DAYS * DAY_S + offset)
+    roll_time(issued, NOMINAL_AGE_DAYS * DAY_S + offset)
+}
+
+/// The most seconds [`draw_roll_time`] puts the next rotation after `issued`:
+/// 9 days less a second *(0.12.0)*.
+const LATEST_ROLL_AFTER_S: i64 = (NOMINAL_AGE_DAYS + SPREAD_DAYS) * DAY_S - 1;
+
+/// `issued` plus `after` seconds, the time of the next rotation. A sum that
+/// does not fit in an `i64` is [`TlsError::Params`] *(0.12.0)*.
+fn roll_time(issued: i64, after: i64) -> Result<i64, TlsError> {
+    issued.checked_add(after).ok_or_else(|| {
+        TlsError::Params(format!(
+            "the time {issued} cannot be used to schedule the next rotation: {after} seconds \
+             later does not fit in an i64"
+        ))
+    })
 }
 
 /// A uniformly random number in `[0, bound)` from the OS CSPRNG.
@@ -294,14 +313,22 @@ impl Schedule {
     }
 
     /// Has enough time passed since the previous actual rotation?
+    ///
+    /// The answer is right for any `now` and any stored time: the difference
+    /// saturates, and a saturated difference lies on the right side of the
+    /// 24 hours *(0.12.0)*.
     pub fn rate_limit_ok(&self, now: i64) -> bool {
         match self.last_rolled {
             None => true,
-            Some(t) => now - t >= MIN_BETWEEN_ROLLS_S,
+            Some(t) => now.saturating_sub(t) >= MIN_BETWEEN_ROLLS_S,
         }
     }
 
     /// We have switched certificates. Schedules the next round.
+    ///
+    /// A next rotation time that does not fit in an `i64` is
+    /// [`TlsError::Params`] from [`draw_roll_time`], and nothing changes
+    /// *(0.12.0)*.
     pub fn rolled(&mut self, now: i64) -> Result<(), TlsError> {
         // Drawn first: if the draw fails, nothing has changed.
         let attempt_at = draw_roll_time(now)?;
@@ -778,6 +805,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_roll_time_beyond_i64_is_a_params_error_and_rolled_changes_nothing() {
+        // From here on even the earliest draw, 5 days later, is past i64::MAX.
+        for issued in [i64::MAX - 5 * DAY_S + 1, i64::MAX] {
+            let err = draw_roll_time(issued).unwrap_err();
+            assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+            let text = err.to_string();
+            assert!(
+                text.contains(&format!(
+                    "the time {issued} cannot be used to schedule the next rotation: "
+                )),
+                "{text}"
+            );
+            assert!(
+                text.ends_with(" seconds later does not fit in an i64"),
+                "{text}"
+            );
+        }
+        let mut r = Schedule::new(vec!["service".to_string()], 0).unwrap();
+        let err = r.rolled(i64::MAX).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert_eq!(r.state(), &ChainState::Idle { attempt_at: 0 });
+        assert!(r.rate_limit_ok(0), "the time of the last switch was set");
+    }
+
+    #[test]
+    fn a_roll_time_that_fits_is_given_even_at_the_edge_of_i64() {
+        // Every draw from here fits: the latest lands on i64::MAX itself.
+        let issued = i64::MAX - LATEST_ROLL_AFTER_S;
+        for _ in 0..64 {
+            let t = draw_roll_time(issued).unwrap();
+            assert!(t >= issued + 5 * DAY_S, "{t}");
+        }
+        // From here a draw fits when it lands before the nominal 7 days, as
+        // about half do; those are given, not refused.
+        let issued = i64::MAX - NOMINAL_AGE_DAYS * DAY_S + 1;
+        let given = (0..64).filter_map(|_| draw_roll_time(issued).ok()).count();
+        assert!(given > 0, "none of 64 draws that could fit was given");
+    }
+
     // --- the gate: everyone must ack ------------------------------------------ //
 
     #[test]
@@ -846,6 +913,15 @@ mod tests {
         };
         assert!(!r.can_roll(DAY_S - 1));
         assert!(r.can_roll(DAY_S));
+    }
+
+    #[test]
+    fn the_rate_limit_answers_right_for_times_far_apart() {
+        let mut r = Schedule::new(vec!["service".to_string()], 0).unwrap();
+        r.restore_last_rolled(i64::MIN);
+        assert!(r.rate_limit_ok(i64::MAX));
+        r.restore_last_rolled(i64::MAX);
+        assert!(!r.rate_limit_ok(i64::MIN));
     }
 
     // --- the cycle -------------------------------------------------------------- //
@@ -960,39 +1036,63 @@ impl Schedule {
     /// the alarm** — the alarm notifies a human, it does not end the attempt.
     /// If the peer comes back on its own, the rotation goes through without
     /// anyone having done anything (§6.8a, M-7e).
-    pub fn next_retry(&self, now: i64) -> Option<i64> {
+    ///
+    /// The time since the first announcement saturates, which picks the right
+    /// interval for any `now`. When `now` plus the interval does not fit in an
+    /// `i64`, it is [`TlsError::Params`] *(0.12.0)*.
+    pub fn next_retry(&self, now: i64) -> Result<Option<i64>, TlsError> {
         let ChainState::Announced {
             waiting_for,
             first_announced,
         } = &self.state
         else {
-            return None;
+            return Ok(None);
         };
         if waiting_for.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let elapsed = now - first_announced;
-        Some(now + interval_after(elapsed.max(0)))
+        let elapsed = now.saturating_sub(*first_announced);
+        let interval = interval_after(elapsed.max(0));
+        match now.checked_add(interval) {
+            Some(at) => Ok(Some(at)),
+            None => Err(TlsError::Params(format!(
+                "the time {now} cannot be used to schedule the next retry: {interval} seconds \
+                 later does not fit in an i64"
+            ))),
+        }
     }
 
     /// Has the alarm fired?
+    ///
+    /// The answer is right for any `now` and any time of the first
+    /// announcement: the difference saturates, and a saturated difference lies
+    /// on the right side of the 12 hours *(0.12.0)*.
     pub fn alarm(&self, now: i64) -> bool {
         match &self.state {
             ChainState::Announced {
                 waiting_for,
                 first_announced,
-            } => !waiting_for.is_empty() && now - first_announced >= ALARM_AFTER_S,
+            } => !waiting_for.is_empty() && now.saturating_sub(*first_announced) >= ALARM_AFTER_S,
             ChainState::Idle { .. } => false,
         }
     }
 
     /// The status the operator sees. `expires` is the running certificate's expiry.
-    pub fn status(&self, now: i64, expires: i64) -> Status {
-        Status {
+    ///
+    /// When `expires - now` does not fit in an `i64`, it is
+    /// [`TlsError::Params`] *(0.12.0)*.
+    pub fn status(&self, now: i64, expires: i64) -> Result<Status, TlsError> {
+        let seconds_until_stop = expires.checked_sub(now).ok_or_else(|| {
+            TlsError::Params(format!(
+                "the time {now} cannot be used for the countdown to the expiry {expires}: the \
+                 seconds between them do not fit in an i64"
+            ))
+        })?;
+        Ok(Status {
             waiting_for: self.waiting_for().into_iter().map(str::to_string).collect(),
             alarm: self.alarm(now),
-            seconds_until_stop: expires - now,
-        }
+            seconds_until_stop,
+        })
     }
 }
 
@@ -1032,7 +1132,7 @@ mod retry_tests {
         let after_alarm = ALARM_AFTER_S + 5 * 3600;
         assert!(r.alarm(after_alarm));
         assert_eq!(
-            r.next_retry(after_alarm),
+            r.next_retry(after_alarm).unwrap(),
             Some(after_alarm + 3600),
             "the attempts must continue at hourly cadence"
         );
@@ -1048,7 +1148,7 @@ mod retry_tests {
         let (rc, key) = receipt("portal");
         r.acked("portal", &rc, &key, FP).unwrap();
         assert!(!r.alarm(ALARM_AFTER_S), "the alarm must clear on its own");
-        assert!(r.next_retry(ALARM_AFTER_S).is_none());
+        assert!(r.next_retry(ALARM_AFTER_S).unwrap().is_none());
         assert!(r.can_roll(ALARM_AFTER_S));
     }
 
@@ -1059,7 +1159,7 @@ mod retry_tests {
         let r = r();
         let expires = 30 * DAY_S;
         let now = 7 * DAY_S + ALARM_AFTER_S;
-        let s = r.status(now, expires);
+        let s = r.status(now, expires).unwrap();
         assert_eq!(s.seconds_until_stop, expires - now);
         assert!(s.alarm);
         // 30 - 7 days - 12 hours = 22 days and 12 hours (§6.7c).
@@ -1074,6 +1174,7 @@ mod retry_tests {
         r.acked("service", &rc, &key, FP).unwrap();
         let m = r
             .status(ALARM_AFTER_S, 30 * DAY_S)
+            .unwrap()
             .message("gateway")
             .unwrap();
         assert!(m.contains("portal"), "{m}");
@@ -1084,9 +1185,47 @@ mod retry_tests {
         r.acked("portal", &rc, &key, FP).unwrap();
         assert!(
             r.status(ALARM_AFTER_S, 30 * DAY_S)
+                .unwrap()
                 .message("gateway")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_retry_time_beyond_i64_is_a_params_error_and_not_a_panic() {
+        // More than an hour since the announcement: the interval is an hour,
+        // and `now` plus it is one past i64::MAX.
+        let now = i64::MAX - 3599;
+        let err = r().next_retry(now).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(
+            err.to_string().contains(&format!(
+                "the time {now} cannot be used to schedule the next retry: 3600 seconds later \
+                 does not fit in an i64"
+            )),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn the_retry_interval_is_right_when_the_time_since_the_announcement_does_not_fit() {
+        let mut r = r();
+        // Announced at i64::MAX, asked at i64::MIN: the time since is
+        // negative, and the first interval, a minute, applies.
+        r.restore_announced(vec!["service".to_string()], i64::MAX);
+        assert_eq!(r.next_retry(i64::MIN).unwrap(), Some(i64::MIN + 60));
+        // Announced at i64::MIN: far more than an hour has passed.
+        r.restore_announced(vec!["service".to_string()], i64::MIN);
+        assert_eq!(r.next_retry(i64::MAX - 3600).unwrap(), Some(i64::MAX));
+    }
+
+    #[test]
+    fn the_alarm_answers_right_for_times_far_apart() {
+        let mut r = r();
+        r.restore_announced(vec!["service".to_string()], i64::MIN);
+        assert!(r.alarm(i64::MAX));
+        r.restore_announced(vec!["service".to_string()], i64::MAX);
+        assert!(!r.alarm(i64::MIN));
     }
 }
 
@@ -1125,8 +1264,12 @@ pub const MODE1_WARN_DAYS: i64 = 30;
 ///
 /// **At 30 days remaining** — not at 5, and not the moment the certificate
 /// falls. 30 days is enough to obtain a new one without it being urgent (§6.2, M-12).
+///
+/// The answer is right for any `now` and `expires`: the difference saturates,
+/// and a saturated difference lies on the right side of the 30 days
+/// *(0.12.0)*.
 pub fn mode1_should_warn(now: i64, expires: i64) -> bool {
-    expires - now <= MODE1_WARN_DAYS * DAY_S
+    expires.saturating_sub(now) <= MODE1_WARN_DAYS * DAY_S
 }
 
 /// The result of comparing our mode with the peer's.
@@ -1235,6 +1378,18 @@ mod mode_tests {
         assert!(
             mode1_should_warn(expires - 1, expires),
             "and still afterwards"
+        );
+    }
+
+    #[test]
+    fn mode1_warning_answers_right_for_times_far_apart() {
+        assert!(
+            !mode1_should_warn(i64::MIN, i64::MAX),
+            "the expiry is far ahead"
+        );
+        assert!(
+            mode1_should_warn(i64::MAX, i64::MIN),
+            "the expiry is long past"
         );
     }
 
@@ -1639,10 +1794,20 @@ impl Announcer {
     /// know what such work is; it can ask.
     ///
     /// The gate is consulted **only** when everything else is ready (receipt
-    /// in, pending material present), and **before** anything moves. A `false`
-    /// postpones the switch with no side effects — ask again later. The chain
-    /// and the serving still switch **together**, inside this call: there is
-    /// no way to roll the chain without the resolver following.
+    /// in, pending material present, the next rotation time computable), and
+    /// **before** anything moves. A `false` postpones the switch with no side
+    /// effects — ask again later. The chain and the serving still switch
+    /// **together**, inside this call: there is no way to roll the chain
+    /// without the resolver following.
+    ///
+    /// When everyone has acknowledged, the rate limit allows a switch and an
+    /// announcement is pending, and `now` plus the most [`draw_roll_time`]
+    /// can add, 9 days less a second, does not fit in an `i64`, the call is
+    /// [`TlsError::Params`] before the key is copied, the gate is asked or
+    /// anything is read from `new/`, and nothing has been switched; within
+    /// those 9 days of the edge this refuses even where a single draw would
+    /// have fitted. Where no switch is due the answer stays `None`
+    /// *(0.12.0)*.
     ///
     /// Everything new is written to disk and read back before anything in
     /// memory moves. If that fails, nothing has been switched, the error is
@@ -1677,6 +1842,11 @@ impl Announcer {
             let Some(p) = g.as_ref() else {
                 return Ok(None);
             };
+            // Something is pending, so the next rotation time must be
+            // computable before the key is copied, the gate is asked or `new/`
+            // is read. The latest time a draw can give is checked here, so the
+            // draw below cannot fail on it.
+            roll_time(now, LATEST_ROLL_AFTER_S)?;
             (
                 crate::secret::copy(&p.new_pkcs8)?,
                 p.announcement.new_fingerprint().to_string(),
@@ -1755,12 +1925,14 @@ impl Announcer {
     }
 
     /// The status the operator sees.
+    ///
+    /// When `expires - now` does not fit in an `i64`, it is
+    /// [`TlsError::Params`], as from [`Schedule::status`] *(0.12.0)*.
     pub fn status(&self, now: i64, expires: i64) -> Result<Status, TlsError> {
-        Ok(self
-            .schedule
+        self.schedule
             .read()
             .map_err(|_| TlsError::poisoned("the rotation lock"))?
-            .status(now, expires))
+            .status(now, expires)
     }
 
     /// The pending announcement, if one exists. A poisoned lock is
@@ -1829,15 +2001,24 @@ impl ClockDrift {
     ///
     /// Internal transport time is milliseconds on a docker network, so we do
     /// not correct for it — the thresholds are far above it.
+    ///
+    /// Any two times are taken. The arithmetic saturates *(0.12.0)*: a
+    /// deviation beyond `i64` is kept as `i64::MAX` or `i64::MIN`, and a size
+    /// or a jump beyond it counts as `i64::MAX`. Either is above every
+    /// threshold, so it gives [`Drift::Warning`].
     pub fn observe(&mut self, their_sent_at: i64, our_now: i64) -> Drift {
-        let deviation = their_sent_at - our_now;
-        let jump = self.last.map(|f| (deviation - f).abs()).unwrap_or(0);
+        let deviation = their_sent_at.saturating_sub(our_now);
+        let size = deviation.saturating_abs();
+        let jump = self
+            .last
+            .map(|f| deviation.saturating_sub(f).saturating_abs())
+            .unwrap_or(0);
         self.last = Some(deviation);
-        self.max = self.max.max(deviation.abs());
+        self.max = self.max.max(size);
 
-        if deviation.abs() > DRIFT_WARNING_S || jump > DRIFT_JUMP_S {
+        if size > DRIFT_WARNING_S || jump > DRIFT_JUMP_S {
             Drift::Warning
-        } else if deviation.abs() >= DRIFT_NORMAL_S {
+        } else if size >= DRIFT_NORMAL_S {
             Drift::Log
         } else {
             Drift::Normal
@@ -1845,23 +2026,40 @@ impl ClockDrift {
     }
 
     /// The last measured deviation in seconds (positive = the peer is ahead of us).
+    ///
+    /// At the edge of `i64` the true deviation may lie beyond it *(0.12.0)*:
+    /// `i64::MAX` means that many seconds or more, `i64::MIN` that many
+    /// seconds or less.
     pub fn last(&self) -> Option<i64> {
         self.last
     }
 
     /// The largest absolute deviation seen.
+    ///
+    /// At `i64::MAX` the true deviation may lie beyond it *(0.12.0)*: it means
+    /// that many seconds or more.
     pub fn max(&self) -> i64 {
         self.max
     }
 
     /// The message the operator gets, when there is something to say.
+    ///
+    /// When the last deviation is at the edge of `i64`, the true deviation may
+    /// lie beyond it *(0.12.0)*: the text then says "seconds or more" after
+    /// `i64::MAX` and "seconds or less" after `i64::MIN`, which is true whether
+    /// the value is exact or not.
     pub fn message(&self, peer: &str) -> Option<String> {
         let s = self.last?;
-        if s.abs() <= DRIFT_WARNING_S {
+        if s.saturating_abs() <= DRIFT_WARNING_S {
             return None;
         }
+        let bound = match s {
+            i64::MAX => " or more",
+            i64::MIN => " or less",
+            _ => "",
+        };
         Some(format!(
-            "clock drift against {peer}: {s} seconds. Traffic continues as normal — \
+            "clock drift against {peer}: {s} seconds{bound}. Traffic continues as normal — \
              the clock is not load-bearing for the rotation (§6.7b) — but drift is rarely \
              the only thing that is wrong."
         ))
@@ -1917,6 +2115,50 @@ mod clock_tests {
         k.observe(1001, 1000);
         assert_eq!(k.max(), 40);
         assert_eq!(k.last(), Some(1));
+    }
+
+    #[test]
+    fn a_deviation_beyond_i64_warns_and_is_kept_at_the_edge() {
+        let mut k = ClockDrift::new();
+        assert_eq!(k.observe(i64::MAX, i64::MIN), Drift::Warning);
+        assert_eq!(k.last(), Some(i64::MAX));
+        assert_eq!(k.max(), i64::MAX);
+    }
+
+    #[test]
+    fn a_jump_beyond_i64_warns() {
+        let mut k = ClockDrift::new();
+        k.observe(i64::MAX, 0);
+        // -2 alone is a normal deviation; the jump to it from i64::MAX is
+        // beyond i64.
+        assert_eq!(k.observe(-2, 0), Drift::Warning);
+    }
+
+    #[test]
+    fn the_deviation_i64_min_warns_and_max_holds_its_size() {
+        let mut k = ClockDrift::new();
+        assert_eq!(k.observe(i64::MIN, 0), Drift::Warning);
+        assert_eq!(k.last(), Some(i64::MIN));
+        assert_eq!(k.max(), i64::MAX);
+    }
+
+    #[test]
+    fn a_deviation_at_the_edge_of_i64_reads_as_a_bound_in_the_message() {
+        for (their_sent_at, shown) in [
+            (i64::MAX, "9223372036854775807 seconds or more."),
+            (i64::MIN, "-9223372036854775808 seconds or less."),
+            (i64::MAX - 1, "9223372036854775806 seconds."),
+        ] {
+            let mut k = ClockDrift::new();
+            k.observe(their_sent_at, 0);
+            let m = k.message("gateway").unwrap();
+            assert!(
+                m.starts_with(&format!(
+                    "clock drift against gateway: {shown} Traffic continues as normal"
+                )),
+                "{m}"
+            );
+        }
     }
 }
 
@@ -2613,6 +2855,122 @@ mod bound_tests {
         assert!(matches!(err, TlsError::Params(_)), "{err:?}");
         assert_eq!(std::fs::read(d.join(PENDING_FILE)).unwrap(), saved);
         assert_eq!(a.status(0, 0).unwrap().waiting_for, vec!["service"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Every file in `dir` and in the directories directly in it, with its
+    /// bytes, sorted by path.
+    fn files(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                for inner in std::fs::read_dir(&path).unwrap() {
+                    let p = inner.unwrap().path();
+                    out.push((p.clone(), std::fs::read(&p).unwrap()));
+                }
+            } else {
+                out.push((path.clone(), std::fs::read(&path).unwrap()));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_next_rotation_time_beyond_i64_is_refused_before_the_gate_and_before_new_is_read() {
+        let d = scratch("gate-order");
+        let a = announcer(&d, &anchor(), None).unwrap();
+        let announced = a.prepare(100).unwrap();
+        let seed = krypto::SecretBuf::from_vec(vec![3u8; 32]).unwrap();
+        let key = krypto::sign::ed25519_public(&seed).unwrap().to_vec();
+        let rc = Receipt::new(
+            "service",
+            "gateway",
+            announced.new_fingerprint(),
+            100,
+            &seed,
+        )
+        .unwrap();
+        a.acked("service", &rc, &key).unwrap();
+        // Were `new/` read before the time is checked, this would be the error.
+        std::fs::write(
+            d.join("new").join(crate::material::CERT_FILE),
+            "not a certificate",
+        )
+        .unwrap();
+        let before = files(&d);
+        let trio = a.own_trio().unwrap();
+
+        let asked = std::cell::Cell::new(false);
+        let err = a
+            .roll_if_ready_gated(i64::MAX, || {
+                asked.set(true);
+                true
+            })
+            .unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(
+            err.to_string().contains(&format!(
+                "the time {} cannot be used to schedule the next rotation: 777599 seconds later \
+                 does not fit in an i64",
+                i64::MAX
+            )),
+            "{err}"
+        );
+        assert!(!asked.get(), "the gate was asked");
+        assert_eq!(files(&d), before, "something on disk changed");
+        assert_eq!(a.own_trio().unwrap(), trio);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn with_nothing_pending_an_extreme_now_is_no_switch_and_no_error() {
+        // Announced to no peers, so every peer has acknowledged, but nothing
+        // is pending: there is nothing to switch and no time to compute.
+        let d = scratch("nothing-pending");
+        let anchor = anchor();
+        let mut schedule = Schedule::new(Vec::<String>::new(), 0).unwrap();
+        schedule.announced(0);
+        let a = Announcer::new(
+            "gateway",
+            &d,
+            SelfSignedParams::new("localhost", ["localhost"]),
+            Arc::new(RotatingResolver::new(&anchor).unwrap()),
+            OwnMaterial {
+                previous: None,
+                current: (anchor.fingerprint_sha256(), anchor.anchor_pkcs8().unwrap()),
+            },
+            schedule,
+            None,
+        )
+        .unwrap();
+        assert!(a.pending().unwrap().is_none());
+        assert_eq!(a.roll_if_ready_gated(i64::MAX, || true).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_countdown_beyond_i64_is_a_params_error_from_the_schedule_and_the_announcer() {
+        let text = |now: i64, expires: i64| {
+            format!(
+                "the time {now} cannot be used for the countdown to the expiry {expires}: the \
+                 seconds between them do not fit in an i64"
+            )
+        };
+        let s = Schedule::new(vec!["service".to_string()], 0).unwrap();
+        for (now, expires) in [(i64::MIN, i64::MAX), (i64::MAX, i64::MIN)] {
+            let err = s.status(now, expires).unwrap_err();
+            assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+            assert!(err.to_string().contains(&text(now, expires)), "{err}");
+        }
+        let d = scratch("countdown");
+        let err = announcer(&d, &anchor(), None)
+            .unwrap()
+            .status(i64::MIN, i64::MAX)
+            .unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(err.to_string().contains(&text(i64::MIN, i64::MAX)), "{err}");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

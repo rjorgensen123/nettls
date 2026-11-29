@@ -21,7 +21,9 @@ Two normative rules bind whoever *changes* the surface:
 
 - **Verify input and output.** All input is validated (type, length, range, character set —
   fail-closed; unknown values are rejected, never silently skipped), and output never carries
-  key material. An uncovered case → update this document.
+  key material. An uncovered case → update this document. The exception is a time value (Unix
+  seconds as `i64`): it is not checked for range, and the arithmetic on it cannot panic or wrap
+  *(0.12.0)*.
 - **The feedback contract.** What the crate answers — success, errors and status — lives HERE:
   `Result` with [`TlsError`](#error--tlserror) (never empty error messages — every variant
   carries enough context for the operator to see WHAT is wrong), plus the announcer's
@@ -775,16 +777,26 @@ impl Schedule {
     pub fn rolled(&mut self, now: i64) -> Result<(), TlsError>;
     pub fn state(&self) -> &ChainState;
     pub fn first_announced(&self) -> Option<i64>;
-    pub fn status(&self, now: i64, expires: i64) -> Status;
-    pub fn next_retry(&self, now: i64) -> Option<i64>;
+    pub fn status(&self, now: i64, expires: i64) -> Result<Status, TlsError>;   // Result (0.12.0)
+    pub fn next_retry(&self, now: i64) -> Result<Option<i64>, TlsError>;       // Result (0.12.0)
     pub fn alarm(&self, now: i64) -> bool;
     pub fn restore_announced(&mut self, waiting_for: Vec<String>, first_announced: i64);  // after restart;
                                        // only peers in the list given to `new` (0.11.0)
 }
 
 pub fn draw_roll_time(issued: i64) -> Result<i64, TlsError>;   // issued + 7 d ± 2 d (CSPRNG)
+                                       // Params when the drawn time does not fit in an i64 (0.12.0)
 pub fn interval_after(elapsed_s: i64) -> i64;                  // retry cadence: tight, then sparser
 ```
+
+Times are Unix seconds as `i64`, and any value is taken; none is checked for range *(0.12.0)*. Where
+a call cannot compute the time or the seconds it gives, it is `Params`, saying which time could not
+be used, and nothing changes: `draw_roll_time`, and `rolled` through it, when the drawn time does
+not fit in an `i64` (only then: the 7 days and the offset are added together before `issued` is);
+`next_retry` when `now` plus the interval does not; `status` when `expires - now` does not. Where
+the answer is yes or no (`rate_limit_ok`, `can_roll`, `alarm`, `mode1_should_warn`), the difference
+saturates, and the answer is right for any value. `next_retry` picks its interval from the saturated
+time since the first announcement, which is the right one.
 
 `acked` and `acked_handled` take the peer's message and verify it before anything is struck from
 the waiting list *(0.12.0)*: something must be announced, `peer` must be one of the peers, and the
@@ -812,7 +824,9 @@ impl Status {
 ```
 
 `seconds_until_stop` counts to the moment communication actually **stops** (certificate expiry)
-— not to the next retry, not to the alarm.
+— not to the next retry, not to the alarm. It is `expires - now`, exact: when that does not fit in
+an `i64`, `Schedule::status` and `Announcer::status` give `Params` instead of a `Status`
+*(0.12.0)*.
 
 ### `Announcer` — the one that binds it together
 
@@ -851,8 +865,9 @@ impl Announcer {
     pub fn roll_if_ready_gated(&self, now: i64, safe_now: impl FnOnce() -> bool)
         -> Result<Option<String>, TlsError>;   // the consumer's last word; chain+serving switch together
         // refused if what lies in `new/` is not the certificate that was announced (0.12.0)
+        // Params before the gate when now + 9 d - 1 s does not fit in an i64 (0.12.0)
     pub fn should_announce(&self, now: i64) -> Result<bool, TlsError>;
-    pub fn status(&self, now: i64, expires: i64) -> Result<Status, TlsError>;
+    pub fn status(&self, now: i64, expires: i64) -> Result<Status, TlsError>;   // Params as Schedule::status (0.12.0)
     pub fn pending(&self) -> Result<Option<Announcement>, TlsError>;
         // should_announce and pending: a poisoned lock is `LockPoisoned` (0.12.0)
     pub fn save_pending(&self) -> Result<(), TlsError>;   // prepare/acked call it (0.10.0); NOT the key
@@ -875,7 +890,10 @@ writes the file with the previous key, then the new pair, and reads them back be
 memory moves: if one of these steps fails, nothing in memory moves and the next call tries again,
 but nothing already written is undone: the file with the previous key may be written, and the new
 pair may be in place, or, without a password, only the new certificate, with its key left in
-`key.tmp`. At start, the stored chain is checked against the material,
+`key.tmp`. Before a switch copies the new key, asks the gate or reads `new/`, it checks that `now`
+plus the most `draw_roll_time` can add, 9 days less a second, fits in an `i64`; when it does not,
+the call is `Params`, the gate is not asked, and nothing has been switched *(0.12.0)*. At start,
+the stored chain is checked against the material,
 and the 24-hour cap holds across the restart. The file with the previous key must name the
 certificate it belongs to and when the pair came about. One that lacks either, as files written
 before 0.10.0 do, is refused at start *(0.12.0)*.
@@ -947,6 +965,17 @@ impl ClockDrift {
 }
 ```
 Pure diagnostics — clock drift steers nothing.
+
+`observe` takes any two times, and its arithmetic saturates *(0.12.0)*: a deviation beyond `i64`
+is kept as `i64::MAX` or `i64::MIN`, and its size, or a jump between two deviations, beyond `i64`
+counts as `i64::MAX`. Either is above every threshold, so an extreme deviation or jump gives
+`Drift::Warning`. At the edge of `i64` the true deviation may lie beyond it: `last()` at
+`i64::MAX` means that many seconds or more, at `i64::MIN` that many seconds or less, and `max()` at
+`i64::MAX` that many seconds or more. `message` then says so after the number:
+`clock drift against <peer>: 9223372036854775807 seconds or more.` and
+`clock drift against <peer>: -9223372036854775808 seconds or less.`, true whether the value is
+exact or not, where a deviation inside the edge reads `clock drift against <peer>: 40 seconds.`,
+the rest of the text alike.
 
 ---
 
@@ -1051,7 +1080,8 @@ shown is the consumer's own choice. A state added later changes nothing for anyo
 once half the certificate's lifetime has passed, `Alert` from the last day before expiry and
 after it. In mode 2, which rotates after about a week, `Warn` therefore means the rotation has
 failed. `days_until_expiry` is rounded down, so it is negative from the first second after
-expiry.
+expiry. `Report::collect` takes any `now` *(0.12.0)*: `days_until_expiry` is exact, and the
+comparisons behind `expiry_warning` and `level` saturate, which gives the right answer.
 
 ---
 
@@ -1225,7 +1255,7 @@ pub enum TlsError {
 | `Certificate` | the certificate could not be parsed |
 | `Generate` | generation failed |
 | `Rustls` | rustls rejected the config |
-| `Params` | invalid parameters in; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; except that any error loading the pair in `new/` at start is `Chain`, and so is the serialized previous key a switch cannot hold in locked memory |
+| `Params` | invalid parameters in; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; except that any error loading the pair in `new/` at start is `Chain`, and so is the serialized previous key a switch cannot hold in locked memory |
 | `Fingerprint` | the fingerprint has the wrong shape |
 | `Proof` | the proof/message could not be parsed |
 | `ProofInvalid` | parsed fine but does not hold |

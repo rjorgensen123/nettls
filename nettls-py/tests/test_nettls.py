@@ -500,6 +500,17 @@ def test_clock_drift():
     assert d.max() >= A.DRIFT_WARNING_S
 
 
+def test_an_extreme_time_raises_params_error_or_warns_and_never_panics():
+    i64_max, i64_min = 2**63 - 1, -(2**63)
+    r = A.Schedule(["service"], 0)
+    r.announced(0)
+    with pytest.raises(nettls.ParamsError, match="cannot be used to schedule the next retry"):
+        r.next_retry(i64_max)
+    with pytest.raises(nettls.ParamsError, match="cannot be used for the countdown"):
+        r.status(i64_min, i64_max)
+    assert A.ClockDrift().observe(i64_max, i64_min) == A.Drift.Warning
+
+
 # --------------------------------------------------------------------------- #
 # Lock at rest (§8.4) and the sealed envelope (§8.5)
 # --------------------------------------------------------------------------- #

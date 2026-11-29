@@ -534,6 +534,12 @@ fn control(node: &Arc<Node>, m: &Value) -> Value {
             let Some((k, pem, pk)) = node.pending.lock().unwrap().take() else {
                 return json!({"ok": true, "rolled": false});
             };
+            // The schedule goes first: if it refuses the time, the node has
+            // not switched, and the pending certificate is put back.
+            if let Err(e) = node.schedule.lock().unwrap().rolled(now) {
+                *node.pending.lock().unwrap() = Some((k, pem, pk));
+                return json!({"error": format!("roll: {e}")});
+            }
             let old = {
                 let mut current = node.current.lock().unwrap();
                 let old = current.0.clone();
@@ -543,7 +549,6 @@ fn control(node: &Arc<Node>, m: &Value) -> Value {
                 old
             };
             *node.rotations.lock().unwrap() += 1;
-            node.schedule.lock().unwrap().rolled(now).unwrap();
             json!({"ok": true, "rolled": true, "old": old})
         }
         // The consumer's MEMORY (§6.11b). `nettls` saves its own material

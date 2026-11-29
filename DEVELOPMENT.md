@@ -51,8 +51,9 @@ the [README](README.md) and under [`docs/`](docs/Home.md).
 
 ## Input
 
-**Input is validated before it is used:** type, length, range and character set, fail-closed.
-`docs/API.md` states this rule at its top.
+**Input is validated before it is used:** type, length, range and character set, fail-closed,
+except that a time value is not checked for range *(0.12.0)*. `docs/API.md` states this rule at
+its top.
 
 **An input a change adds gets an upper bound,** an error that says so, and a line in
 `docs/API.md`. Bounded: certificate names (SANs and the common name) and their number,
@@ -75,9 +76,15 @@ and the fingerprints in its `OwnMaterial`, which `Announcer::new` keeps unchecke
 the list `Schedule::restore_announced` takes; and text that is only compared, such as the name a
 `verify` expects, the peer given to `remove_peer` and the fingerprint given to
 `Generations::observed`. `Announcement::verify` hashes the receiver's own certificates
-(`prev_cert_der`, `curr_cert_der`) before the 1 MiB bound applies to them.
+(`prev_cert_der`, `curr_cert_der`) before the 1 MiB bound applies to them. Time values (Unix
+seconds as `i64`, such as `now`) have no bound and are not checked for range at all; the
+arithmetic on them is checked or saturating instead *(0.12.0)*.
 
-**No input makes the crate panic.** Guard, for the announcement, the receipt and the approval, and
+**No input makes the crate panic.** Arithmetic on a time value is checked, with `Params` where a
+result does not fit in an `i64`; saturating where a yes or no answer stays right; or done in
+`i128` where the result always fits in an `i64`, as the day count of the status report. A clock
+deviation that does not fit is kept at the edge of `i64` and reported as a warning. No time makes
+it panic or wrap *(0.12.0)*. Guard, for the announcement, the receipt and the approval, and
 the cases in the corpus (the handled message *(0.12.0)* is not in it): the error corpus
 `testvectors/errors.json`, run by `incoming_announcement_is_rejected`,
 `incoming_receipt_is_rejected` and `incoming_approval_is_rejected` in `tests/errors.rs`, and by

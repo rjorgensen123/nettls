@@ -151,6 +151,10 @@ announcer.acked("peer", &receipt, &pinned_key)?;          // verifies, then stri
 announcer.roll_if_ready_gated(now, || device_idle())?;    // switch — chain and serving together
 ```
 
+Times such as `now` are Unix seconds as `i64`, taken as given: the crate does not check their
+range. A calculation on a time that cannot be done is reported, as a `TlsError::Params` or, for a
+clock drift, as a warning; it is never a panic or a silent wrong answer *(0.12.0)*.
+
 ## Choices that are made, and are not to be "improved" casually
 
 | Choice | Why |

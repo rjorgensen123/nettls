@@ -167,16 +167,22 @@ impl Schedule {
         Ok(lock(&self.inner)?.first_announced())
     }
 
+    /// `ParamsError` when `now` plus the interval does not fit in an i64
+    /// (0.12.0).
     fn next_retry(&self, now: i64) -> PyResult<Option<i64>> {
-        Ok(lock(&self.inner)?.next_retry(now))
+        lock(&self.inner)?.next_retry(now).map_err(err)
     }
 
     fn alarm(&self, now: i64) -> PyResult<bool> {
         Ok(lock(&self.inner)?.alarm(now))
     }
 
+    /// `ParamsError` when `expires - now` does not fit in an i64 (0.12.0).
     fn status(&self, now: i64, expires: i64) -> PyResult<Status> {
-        Ok(Status::from_rust(lock(&self.inner)?.status(now, expires)))
+        lock(&self.inner)?
+            .status(now, expires)
+            .map(Status::from_rust)
+            .map_err(err)
     }
 
     fn restore_announced(&self, waiting_for: Vec<String>, first_announced: i64) -> PyResult<()> {

@@ -152,6 +152,45 @@ fn days_until_expiry_is_negative_from_the_first_second_after_expiry() {
     assert_eq!(m.days_until_expiry(), -1);
 }
 
+/// A certificate valid between two Unix times. `SelfSignedParams` cannot set
+/// the dates, so rcgen builds it and the PEM is loaded.
+fn material_between(not_before: i64, not_after: i64) -> TlsMaterial {
+    let mut p = rcgen::CertificateParams::new(vec!["dated-test".to_string()]).unwrap();
+    p.not_before = time::OffsetDateTime::from_unix_timestamp(not_before).unwrap();
+    p.not_after = time::OffsetDateTime::from_unix_timestamp(not_after).unwrap();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let cert = p.self_signed(&key).unwrap();
+    TlsMaterial::load(&CertSource::pem(cert.pem(), key.serialize_pem())).unwrap()
+}
+
+/// 2020-01-01 and 2040-01-01, and 1955-01-01 and 1960-01-01, as Unix times.
+const Y2020: i64 = 1_577_836_800;
+const Y2040: i64 = 2_208_988_800;
+const Y1955: i64 = -473_385_600;
+const Y1960: i64 = -315_619_200;
+
+#[test]
+fn the_expiry_rules_answer_right_for_any_now() {
+    // Asked at i64::MIN, the expiry lies far ahead.
+    let r = Report::collect(i64::MIN, &material_between(Y2020, Y2040), None, vec![]);
+    assert_eq!(r.level, Level::Ok, "{}", r.headline);
+    assert!(!r.identity.expiry_warning);
+    // Asked at i64::MAX, a certificate that expired in 1960 is long expired.
+    let r = Report::collect(i64::MAX, &material_between(Y1955, Y1960), None, vec![]);
+    assert_eq!(r.level, Level::Alert);
+    assert_eq!(r.headline, "certificate expired — communication stops");
+    assert!(r.identity.expiry_warning);
+}
+
+#[test]
+fn days_until_expiry_is_exact_for_any_now() {
+    // (Y2040 - i64::MIN) / 86 400 and (Y1960 - i64::MAX) / 86 400, rounded down.
+    let r = Report::collect(i64::MIN, &material_between(Y2020, Y2040), None, vec![]);
+    assert_eq!(r.identity.days_until_expiry, 106_751_991_192_867);
+    let r = Report::collect(i64::MAX, &material_between(Y1955, Y1960), None, vec![]);
+    assert_eq!(r.identity.days_until_expiry, -106_751_991_170_954);
+}
+
 #[test]
 fn a_rotation_alarm_is_alert_and_named_and_a_bootstrap_peer_is_ok() {
     let m = material(365);

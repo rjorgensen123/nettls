@@ -130,7 +130,8 @@ pub struct IdentityReport {
     /// Unix seconds when the certificate expires (`None` = unparsable).
     pub not_after: Option<i64>,
     /// Whole days until expiry, counted from `now` and rounded down: negative
-    /// from the first second after expiry *(0.11.0)*.
+    /// from the first second after expiry *(0.11.0)*. Exact for any `now`
+    /// *(0.12.0)*.
     pub days_until_expiry: i64,
     /// The crate's own expiry warning: half the certificate's lifetime has
     /// passed, or less than a day is left *(0.11.0)*. Owned HERE, never
@@ -207,6 +208,10 @@ impl Report {
     /// *(0.11.0)*: amber once half the certificate's lifetime has passed, red
     /// from the last day before expiry and after it. In mode 2, which rotates
     /// after about a week, amber therefore means the rotation has failed.
+    ///
+    /// Any `now` is taken *(0.12.0)*: the comparisons with the thresholds
+    /// saturate, which gives the right answer, and `days_until_expiry` is
+    /// exact.
     pub fn collect(
         now: i64,
         material: &TlsMaterial,
@@ -216,12 +221,22 @@ impl Report {
         let not_after = material.not_after();
         // Both dates are always there for loaded material. Were one missing,
         // the report would warn rather than reassure.
-        let left = not_after.map(|e| e - now);
-        let days = left.map(|s| s.div_euclid(DAY_S)).unwrap_or(0);
+        // The seconds left saturate: a difference beyond `i64` still lies on
+        // the right side of every threshold it is compared with below.
+        let left = not_after.map(|e| e.saturating_sub(now));
+        // The day count is exact, computed in i128. Two i64 values differ by
+        // less than 2^64, so the quotient always fits in an i64; the
+        // saturating fallback is never taken.
+        let days = not_after
+            .map(|e| {
+                let d = (i128::from(e) - i128::from(now)).div_euclid(i128::from(DAY_S));
+                i64::try_from(d).unwrap_or(if d < 0 { i64::MIN } else { i64::MAX })
+            })
+            .unwrap_or(0);
         let expiry_warning = material
             .not_before()
             .zip(not_after)
-            .map(|(nb, na)| na - now <= ((na - nb) / 2).max(DAY_S))
+            .map(|(nb, na)| na.saturating_sub(now) <= ((na - nb) / 2).max(DAY_S))
             .unwrap_or(true);
         let last_day = left.is_some_and(|s| s <= DAY_S);
         let expired = left.is_some_and(|s| s <= 0);
