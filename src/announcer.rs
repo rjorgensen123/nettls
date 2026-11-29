@@ -25,12 +25,16 @@
 //! **is** an error, and the coupling makes sure it becomes visible instead of
 //! being left standing.
 //!
-//! ## No clock inside the module
+//! ## The plan reads no clock
 //!
 //! Every function takes `now` as a parameter. That is not just for
 //! testability's sake: a state machine that reads the clock itself is a state
 //! machine you cannot fast-forward, and then "what happens after 12 hours?"
 //! becomes something you have to wait for instead of demonstrate.
+//!
+//! One check reads the system clock: the switch checks the new certificate's
+//! dates against it, the clock the dates come from *(0.12.0)*. The plan's
+//! timing follows `now` alone.
 
 use std::collections::BTreeSet;
 use zeroize::Zeroize;
@@ -710,6 +714,69 @@ fn read_state_file(
         |e| TlsError::io(path, e),
         |len| crate::pem::over_bound(path, what, MAX_STATE_FILE_LEN, len),
     )
+}
+
+/// Refuses to install `material`, the certificate read from `dir`, unless
+/// `not_before <= clock <= not_after`. A certificate not valid yet and one that
+/// has expired are each [`TlsError::Chain`], with its own text, and so are
+/// dates that cannot be read *(0.12.0)*. A switch gives the system clock, the
+/// clock the certificate's dates come from. The dates and the clock are given
+/// by [`readable_time`].
+fn require_valid_at(
+    material: &TlsMaterial,
+    dir: &std::path::Path,
+    clock: i64,
+) -> Result<(), TlsError> {
+    const CAUSE: &str = "A clock that was set wrong when the certificate was made, or since, is \
+                         a possible cause. The switch is refused, and the current certificate \
+                         stays";
+    const START_OVER: &str = "start over with a new generation 0 and have an operator approve \
+                              the identity anew with the peers";
+    let (Some(not_before), Some(not_after)) = (material.not_before(), material.not_after()) else {
+        return Err(TlsError::Chain(format!(
+            "the validity dates of the certificate in {} cannot be read. The switch is refused, \
+             and the current certificate stays",
+            dir.display()
+        )));
+    };
+    if clock < not_before {
+        return Err(TlsError::Chain(format!(
+            "the certificate in {} is not valid yet: it is valid from {}, and the system clock \
+             says {}. {CAUSE}; the next call checks again. If it will not become valid in time, \
+             {START_OVER}",
+            dir.display(),
+            readable_time(not_before),
+            readable_time(clock)
+        )));
+    }
+    if clock > not_after {
+        return Err(TlsError::Chain(format!(
+            "the certificate in {} has expired: it was valid until {}, and the system clock says \
+             {}. {CAUSE}. To go on, {START_OVER}",
+            dir.display(),
+            readable_time(not_after),
+            readable_time(clock)
+        )));
+    }
+    Ok(())
+}
+
+/// The Unix time `t` as a date in UTC, with the seconds beside it:
+/// `2026-12-29 14:05:09 UTC (Unix 1798553109)`. A time the `time` crate
+/// cannot hold is given as `Unix <t>` alone *(0.12.0)*.
+fn readable_time(t: i64) -> String {
+    match time::OffsetDateTime::from_unix_timestamp(t) {
+        Ok(d) => format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC (Unix {t})",
+            d.year(),
+            d.month() as u8,
+            d.day(),
+            d.hour(),
+            d.minute(),
+            d.second()
+        ),
+        Err(_) => format!("Unix {t}"),
+    }
 }
 
 /// The previous generation's key, as it lies on disk. A JSON key the type
@@ -1793,10 +1860,13 @@ impl Announcer {
     /// mid-configuration is a self-inflicted interruption. The crate cannot
     /// know what such work is; it can ask.
     ///
-    /// The gate is consulted **only** when everything else is ready (receipt
-    /// in, pending material present, the next rotation time computable), and
-    /// **before** anything moves. A `false` postpones the switch with no side
-    /// effects — ask again later. The chain and the serving still switch
+    /// The gate is consulted **only** once everyone has acknowledged, the rate
+    /// limit allows a switch, an announcement is pending and the next rotation
+    /// time can be computed, and **before** anything moves. A `false` postpones
+    /// the switch with no side effects — ask again later. After a yes, the pair
+    /// in `new/` is read and checked: it must be the certificate that was
+    /// announced, and valid by the system clock, or the switch is still refused
+    /// *(0.12.0)*. The chain and the serving still switch
     /// **together**, inside this call: there is no way to roll the chain
     /// without the resolver following.
     ///
@@ -1817,6 +1887,13 @@ impl Announcer {
     /// What is read back from `new/` must be the certificate that was
     /// announced. If it is not, the switch is refused with
     /// [`TlsError::Chain`] and nothing moves *(0.12.0)*.
+    ///
+    /// That certificate must also be valid by the system clock, the clock
+    /// [`TlsMaterial::is_valid_now`] reads, and not by `now`. One that is not
+    /// valid yet, or has expired, is refused with [`TlsError::Chain`] before
+    /// anything is written: nothing moves, and the pending announcement and
+    /// `new/` stay, so the next call checks again. The error gives each date
+    /// in UTC with its Unix seconds *(0.12.0)*.
     pub fn roll_if_ready_gated(
         &self,
         now: i64,
@@ -1876,6 +1953,10 @@ impl Announcer {
                 self.dir.join("new").display()
             )));
         }
+        // Peers check the dates against their own clocks, so a certificate
+        // outside them is refused here, before anything is written. The system
+        // clock is used, not `now`, which may be simulated time.
+        require_valid_at(&fresh, &self.dir.join("new"), crate::material::now_unix())?;
         let mut next = self
             .schedule
             .read()
@@ -2971,6 +3052,127 @@ mod bound_tests {
             .unwrap_err();
         assert!(matches!(err, TlsError::Params(_)), "{err:?}");
         assert!(err.to_string().contains(&text(i64::MIN, i64::MAX)), "{err}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_certificate_is_installable_only_inside_its_validity_window() {
+        let m = anchor();
+        let (nb, na) = (m.not_before().unwrap(), m.not_after().unwrap());
+        let dir = std::path::Path::new("rotation/new");
+        for clock in [nb, nb + 1, na] {
+            require_valid_at(&m, dir, clock).unwrap();
+        }
+        for (clock, what, way_on) in [
+            (
+                nb - 1,
+                format!(
+                    "the certificate in rotation/new is not valid yet: it is valid from {}, and \
+                     the system clock says {}.",
+                    readable_time(nb),
+                    readable_time(nb - 1)
+                ),
+                "The switch is refused, and the current certificate stays; the next call checks \
+                 again. If it will not become valid in time, start over with a new generation 0",
+            ),
+            (
+                na + 1,
+                format!(
+                    "the certificate in rotation/new has expired: it was valid until {}, and the \
+                     system clock says {}.",
+                    readable_time(na),
+                    readable_time(na + 1)
+                ),
+                "The switch is refused, and the current certificate stays. To go on, start over \
+                 with a new generation 0",
+            ),
+        ] {
+            let err = require_valid_at(&m, dir, clock).unwrap_err();
+            assert!(matches!(err, TlsError::Chain(_)), "{err:?}");
+            let text = err.to_string();
+            for part in [
+                what.as_str(),
+                "A clock that was set wrong when the certificate was made, or since",
+                way_on,
+                "approve the identity anew with the peers",
+            ] {
+                assert!(text.contains(part), "{part:?} is missing: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_time_reads_as_a_date_with_its_unix_seconds() {
+        assert_eq!(
+            readable_time(1_798_553_109),
+            "2026-12-29 14:05:09 UTC (Unix 1798553109)"
+        );
+        // Beyond what the `time` crate holds, the seconds alone.
+        assert_eq!(readable_time(i64::MAX), "Unix 9223372036854775807");
+    }
+
+    #[test]
+    fn a_switch_to_a_certificate_not_valid_yet_is_refused_and_nothing_changes() {
+        // `prepare` makes certificates valid from the system clock, so rcgen
+        // builds one valid from 30 days ahead. It is put in `new/` and
+        // promised in the pending file, and a start restores the promise.
+        let d = scratch("not-valid-yet");
+        let anchor = anchor();
+        let ahead = time::OffsetDateTime::now_utc() + time::Duration::days(30);
+        let mut p = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        p.not_before = ahead;
+        p.not_after = ahead + time::Duration::days(30);
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let cert = p.self_signed(&key).unwrap();
+        let future = TlsMaterial::load(&CertSource::pem(cert.pem(), key.serialize_pem())).unwrap();
+        future.save_pem(&d.join("new")).unwrap();
+        let announced = Announcement::new(
+            "gateway",
+            None,
+            (
+                &anchor.fingerprint_sha256(),
+                &anchor.anchor_pkcs8().unwrap(),
+            ),
+            &cert.pem(),
+            100,
+        )
+        .unwrap();
+        let promise = PendingOnDisk {
+            announcement: announced.to_json().unwrap(),
+            new_cert_pem: cert.pem(),
+            waiting_for: vec!["service".to_string()],
+            first_announced: 100,
+        };
+        std::fs::write(d.join(PENDING_FILE), serde_json::to_vec(&promise).unwrap()).unwrap();
+
+        let a = announcer(&d, &anchor, None).unwrap();
+        let seed = krypto::SecretBuf::from_vec(vec![3u8; 32]).unwrap();
+        let pinned = krypto::sign::ed25519_public(&seed).unwrap().to_vec();
+        let rc = Receipt::new(
+            "service",
+            "gateway",
+            announced.new_fingerprint(),
+            100,
+            &seed,
+        )
+        .unwrap();
+        a.acked("service", &rc, &pinned).unwrap();
+        let before = files(&d);
+        let trio = a.own_trio().unwrap();
+        assert_eq!(
+            trio.next_fingerprint.as_deref(),
+            Some(announced.new_fingerprint())
+        );
+
+        let err = a.roll_if_ready(200).unwrap_err();
+        assert!(matches!(err, TlsError::Chain(_)), "{err:?}");
+        assert!(err.to_string().contains("is not valid yet"), "{err}");
+        assert_eq!(files(&d), before, "something on disk changed");
+        assert_eq!(a.own_trio().unwrap(), trio);
+        // The schedule did not move either: the next call is not held back
+        // by the daily cap, and meets the same refusal.
+        let err = a.roll_if_ready(201).unwrap_err();
+        assert!(err.to_string().contains("is not valid yet"), "{err}");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -38,7 +38,8 @@ pub enum Level {
     /// Something needs attention soon (expiry approaching, rotation pending).
     Warn,
     /// Something needs an operator NOW (broken trust, a peer that does not
-    /// answer, alarm, a certificate in its last day or expired).
+    /// answer, alarm, a certificate in its last day or expired, or one not
+    /// valid yet *(0.12.0)*).
     Alert,
 }
 
@@ -212,6 +213,11 @@ impl Report {
     /// Any `now` is taken *(0.12.0)*: the comparisons with the thresholds
     /// saturate, which gives the right answer, and `days_until_expiry` is
     /// exact.
+    ///
+    /// A certificate that is not valid yet, `now` before its `not_before`, is
+    /// red with the headline "certificate not valid yet — peers refuse it";
+    /// only a broken trust chain takes the headline before it *(0.12.0)*. The
+    /// report reads no clock, so this is judged by the `now` it is given.
     pub fn collect(
         now: i64,
         material: &TlsMaterial,
@@ -240,6 +246,7 @@ impl Report {
             .unwrap_or(true);
         let last_day = left.is_some_and(|s| s <= DAY_S);
         let expired = left.is_some_and(|s| s <= 0);
+        let not_valid_yet = material.not_before().is_some_and(|nb| now < nb);
         let identity = IdentityReport {
             fingerprint_sha256: material.fingerprint_sha256(),
             origin: format!("{:?}", material.origin()),
@@ -280,6 +287,11 @@ impl Report {
 
         let (level, headline) = if !broken.is_empty() {
             (Level::Alert, broken_headline(&broken))
+        } else if not_valid_yet {
+            (
+                Level::Alert,
+                "certificate not valid yet — peers refuse it".to_string(),
+            )
         } else if expired || stopping {
             (
                 Level::Alert,

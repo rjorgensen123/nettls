@@ -325,7 +325,10 @@ certificate is refused as untrusted whatever its dates. The short forms always c
 holds for `Trust`. `classify` takes the error a connection returned — a `rustls::Error`, the
 `io::Error` tokio-rustls gives, or any error with one in its `source()` chain — and says whether it
 was untrusted, expired or not yet valid, with the dates in Unix seconds. The server side does not
-check its own dates: it serves what it has, and the status report warns.
+check its own dates: it serves what it has, and the status report warns. The `Announcer`'s switch
+does check the certificate it is about to install, against the system clock, and refuses one that
+is not valid yet or has expired; the status report is `Alert` for a certificate that is not valid
+yet at the `now` it is given *(0.12.0)*.
 
 **The pin.** `fingerprint_sha256` is 64 hex digits, either case. Whitespace around it is trimmed,
 one prefix `sha256:`, `SHA256:` or `sha256-` is dropped, and colons, spaces, hyphens, tabs and line
@@ -865,6 +868,7 @@ impl Announcer {
     pub fn roll_if_ready_gated(&self, now: i64, safe_now: impl FnOnce() -> bool)
         -> Result<Option<String>, TlsError>;   // the consumer's last word; chain+serving switch together
         // refused if what lies in `new/` is not the certificate that was announced (0.12.0)
+        // refused if that certificate is not valid by the system clock, not `now` (0.12.0)
         // Params before the gate when now + 9 d - 1 s does not fit in an i64 (0.12.0)
     pub fn should_announce(&self, now: i64) -> Result<bool, TlsError>;
     pub fn status(&self, now: i64, expires: i64) -> Result<Status, TlsError>;   // Params as Schedule::status (0.12.0)
@@ -892,7 +896,19 @@ but nothing already written is undone: the file with the previous key may be wri
 pair may be in place, or, without a password, only the new certificate, with its key left in
 `key.tmp`. Before a switch copies the new key, asks the gate or reads `new/`, it checks that `now`
 plus the most `draw_roll_time` can add, 9 days less a second, fits in an `i64`; when it does not,
-the call is `Params`, the gate is not asked, and nothing has been switched *(0.12.0)*. At start,
+the call is `Params`, the gate is not asked, and nothing has been switched *(0.12.0)*. Once it has
+read `new/` and found the announced certificate there, and before it writes anything, a switch
+checks that certificate's dates against the system clock, the clock `TlsMaterial::is_valid_now`
+reads, not against `now`, which may be simulated: one that is not valid yet, or has expired, is
+refused with `Chain`, with its own text for each, giving the date it is valid from or was valid
+until and what the system clock says, each as a date in UTC with its Unix seconds. Nothing is
+written or switched, the promise and `new/` stay, and the current certificate stays. The text names
+a clock that was set wrong as a possible cause. For a certificate not valid yet it says that the
+next call checks again, so the switch goes through once the system clock reaches the date, and,
+if it will not become valid in time, to start over with a new generation 0 that an operator
+approves anew with the peers; for an expired one it says to start over. Both checks of `new/`
+come after the gate has said yes, so a switch can be refused after the gate was asked
+*(0.12.0)*. At start,
 the stored chain is checked against the material,
 and the 24-hour cap holds across the restart. The file with the previous key must name the
 certificate it belongs to and when the pair came about. One that lacks either, as files written
@@ -1070,8 +1086,9 @@ rules — never re-derive them.
 
 **A peer that does not answer** *(0.11.0)* is `PeerState::Unreachable`, set by the consumer with
 `PeerReport::unreachable` — it decides after how many failed attempts, or how long. The report is
-`Alert` with the headline `no answer from <names>`; a broken trust chain or an expiring
-certificate of our own takes the headline first. Where the headline names peers (a broken trust
+`Alert` with the headline `no answer from <names>`; a broken trust chain, or a certificate of our
+own that is expiring or not valid yet *(0.12.0)*, takes the headline first. Where the headline
+names peers (a broken trust
 chain, no answer, a rotation alarm), `summary()` gives it without the names *(0.12.0)*. **`PeerState` is `#[non_exhaustive]` from
 0.11.0:** a `match` on it outside the crate needs a `_` arm, and how a state it does not know is
 shown is the consumer's own choice. A state added later changes nothing for anyone.
@@ -1082,6 +1099,11 @@ after it. In mode 2, which rotates after about a week, `Warn` therefore means th
 failed. `days_until_expiry` is rounded down, so it is negative from the first second after
 expiry. `Report::collect` takes any `now` *(0.12.0)*: `days_until_expiry` is exact, and the
 comparisons behind `expiry_warning` and `level` saturate, which gives the right answer.
+
+**A certificate not valid yet** *(0.12.0)*, with `now` before its `not_before`, makes the report
+`Alert` with the headline `certificate not valid yet — peers refuse it`, in place of every other
+headline but one: only a broken trust chain takes the headline before it. The report reads no clock:
+it judges by the `now` it is given. The headline names no peer, so `summary()` gives it as it is.
 
 ---
 
@@ -1259,7 +1281,7 @@ pub enum TlsError {
 | `Fingerprint` | the fingerprint has the wrong shape |
 | `Proof` | the proof/message could not be parsed |
 | `ProofInvalid` | parsed fine but does not hold |
-| `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous, a previous key for another material, previous and current alike, a `new/` that is not what was announced), an approval signed with a key not in the registry, or an announcement to verify without a current generation. Also a previous-key file that cannot be parsed, lacks a field, or is stored in the other form than the password setup; a promised rotation whose `new/` cannot be loaded at start, whatever the error; and at a switch, a previous key whose serialized form cannot be made or held in locked memory, or files that, read back, hold another certificate or previous key than was written, or no previous-key file (a read-back that fails to load gives that load's own error) |
+| `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous, a previous key for another material, previous and current alike, a `new/` that is not what was announced), an approval signed with a key not in the registry, or an announcement to verify without a current generation. Also a previous-key file that cannot be parsed, lacks a field, or is stored in the other form than the password setup; a promised rotation whose `new/` cannot be loaded at start, whatever the error; and at a switch, a previous key whose serialized form cannot be made or held in locked memory, or files that, read back, hold another certificate or previous key than was written, or no previous-key file (a read-back that fails to load gives that load's own error); and at a switch, a certificate in `new/` that is not valid yet or has expired by the system clock *(0.12.0)* |
 | `Sign` | signing failed |
 | `Negotiation` | no *authenticated* common AEAD — the connection must fail, never silently weaken *(0.8.2)* |
 | `Envelope` | the sealed envelope or the password lock failed: too short, wrong format, or a key, derivation or sealing step *(0.11.0)*; too long for krypto's largest blob *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)* |

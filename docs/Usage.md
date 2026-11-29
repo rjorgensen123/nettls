@@ -169,8 +169,11 @@ the trust surface would grow with every rotation, and an old leaked key would ke
 
 **Have work that must not be interrupted?** Use `roll_if_ready_gated(now, || safe_now())`. The
 receipt answers for the peer; the gate answers for **you** — a gateway holding a device session
-open mid-configuration returns `false` and is asked again later. The gate is consulted only when
-everything else is ready, and a `false` postpones with no side effects.
+open mid-configuration returns `false` and is asked again later. The gate is consulted only once
+everyone has acknowledged, the rate limit allows a switch, something is pending and the next
+rotation time can be computed, and a `false` postpones with no side effects. After a yes, the
+switch reads the pair in `new/` and checks that it is the certificate that was announced and that
+it is valid by the system clock; if not, the switch is still refused *(0.12.0)*.
 
 ### The switch and the live connections
 
@@ -221,6 +224,20 @@ There is a defined way down too: `FallToMode1` describes the transition to stati
 the rotation cannot continue. The point is that the downgrade is a choice someone makes, never
 something that happens silently — and it is never retried on its own: a retry against an identity
 we cannot verify is one more chance for whoever stands in the middle.
+
+**A certificate outside its dates** *(0.12.0)*. Before the switch installs the new certificate, it
+checks the certificate's dates against the system clock, not against the `now` you pass, which may
+be simulated. One that is not valid yet, as when it was made while the clock ran ahead, or one that
+expired while it waited, is refused with `TlsError::Chain`. The text says which, gives the date and
+what the system clock says, each in UTC with its Unix seconds, and names a clock that was set wrong
+as a possible cause; nothing is switched, and the current certificate stays. A certificate that is
+not valid yet stays announced and is checked again at the next call, so the switch goes through once
+the system clock reaches its date; if it will not become valid in time, start over with a new
+generation 0 and have an operator approve the identity anew with the peers. For an expired one,
+start over the same way. Starting over means an empty directory for the announcer and a new anchor:
+with nothing on disk, the anchor you give is generation 0. The status report covers the certificate
+in use: when the `now` you give it lies before the certificate's validity, it is `Alert` with the
+headline `certificate not valid yet — peers refuse it`.
 
 ## Step 6 — what you do yourself
 

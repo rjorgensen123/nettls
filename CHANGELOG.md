@@ -222,6 +222,11 @@ A warning from rustdoc and an example that no longer compiles now fail CI.
 An extreme time could make the crate panic, or answer wrongly without a
 word. `Schedule::next_retry` and `Schedule::status` now return a `Result`.
 
+### Fixed — a certificate outside its dates is not switched in *(2026-11-29)*
+
+The switch refuses a new certificate that is not valid yet or has expired
+by the system clock, and the status report is `Alert` for one in use.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

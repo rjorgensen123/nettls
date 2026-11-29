@@ -171,15 +171,30 @@ const Y1960: i64 = -315_619_200;
 
 #[test]
 fn the_expiry_rules_answer_right_for_any_now() {
-    // Asked at i64::MIN, the expiry lies far ahead.
+    // Asked at i64::MIN, the expiry lies far ahead, so there is no expiry
+    // warning; the certificate is not valid yet, which is the headline.
     let r = Report::collect(i64::MIN, &material_between(Y2020, Y2040), None, vec![]);
-    assert_eq!(r.level, Level::Ok, "{}", r.headline);
+    assert_eq!(r.level, Level::Alert);
+    assert_eq!(r.headline, "certificate not valid yet — peers refuse it");
     assert!(!r.identity.expiry_warning);
     // Asked at i64::MAX, a certificate that expired in 1960 is long expired.
     let r = Report::collect(i64::MAX, &material_between(Y1955, Y1960), None, vec![]);
     assert_eq!(r.level, Level::Alert);
     assert_eq!(r.headline, "certificate expired — communication stops");
     assert!(r.identity.expiry_warning);
+}
+
+#[test]
+fn a_certificate_not_valid_yet_is_alert_and_says_peers_refuse_it() {
+    let m = material_between(Y2020, Y2040);
+    let r = Report::collect(Y2020 - 1, &m, None, vec![]);
+    assert_eq!(r.level, Level::Alert);
+    assert_eq!(r.headline, "certificate not valid yet — peers refuse it");
+    assert_eq!(r.summary().headline, r.headline);
+    // From its first valid second it reads as before.
+    let r = Report::collect(Y2020, &m, None, vec![]);
+    assert_eq!(r.level, Level::Ok, "{}", r.headline);
+    assert_eq!(r.headline, "TLS ok");
 }
 
 #[test]
