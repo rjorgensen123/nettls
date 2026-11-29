@@ -227,6 +227,12 @@ word. `Schedule::next_retry` and `Schedule::status` now return a `Result`.
 The switch refuses a new certificate that is not valid yet or has expired
 by the system clock, and the status report is `Alert` for one in use.
 
+### Changed — the lockfile takes the fixed curve25519-dalek *(2026-11-29)*
+
+`Cargo.lock` moves curve25519-dalek to 5.1.0 (RUSTSEC-2026-0620). No
+requirement in `Cargo.toml` changes; a crate that depends on nettls resolves
+the version itself.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python
