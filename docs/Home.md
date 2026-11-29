@@ -49,7 +49,7 @@ crate krypto uses for AEGIS at rest.
 | **Recognize a peer by its fingerprint** | no certificate authority, no name lookups |
 | **Change keys while the service runs** | no restart, no broken connections |
 | **Let the peer follow you onto the new one** | the old identity vouches for the new, signed |
-| **Require the peer to confirm** | a switch does not complete until the other side has acknowledged |
+| **Require the peer to confirm** | a switch does not complete until the other side has acknowledged, unless you choose to switch 14 days after the announcement anyway *(0.12.0)* |
 | **Send something secret to one specific recipient** | sealed so only the holder of the right key can open it |
 | **Know when the certificate expires** | well in advance, as a number you can alert on |
 
@@ -68,7 +68,9 @@ The library is built for two different situations, and it is worth knowing which
 
 The first is simple: one fingerprint, approved once. The second is the secure one: keys change so
 often that a key that leaks is already out of use. The price is that both sides have to take part
-— and the library enforces it: a switch does not complete until the peer has acknowledged.
+— and the library enforces it: a switch does not complete until the peer has acknowledged, unless
+you choose to switch 14 days after the announcement anyway, and then a peer that did not store it
+must be approved anew *(0.12.0)*.
 
 **Both parties must agree on which mode they are in.** If they do not, the library says so
 instead of guessing.

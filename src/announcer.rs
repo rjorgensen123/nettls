@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The rotation — asynchronous, with the acknowledgement as the only gate (SPEC-nettls §6.7).
+//! The rotation — asynchronous, with the acknowledgement as the only gate unless
+//! the program chooses to switch 14 days after the announcement (SPEC-nettls §6.7).
 //!
 //! ```text
 //! 1.  Create a new certificate, persist it
 //! 2.  Publish the announcement
 //! 3.  The peer stores it and acknowledges
 //! 4.  Roll — AT ANY TIME after EVERYONE has acked
+//!     (or, when the program has turned that on, 14 days after step 2)
 //! ```
 //!
 //! **There is no agreed point in time.** The peer accepts both `current` and
@@ -17,10 +19,15 @@
 //!
 //! If we roll before a peer has stored the new certificate, **its** handshake
 //! fails in that very moment — exactly the breakage §6 exists to avoid. Hence:
-//! no rotation until **every** registered peer has acked (§6.3b).
+//! no rotation until **every** registered peer has acked (§6.3b), unless the
+//! program has turned on [`Schedule::set_roll_without_acks`]: then the switch
+//! also goes through 14 days after the announcement was first published, and a
+//! peer that has not stored the new certificate must be approved anew by an
+//! operator *(0.12.0)*.
 //!
 //! The consequence is a coupling worth being honest about: if one peer is down,
-//! we cannot rotate against anyone. That is accepted, because everything runs
+//! we cannot rotate against anyone, or, with that rule on, not for 14 days
+//! *(0.12.0)*. That is accepted, because everything runs
 //! on one machine in the same compose — one module down while the others run
 //! **is** an error, and the coupling makes sure it becomes visible instead of
 //! being left standing.
@@ -55,6 +62,10 @@ pub const NOMINAL_AGE_DAYS: i64 = 7;
 pub const SPREAD_DAYS: i64 = 2;
 /// Never more than one rotation per peer per 24 hours, regardless of trigger.
 pub const MIN_BETWEEN_ROLLS_S: i64 = DAY_S;
+/// How long after the pending announcement was first published a schedule
+/// with [`Schedule::set_roll_without_acks`] turned on switches without every
+/// acknowledgement: 14 days *(0.12.0)*.
+pub const ROLL_WITHOUT_ACKS_AFTER_S: i64 = 14 * DAY_S;
 
 /// Draws the time of the next rotation: `issued + 7 days ± 2 days`.
 ///
@@ -139,6 +150,9 @@ pub struct Schedule {
     peers: BTreeSet<String>,
     /// When we last actually switched certificates. Enforces the rate limit.
     last_rolled: Option<i64>,
+    /// Whether the switch also goes through [`ROLL_WITHOUT_ACKS_AFTER_S`]
+    /// after the first announcement with peers still waiting *(0.12.0)*.
+    roll_without_acks: bool,
 }
 
 /// The most peers a [`Schedule`] holds *(0.12.0)*.
@@ -168,10 +182,12 @@ impl Schedule {
             state: ChainState::Idle { attempt_at },
             peers: set,
             last_rolled: None,
+            roll_without_acks: false,
         })
     }
 
-    /// Register a peer. From now on it, too, must ack before we roll.
+    /// Register a peer. From now on its acknowledgement, too, is waited for
+    /// before we roll.
     ///
     /// The name must be a component name, and a schedule holds at most 1024
     /// peers; a name outside the rule, or a new peer beyond the bound, is
@@ -197,7 +213,9 @@ impl Schedule {
     ///
     /// **Not an exceptional case.** If a module is decommissioned but stays in
     /// the registry, we wait forever for an acknowledgement from something that
-    /// does not exist — and then the instance can never rotate again (§6.3b, M-34).
+    /// does not exist — and then the instance can never rotate again (§6.3b, M-34),
+    /// or, with [`Schedule::set_roll_without_acks`] on, waits 14 days at every
+    /// rotation *(0.12.0)*.
     ///
     /// It takes no proof: it is the operator's named way out, not an
     /// acknowledgement *(0.12.0)*.
@@ -322,14 +340,43 @@ impl Schedule {
         }
     }
 
+    /// Turns on, or off, the switch without every acknowledgement: with it on,
+    /// [`Schedule::can_roll`] also says yes once [`ROLL_WITHOUT_ACKS_AFTER_S`]
+    /// have passed since the pending announcement was first published, with
+    /// peers still waiting, and the rate limit applies as before *(0.12.0)*.
+    ///
+    /// It is off unless set, and it is not saved: the program gives it at
+    /// every start, as it gives the peer list. Off, a rotation that never gets
+    /// every acknowledgement never switches, and the certificate in use runs
+    /// on to its expiry; on, a peer that did not store the announcement no
+    /// longer trusts the new certificate after the switch, and must be
+    /// approved anew by an operator, as at generation 0.
+    pub fn set_roll_without_acks(&mut self, on: bool) {
+        self.roll_without_acks = on;
+    }
+
     /// Can we switch certificates now?
     ///
-    /// Requires **both** that everyone has acked **and** that the rate limit is
-    /// respected. The rate limit stands regardless of what triggered the
-    /// rotation: it caps any vector that amounts to forcing rotations (§6.7c, M-22).
+    /// Requires **both** that everyone has acked — or, with
+    /// [`Schedule::set_roll_without_acks`] on, that [`ROLL_WITHOUT_ACKS_AFTER_S`]
+    /// have passed since the pending announcement was first published
+    /// *(0.12.0)* — **and** that the rate limit is respected. The time since
+    /// the announcement saturates, as in [`Schedule::alarm`]. The rate limit
+    /// stands regardless of what triggered the rotation: it caps any vector
+    /// that amounts to forcing rotations (§6.7c, M-22).
     pub fn can_roll(&self, now: i64) -> bool {
-        let all_acked = matches!(&self.state, ChainState::Announced { waiting_for, .. } if waiting_for.is_empty());
-        all_acked && self.rate_limit_ok(now)
+        let ready = match &self.state {
+            ChainState::Announced {
+                waiting_for,
+                first_announced,
+            } => {
+                waiting_for.is_empty()
+                    || (self.roll_without_acks
+                        && now.saturating_sub(*first_announced) >= ROLL_WITHOUT_ACKS_AFTER_S)
+            }
+            ChainState::Idle { .. } => false,
+        };
+        ready && self.rate_limit_ok(now)
     }
 
     /// Has enough time passed since the previous actual rotation?
@@ -825,7 +872,8 @@ impl Drop for PreviousOnDisk {
 /// is copied only deliberately, never by a derive. `Debug` redacts it.
 #[derive(Debug)]
 pub struct Pending {
-    /// The announcement itself, republished until everyone has acked.
+    /// The announcement itself, republished until everyone has acked or the
+    /// switch is made.
     pub announcement: Announcement,
     /// The new certificate as PEM.
     pub new_cert_pem: String,
@@ -1081,6 +1129,11 @@ pub struct Status {
     /// attempt, not time until the alarm: time until the app stops working.
     /// Anything else would give a smaller number than the one that matters,
     /// and a smaller number than the one that matters is worse than none (§6.8a).
+    ///
+    /// With [`Schedule::set_roll_without_acks`] on, the switch comes
+    /// [`ROLL_WITHOUT_ACKS_AFTER_S`] after the announcement, and a waiting peer
+    /// that has not stored the new certificate stops trusting ours then, which
+    /// can be before this count ends *(0.12.0)*.
     pub seconds_until_stop: i64,
 }
 
@@ -1697,7 +1750,8 @@ impl Announcer {
     /// promised something binding.
     ///
     /// Idempotent: if an announcement is already out, the same one is returned.
-    /// That is exactly the one that is republished until everyone has acked (§6.8a).
+    /// That is exactly the one that is republished until everyone has acked or
+    /// the switch is made (§6.8a).
     ///
     /// The promise is saved before the announcement is returned, so a restart
     /// resumes it (§6.9c). If saving fails, the error is returned, and the next
@@ -1844,9 +1898,10 @@ impl Announcer {
         self.save_pending()
     }
 
-    /// Register a peer while running *(0.11.0)*. From now on it, too, must ack
-    /// before we roll; a rotation already announced waits for it as well. The
-    /// promise is saved at once, so the change survives a restart.
+    /// Register a peer while running *(0.11.0)*. From now on its
+    /// acknowledgement, too, is waited for before we roll; a rotation already
+    /// announced waits for it as well. The promise is saved at once, so the
+    /// change survives a restart.
     ///
     /// nettls keeps no register of its own: the consumer's list, which goes
     /// into [`Schedule::new`] at start, must change too.
@@ -1864,10 +1919,11 @@ impl Announcer {
     }
 
     /// Remove a peer while running *(0.11.0)* — a decommissioned module that
-    /// stays in the list would block every rotation for good (§6.3b, M-34). A
-    /// rotation already announced stops waiting for it, and the promise is
-    /// saved at once. As with [`Announcer::add_peer`], the consumer's own list
-    /// must change too.
+    /// stays in the list would block every rotation for good (§6.3b, M-34), or
+    /// for 14 days each time with [`Schedule::set_roll_without_acks`] on
+    /// *(0.12.0)*. A rotation already announced stops waiting for it, and the
+    /// promise is saved at once. As with [`Announcer::add_peer`], the
+    /// consumer's own list must change too.
     ///
     /// It takes no proof: it is the operator's named way out, not an
     /// acknowledgement *(0.12.0)*.
@@ -1879,7 +1935,9 @@ impl Announcer {
         self.save_pending()
     }
 
-    /// Switch certificates — **only** if everyone has acked and the rate limit allows it.
+    /// Switch certificates — **only** if everyone has acked, or 14 days have
+    /// passed since the announcement with [`Schedule::set_roll_without_acks`]
+    /// on *(0.12.0)*, and the rate limit allows it.
     ///
     /// Returns the old fingerprint on a switch, `None` when we are not ready.
     /// Asking for a switch too early is not an error: it is the normal state
@@ -1898,8 +1956,9 @@ impl Announcer {
     /// mid-configuration is a self-inflicted interruption. The crate cannot
     /// know what such work is; it can ask.
     ///
-    /// The gate is consulted **only** once everyone has acknowledged, the rate
-    /// limit allows a switch, an announcement is pending and the next rotation
+    /// The gate is consulted **only** once everyone has acknowledged (or the
+    /// 14 days of [`Schedule::set_roll_without_acks`] have passed *(0.12.0)*),
+    /// the rate limit allows a switch, an announcement is pending and the next rotation
     /// time can be computed, and **before** anything moves. A `false` postpones
     /// the switch with no side effects — ask again later. After a yes, the pair
     /// in `new/` is read and checked: it must be the certificate that was
@@ -1908,7 +1967,8 @@ impl Announcer {
     /// **together**, inside this call: there is no way to roll the chain
     /// without the resolver following.
     ///
-    /// When everyone has acknowledged, the rate limit allows a switch and an
+    /// When everyone has acknowledged (or the 14 days have passed with that
+    /// rule on *(0.12.0)*), the rate limit allows a switch and an
     /// announcement is pending, and `now` plus the most [`draw_roll_time`]
     /// can add, 9 days less a second, does not fit in an `i64`, the call is
     /// [`TlsError::Params`] before the key is copied, the gate is asked or
@@ -1980,14 +2040,14 @@ impl Announcer {
             "the certificate fingerprint",
             &krypto::sha256(fresh.cert_chain()[0].as_ref()),
         )?;
-        // What is installed must be what was announced and acknowledged. The
+        // What is installed must be what was announced. The
         // material in `new/` is our own, but it is read back from disk: a
         // second `prepare`, another process on the same directory or a changed
         // file puts something else there.
         if !same_fingerprint(&new_fp, &announced_fp) {
             return Err(TlsError::Chain(format!(
-                "the certificate in {} is {new_fp}, but {announced_fp} was announced and \
-                 acknowledged. The switch is refused, and the current certificate stays",
+                "the certificate in {} is {new_fp}, but {announced_fp} was announced. The \
+                 switch is refused, and the current certificate stays",
                 self.dir.join("new").display()
             )));
         }
@@ -2528,7 +2588,7 @@ impl Schedule {
     ///
     /// Only peers that are in the list given to [`Schedule::new`] are waited
     /// for *(0.11.0)*: a peer the consumer has taken out of its list is not,
-    /// or a decommissioned module would block the rotation for good. A peer
+    /// or a decommissioned module would block the rotation. A peer
     /// left out by mistake gets a certificate it has not acked, and the trust
     /// failure that follows is visible and stops the traffic to it.
     pub fn restore_announced(&mut self, waiting_for: Vec<String>, first_announced: i64) {

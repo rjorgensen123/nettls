@@ -112,7 +112,8 @@ Use `mode2_params(...)` — the lifetime is always 30 days, on purpose not tunab
 of a guarantee.
 
 The price is that both sides take part. The library enforces it — a rotation does not complete
-until the peer has acknowledged.
+until the peer has acknowledged, unless you choose to switch 14 days after the announcement anyway
+(Step 5) *(0.12.0)*.
 
 > **Both parties must agree on the mode.** `check_mode(ours, theirs)` says so if you are not,
 > with a message you can display. It never guesses, and it never negotiates: a party that can
@@ -128,16 +129,19 @@ This is the part that asks the most of you, so here is the whole flow in broad s
 2. **The peers fetch and verify.** They check the signatures against what they have stored.
    If they hold, they store the new certificate as accepted — *next to* the old one.
 3. **The peers acknowledge.** The receipt is signed too, and it is the gate. Without it, nothing
-   more happens. A peer acknowledges every announcement that verifies, also one it has already
-   stored: then it sends the receipt again, followed by a *handled* message — "this I have
+   more happens, unless you have turned on the switch after 14 days (below) *(0.12.0)*. A peer
+   acknowledges every announcement that verifies, also one it has already stored: then it sends
+   the receipt again, followed by a *handled* message — "this I have
    handled; here is the acknowledgement once more" — since its first receipt may have been lost
    *(0.12.0)*.
-4. **You roll.** When everyone has acknowledged, you switch certificates. It happens while the
+4. **You roll.** When everyone has acknowledged, or 14 days after the announcement if you have
+   chosen so *(0.12.0)*, you switch certificates. It happens while the
    service runs — no restart, no broken connections.
 
 In practice `Announcer` keeps track of this for you: call `prepare()` when you want to announce,
 `acked()` with the peer's name, its receipt and the key you pinned for it when a peer has answered,
-and `roll_if_ready()` regularly. The last one does nothing until everyone has acknowledged.
+and `roll_if_ready()` regularly. The last one does nothing until everyone has acknowledged, or
+until the 14 days have passed when you have turned that on *(0.12.0)*.
 `acked()` **verifies** the receipt before it strikes the peer from the list *(0.12.0)*: the receipt
 must be to you, from that peer, which must be one of your peers, signed with its pinned key, and for
 the fingerprint you announced. A refused receipt changes nothing.
@@ -170,10 +174,22 @@ the trust surface would grow with every rotation, and an old leaked key would ke
 **Have work that must not be interrupted?** Use `roll_if_ready_gated(now, || safe_now())`. The
 receipt answers for the peer; the gate answers for **you** — a gateway holding a device session
 open mid-configuration returns `false` and is asked again later. The gate is consulted only once
-everyone has acknowledged, the rate limit allows a switch, something is pending and the next
+everyone has acknowledged (or the 14 days have passed, when turned on *(0.12.0)*), the rate limit
+allows a switch, something is pending and the next
 rotation time can be computed, and a `false` postpones with no side effects. After a yes, the
 switch reads the pair in `new/` and checks that it is the certificate that was announced and that
 it is valid by the system clock; if not, the switch is still refused *(0.12.0)*.
+
+**A peer that never acknowledges?** By default the switch waits for every receipt, however long
+that takes. You can choose otherwise *(0.12.0)*: `schedule.set_roll_without_acks(true)`
+(`set_roll_without_acks(True)` in Python), on the `Schedule` before you give it to
+`Announcer::new`, lets the switch go through `ROLL_WITHOUT_ACKS_AFTER_S` (14 days) after the
+announcement was first published, with peers still on the waiting list; the 24-hour cap still
+applies. It is off unless you set it, and it is not saved: set it at every start, as you give the
+peer list. Each choice has its cost. Off, a rotation that never gets every receipt never switches,
+and the certificate in use runs on until it expires. On, a peer that did not store the
+announcement no longer trusts your new certificate after the switch, and has to be brought back
+with a new operator approval, as at generation 0.
 
 ### The switch and the live connections
 

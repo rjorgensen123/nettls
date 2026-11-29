@@ -147,7 +147,7 @@ pub struct RotationReport {
     pub waiting_for: Vec<String>,
     /// Has the 12-hour alarm fired?
     pub alarm: bool,
-    /// Seconds until internal communication actually stops (the countdown).
+    /// Seconds until the certificate in use expires (the countdown).
     pub seconds_until_stop: i64,
 }
 

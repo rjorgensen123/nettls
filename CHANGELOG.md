@@ -239,6 +239,12 @@ A value from a peer is checked before it is compared, stored or shown. A
 name or fingerprint outside its rule, given to `verify`, `acked` or
 `Announcer::new`, is now `Params` at once.
 
+### Added — a switch 14 days after the announcement, when the program chooses it *(2026-11-29)*
+
+`Schedule::set_roll_without_acks(true)` lets the switch go through 14 days
+after the announcement was first published, also when receipts are missing.
+It is off unless set, and nothing changes for a program that does not set it.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

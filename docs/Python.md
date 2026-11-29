@@ -192,7 +192,7 @@ announcer = an.Announcer.new(
 
 announcement = announcer.prepare(now)             # make, store, announce
 announcer.acked("peer", receipt, pinned_pubkey)   # verifies, then strikes "peer" (0.12.0)
-old = announcer.roll_if_ready(now)                # switches only when everyone has acked
+old = announcer.roll_if_ready(now)                # by default, switches only when everyone has acked
 ```
 
 The rhythm is yours, as in Rust: nothing happens unless you call it. `announcer.acked` verifies the

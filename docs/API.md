@@ -759,7 +759,7 @@ impl Recognition {
 
 | Group | Type | Names |
 |---|---|---|
-| Time | `i64` | `DAY_S` (86 400) · `NOMINAL_AGE_DAYS` (7) · `SPREAD_DAYS` (±2) · `MIN_BETWEEN_ROLLS_S` (86 400) · `ALARM_AFTER_S` (12 h) |
+| Time | `i64` | `DAY_S` (86 400) · `NOMINAL_AGE_DAYS` (7) · `SPREAD_DAYS` (±2) · `MIN_BETWEEN_ROLLS_S` (86 400) · `ALARM_AFTER_S` (12 h) · `ROLL_WITHOUT_ACKS_AFTER_S` (14 d) *(0.12.0)* |
 | Lifetime | `u32`; `MODE1_WARN_DAYS` is `i64` | `MODE2_LIFETIME_DAYS` (30) · `MODE1_MIN_DAYS` (47) · `MODE1_DEFAULT_DAYS` (90) · `MODE1_MAX_DAYS` (365) · `MODE1_WARN_DAYS` (30) |
 | Clock drift | `i64` | `DRIFT_NORMAL_S` (5) · `DRIFT_WARNING_S` (30) · `DRIFT_JUMP_S` (10) |
 | File | `&str` | `PENDING_FILE` (`pending-rotation.json`) |
@@ -798,6 +798,8 @@ impl Schedule {
     pub fn acked_handled(&mut self, peer: &str, handled: &Handled, pinned_pubkey: &[u8],
                          expected_new_fp: &str) -> Result<(), TlsError>;   // the same, for a Handled (0.12.0)
     pub fn waiting_for(&self) -> Vec<&str>;      // empty = ready to roll
+    pub fn set_roll_without_acks(&mut self, on: bool);   // switch 14 d after the announcement anyway;
+                                       // off unless set, not saved (0.12.0)
     pub fn can_roll(&self, now: i64) -> bool;
     pub fn rate_limit_ok(&self, now: i64) -> bool;
     pub fn rolled(&mut self, now: i64) -> Result<(), TlsError>;
@@ -823,6 +825,14 @@ not fit in an `i64` (only then: the 7 days and the offset are added together bef
 the answer is yes or no (`rate_limit_ok`, `can_roll`, `alarm`, `mode1_should_warn`), the difference
 saturates, and the answer is right for any value. `next_retry` picks its interval from the saturated
 time since the first announcement, which is the right one.
+
+`can_roll` says yes when an announcement is pending, everyone has acknowledged and the rate limit
+allows a switch. After `set_roll_without_acks(true)` it also says yes, with peers still waiting,
+once `ROLL_WITHOUT_ACKS_AFTER_S` (14 days) have passed since the pending announcement was first
+published; the rate limit still applies *(0.12.0)*. The setting is off unless set and is not saved;
+`restore_announced` and `rolled` leave it as it is, and a `Schedule` given to `Announcer::new`
+carries it. Give it at every start, as the peer list. A peer that did not store the announcement no
+longer trusts the new certificate after such a switch, and must be approved anew by an operator.
 
 `acked` and `acked_handled` take the peer's message and verify it before anything is struck from
 the waiting list *(0.12.0)*: something must be announced, `peer` must be one of the peers, and the
@@ -854,7 +864,9 @@ impl Status {
 `seconds_until_stop` counts to the moment communication actually **stops** (certificate expiry)
 — not to the next retry, not to the alarm. It is `expires - now`, exact: when that does not fit in
 an `i64`, `Schedule::status` and `Announcer::status` give `Params` instead of a `Status`
-*(0.12.0)*.
+*(0.12.0)*. With `set_roll_without_acks` on, the switch comes `ROLL_WITHOUT_ACKS_AFTER_S` after the
+announcement, and a waiting peer that has not stored the new certificate stops trusting ours then,
+which can be before this count ends *(0.12.0)*.
 
 ### `Announcer` — the one that binds it together
 

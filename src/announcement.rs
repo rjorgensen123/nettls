@@ -850,7 +850,9 @@ pub struct ReceiptJson {
 
 /// "I have stored your next certificate."
 ///
-/// Without it we do not roll (§6.8a): if A rolls before B has stored the new
+/// Without it we do not roll (§6.8a), unless the program has turned on
+/// [`Schedule::set_roll_without_acks`](crate::announcer::Schedule::set_roll_without_acks)
+/// *(0.12.0)*: if A rolls before B has stored the new
 /// one, B's handshake fails that very moment — exactly the breakage §6 exists to
 /// avoid. The receipt is not a courtesy; it is the condition that makes the
 /// asynchronous rotation safe.

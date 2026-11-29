@@ -104,6 +104,13 @@ impl Schedule {
         Ok(())
     }
 
+    /// Turns on, or off, the switch 14 days after the first announcement
+    /// without every acknowledgement; off unless set, and not saved (0.12.0).
+    fn set_roll_without_acks(&self, on: bool) -> PyResult<()> {
+        lock(&self.inner)?.set_roll_without_acks(on);
+        Ok(())
+    }
+
     fn should_announce(&self, now: i64) -> PyResult<bool> {
         Ok(lock(&self.inner)?.should_announce(now))
     }
@@ -774,6 +781,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SPREAD_DAYS", an::SPREAD_DAYS)?;
     m.add("MIN_BETWEEN_ROLLS_S", an::MIN_BETWEEN_ROLLS_S)?;
     m.add("ALARM_AFTER_S", an::ALARM_AFTER_S)?;
+    m.add("ROLL_WITHOUT_ACKS_AFTER_S", an::ROLL_WITHOUT_ACKS_AFTER_S)?;
     m.add("MODE1_WARN_DAYS", an::MODE1_WARN_DAYS)?;
     m.add("DRIFT_NORMAL_S", an::DRIFT_NORMAL_S)?;
     m.add("DRIFT_WARNING_S", an::DRIFT_WARNING_S)?;
