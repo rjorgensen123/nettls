@@ -124,3 +124,93 @@ fn statement_is_fail_closed_on_form() {
     assert!(alg_from_token("aegis256").is_ok());
     assert!(alg_from_token("AEGIS256").is_err());
 }
+
+#[test]
+fn a_component_outside_the_name_rule_is_refused_before_it_is_compared_or_shown() {
+    // 0.12.0: at the bound, a name of 32 bytes is compared as before.
+    let m = identity("service");
+    let pkcs8 = m.anchor_pkcs8().unwrap();
+    let s = SupportStatement::signed("service", &[Alg::Aes256Gcm], 1, &pkcs8).unwrap();
+    let cert = m.cert_chain()[0].as_ref().to_vec();
+    for (component, text) in [
+        (
+            format!("{}marker", "x".repeat(27)),
+            "component: too long (max 32 characters for a component name)",
+        ),
+        (
+            "service\nmarker".to_string(),
+            "component: the character '\\n' is outside [a-z0-9-]",
+        ),
+    ] {
+        let mut wrong = s.clone();
+        wrong.component = component;
+        let err = wrong.verify("service", &cert).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(err.to_string().contains(text), "{err}");
+        assert!(!err.to_string().contains("marker"), "{err}");
+    }
+    let mut at_bound = s.clone();
+    at_bound.component = "x".repeat(32);
+    let err = at_bound.verify("service", &cert).unwrap_err();
+    assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+    assert!(err.to_string().contains("was expected"), "{err}");
+}
+
+#[test]
+fn a_supported_list_over_3_entries_or_an_entry_over_9_bytes_is_refused_without_being_shown() {
+    // 0.12.0: three tokens of at most 9 bytes are what the format knows.
+    let m = identity("service");
+    let pkcs8 = m.anchor_pkcs8().unwrap();
+    let all = [Alg::Aegis256, Alg::XChaCha20Poly1305, Alg::Aes256Gcm];
+    let s = SupportStatement::signed("service", &all, 1, &pkcs8).unwrap();
+    let cert = m.cert_chain()[0].as_ref().to_vec();
+    assert_eq!(s.verify("service", &cert).unwrap(), all);
+
+    for (supported, text) in [
+        (
+            vec!["aegis256", "xchacha20", "aes256gcm", "marker"],
+            "supported has 4 entries, over the bound of 3",
+        ),
+        (
+            vec!["aegis256", "markermark"],
+            "supported entry 1 is 10 bytes, over the bound of 9 bytes",
+        ),
+    ] {
+        let mut wrong = s.clone();
+        wrong.supported = supported.iter().map(|t| t.to_string()).collect();
+        let err = wrong.verify("service", &cert).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(err.to_string().contains(text), "{err}");
+        assert!(!err.to_string().contains("marker"), "{err}");
+    }
+    let mut at_bound = s.clone();
+    at_bound.supported = vec!["rot13rot1".to_string()];
+    let err = at_bound.verify("service", &cert).unwrap_err();
+    assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+    assert!(
+        err.to_string().contains("unknown token \"rot13rot1\""),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_unknown_token_over_9_bytes_is_refused_without_being_shown() {
+    // 0.12.0: a token of at most 9 bytes is shown as before.
+    use nettls::canonical::algsupport_v1;
+    let text = "is 10 bytes, over the bound of 9 bytes";
+    for err in [
+        algsupport_v1("service", "aegis256,markermark", 1).unwrap_err(),
+        alg_from_token("markermark").unwrap_err(),
+    ] {
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(err.to_string().contains(text), "{err}");
+        assert!(!err.to_string().contains("marker"), "{err}");
+    }
+    let err = algsupport_v1("service", "rot13rot1", 1).unwrap_err();
+    assert!(
+        err.to_string().contains("unknown token \"rot13rot1\""),
+        "{err}"
+    );
+    let err = alg_from_token("rot13rot1").unwrap_err();
+    assert!(err.to_string().contains("\"rot13rot1\""), "{err}");
+}

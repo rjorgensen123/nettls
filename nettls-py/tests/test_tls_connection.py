@@ -143,6 +143,17 @@ def test_receive_holds_at_most_16_mib_and_takes_nothing_over_it(server_identity)
     assert client.is_handshaking()
 
 
+def test_a_server_name_over_253_bytes_is_refused_without_being_shown(server_identity):
+    # 0.12.0: refused before it is copied or handed to rustls; 253 bytes are taken.
+    config = nettls.pinned_client_config(server_identity.fingerprint_sha256())
+    labels = ".".join(c * 63 for c in "abc")
+    over_bound = "server_name is 254 bytes, over the bound of 253"
+    with pytest.raises(nettls.ParamsError, match=over_bound) as e:
+        TlsConnection.client(config, f"{labels}.marker{'d' * 56}")
+    assert "marker" not in str(e.value)
+    TlsConnection.client(config, f"{labels}.{'d' * 61}")
+
+
 def test_garbage_instead_of_a_client_hello_is_refused(server_identity):
     server = TlsConnection.server(server_identity.server_config())
     with pytest.raises(OSError) as e:

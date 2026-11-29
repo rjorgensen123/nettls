@@ -233,6 +233,12 @@ by the system clock, and the status report is `Alert` for one in use.
 requirement in `Cargo.toml` changes; a crate that depends on nettls resolves
 the version itself.
 
+### ⚠ Changed — a refused value is not repeated in the error *(2026-11-29)*
+
+A value from a peer is checked before it is compared, stored or shown. A
+name or fingerprint outside its rule, given to `verify`, `acked` or
+`Announcer::new`, is now `Params` at once.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

@@ -57,28 +57,31 @@ its top.
 
 **An input a change adds gets an upper bound,** an error that says so, and a line in
 `docs/API.md`. Bounded: certificate names (SANs and the common name) and their number,
-fingerprints in messages and the pin an operator writes, signatures read from messages, a
-certificate as PEM wherever nettls parses one for an announcement, an identity or a `Generation`, a
-certificate as DER wherever nettls parses one and the DER `cert_fingerprint_sha256` hashes, the size
-of a certificate nettls generates, the validity in days, certificate and key files and PEM given
-directly, the files the announcer keeps, the archive and its lines, peer names and their number,
-ALPN lists, PEM labels, the JSON text `loads` takes in Python, the ciphertext a Python
-`TlsConnection` holds, the locked file and the envelope, and passwords; whatever reaches krypto is
-bounded by krypto's limits. A file is checked against its bound before it is read, and no more than
-one byte past the bound is ever read.
+fingerprints in messages and the pin an operator writes, signatures read from messages, the version
+field `v` of the messages *(0.12.0)*, a certificate as PEM wherever nettls parses one for an
+announcement, an identity or a `Generation`, a certificate as DER wherever nettls parses one, the
+DER `cert_fingerprint_sha256` hashes and the receiver's certificates `Announcement::verify` hashes
+*(0.12.0)*, the size of a certificate nettls generates, the validity in days, certificate and key
+files and PEM given directly, the files the announcer keeps, the archive and its lines, peer names
+and their number, the name a `verify` expects, the peer and the fingerprint `acked` and
+`acked_handled` take, the announcer's `name` and the fingerprints in its `OwnMaterial` *(0.12.0)*,
+the `component` and the `supported` list of a support statement and an AEAD token *(0.12.0)*, the
+`fingerprint` and `not_after` of an identity (`IdentityJson`) *(0.12.0)*, ALPN lists, PEM labels,
+the JSON text `loads` takes in Python, the `server_name` a Python client takes *(0.12.0)*, the
+ciphertext a Python `TlsConnection` holds, the locked file and the envelope, and passwords;
+whatever reaches krypto is bounded by krypto's limits. A file is checked against its bound before it
+is read, and no more than one byte past the bound is ever read.
 
 Not every existing input has a bound. Among those without one: the names, fingerprints and list of
-peers the status report takes (`PeerReport`, `Report::collect`); the `fingerprint` given to
-`IdentityJson::new`, and the `not_after` of an `IdentityJson`; the `supported` list of a
-`SupportStatement`, which `verify` joins before it checks it; the text the `message` calls of
-`Status`, `ModeCheck`, `ClockDrift` and `Deviation` put into their messages; the announcer's `name`
-and the fingerprints in its `OwnMaterial`, which `Announcer::new` keeps unchecked until `prepare`;
-the list `Schedule::restore_announced` takes; and text that is only compared, such as the name a
-`verify` expects, the peer given to `remove_peer` and the fingerprint given to
-`Generations::observed`. `Announcement::verify` hashes the receiver's own certificates
-(`prev_cert_der`, `curr_cert_der`) before the 1 MiB bound applies to them. Time values (Unix
-seconds as `i64`, such as `now`) have no bound and are not checked for range at all; the
-arithmetic on them is checked or saturating instead *(0.12.0)*.
+peers the status report takes (`PeerReport`, `Report::collect`); the text the `message` calls of
+`Status`, `ModeCheck`, `ClockDrift` and `Deviation` put into their messages; the list
+`Schedule::restore_announced` takes; text that is only compared, such as the peer given to
+`remove_peer` and the fingerprint given to `Generations::observed`; the public fields of a struct,
+which a caller can set after a value is built and which are checked only where a call reads them
+(an `IdentityJson` is serialized as its fields stand); and the `field` and `max` parameters of the
+public `require_*` helpers in `canonical`, which name the field in the error and set its bound.
+Time values (Unix seconds as `i64`, such as `now`) have no bound and are not checked for range at
+all; the arithmetic on them is checked or saturating instead *(0.12.0)*.
 
 **No input makes the crate panic.** Arithmetic on a time value is checked, with `Params` where a
 result does not fit in an `i64`; saturating where a yes or no answer stays right; or done in

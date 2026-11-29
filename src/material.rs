@@ -1088,9 +1088,10 @@ fn validate_san_name(name: &str, field: &str) -> Result<(), TlsError> {
     if name.parse::<std::net::IpAddr>().is_ok() {
         return Ok(());
     }
+    // Refused for its length, the name is not shown (0.12.0).
     if name.len() > MAX_DNS_NAME {
         return Err(TlsError::Params(format!(
-            "{field} {name:?} is {} characters — a DNS name can be at most {MAX_DNS_NAME}",
+            "{field} is {} bytes, over the bound of {MAX_DNS_NAME} bytes for a DNS name",
             name.len()
         )));
     }
@@ -1412,6 +1413,23 @@ mod tests {
                 .contains("as PEM, over the bound of 16384 bytes"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_san_over_253_bytes_is_refused_without_being_shown() {
+        // 0.12.0: a name of 253 bytes is taken as before.
+        let labels = format!("{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63));
+        validate_san_name(&format!("{labels}.{}", "d".repeat(61)), "SAN").unwrap();
+
+        let over = format!("{labels}.marker{}", "d".repeat(56));
+        let err = validate_san_name(&over, "SAN").unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(
+            err.to_string()
+                .contains("SAN is 254 bytes, over the bound of 253 bytes for a DNS name"),
+            "{err}"
+        );
+        assert!(!err.to_string().contains("marker"), "{err}");
     }
 
     #[test]

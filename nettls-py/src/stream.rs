@@ -300,8 +300,21 @@ fn closed() -> PyErr {
     PyValueError::new_err("the stream is closed")
 }
 
-/// The name a client sends. A name rustls cannot use is a `ParamsError`.
+/// The longest `server_name` a client takes, in bytes: the most a DNS name
+/// has (0.12.0).
+const MAX_SERVER_NAME_LEN: usize = 253;
+
+/// The name a client sends. A name rustls cannot use is a `ParamsError`. A
+/// name over `MAX_SERVER_NAME_LEN` bytes is a `ParamsError` before it is
+/// copied or handed to rustls, and is not shown (0.12.0).
 fn to_server_name(name: &str) -> PyResult<ServerName<'static>> {
+    if name.len() > MAX_SERVER_NAME_LEN {
+        return Err(err(nettls::TlsError::Params(format!(
+            "server_name is {} bytes, over the bound of {MAX_SERVER_NAME_LEN} bytes for a DNS name; \
+             it was not used",
+            name.len()
+        ))));
+    }
     ServerName::try_from(name.to_owned()).map_err(|e| {
         err(nettls::TlsError::Params(format!(
             "server_name {name:?} is not a valid name: {e}"

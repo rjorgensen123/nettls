@@ -235,6 +235,13 @@ impl Schedule {
     /// A peer that has already acknowledged and acknowledges again with a valid
     /// message gets `Ok`, and nothing changes: a receipt and a handled message
     /// can arrive one after the other. On an error nothing changes.
+    ///
+    /// Before anything else, `peer` must be a component name, by
+    /// [`canonical::require_component_name`](crate::canonical::require_component_name),
+    /// and `expected_new_fp` 64 lowercase hex characters, by
+    /// [`canonical::require_fingerprint`](crate::canonical::require_fingerprint);
+    /// a value outside its rule is [`TlsError::Params`], and is not repeated
+    /// *(0.12.0)*.
     pub fn acked(
         &mut self,
         peer: &str,
@@ -242,7 +249,7 @@ impl Schedule {
         pinned_pubkey: &[u8],
         expected_new_fp: &str,
     ) -> Result<(), TlsError> {
-        self.check_acknowledgement(peer, "receipt")?;
+        self.check_acknowledgement(peer, "receipt", expected_new_fp)?;
         receipt.verify(peer, pinned_pubkey, expected_new_fp)?;
         self.strike(peer);
         Ok(())
@@ -259,15 +266,24 @@ impl Schedule {
         pinned_pubkey: &[u8],
         expected_new_fp: &str,
     ) -> Result<(), TlsError> {
-        self.check_acknowledgement(peer, "handled message")?;
+        self.check_acknowledgement(peer, "handled message", expected_new_fp)?;
         handled.verify(peer, pinned_pubkey, expected_new_fp)?;
         self.strike(peer);
         Ok(())
     }
 
-    /// Refuses an acknowledgement (`what`) when nothing is announced, or when
-    /// `peer` is not one of the peers.
-    fn check_acknowledgement(&self, peer: &str, what: &str) -> Result<(), TlsError> {
+    /// Refuses an acknowledgement (`what`) when `peer` is not a component name
+    /// or `expected_new_fp` not 64 lowercase hex characters, with
+    /// [`TlsError::Params`] *(0.12.0)*; then when nothing is announced, or
+    /// when `peer` is not one of the peers.
+    fn check_acknowledgement(
+        &self,
+        peer: &str,
+        what: &str,
+        expected_new_fp: &str,
+    ) -> Result<(), TlsError> {
+        crate::canonical::require_component_name(peer, "peer")?;
+        crate::canonical::require_fingerprint(expected_new_fp, "expected_new_fp")?;
         if !matches!(self.state, ChainState::Announced { .. }) {
             return Err(TlsError::ProofInvalid(format!(
                 "a {what} from {peer:?} arrived, but nothing is announced — it came late or \
@@ -1525,9 +1541,11 @@ use crate::{CertSource, SelfSignedParams};
 /// [`TlsMaterial::anchor_pkcs8`](crate::material::TlsMaterial::anchor_pkcs8),
 /// which returns exactly this type.
 pub struct OwnMaterial {
-    /// The previous generation. `None` until the first rotation.
+    /// The previous generation. `None` until the first rotation. Its
+    /// fingerprint is checked as `current`'s is *(0.12.0)*.
     pub previous: Option<(String, krypto::SecretBuf)>,
-    /// Current: fingerprint (bare hex) and PKCS#8.
+    /// Current: fingerprint (bare hex) and PKCS#8. [`Announcer::new`] refuses a
+    /// fingerprint that is not 64 lowercase hex characters *(0.12.0)*.
     pub current: (String, krypto::SecretBuf),
 }
 
@@ -1582,6 +1600,13 @@ impl Announcer {
     /// must handle. (This used to be two separate calls the consumer had to
     /// remember — the trap SPEC-nettls §6.11b exists to remove.)
     ///
+    /// `name` must be a component name, by
+    /// [`canonical::require_component_name`](crate::canonical::require_component_name),
+    /// and each fingerprint in `anchor` 64 lowercase hex characters, by
+    /// [`canonical::require_fingerprint`](crate::canonical::require_fingerprint).
+    /// A value outside its rule is [`TlsError::Params`], refused first, before
+    /// anything on disk is read or written, and is not repeated *(0.12.0)*.
+    ///
     /// A password over `krypto::password::MAX_PASSWORD_BYTES` is
     /// [`TlsError::Params`], refused before anything on disk is read or
     /// written *(0.12.0)*.
@@ -1601,11 +1626,17 @@ impl Announcer {
         schedule: Schedule,
         password: Option<krypto::SecretString>,
     ) -> Result<Self, TlsError> {
+        let name = name.into();
+        crate::canonical::require_component_name(&name, "name")?;
+        crate::canonical::require_fingerprint(&anchor.current.0, "anchor.current")?;
+        if let Some((fp, _)) = &anchor.previous {
+            crate::canonical::require_fingerprint(fp, "anchor.previous")?;
+        }
         if let Some(pw) = &password {
             crate::lockbox::check_password_len(pw)?;
         }
         let s = Self {
-            name: name.into(),
+            name,
             dir: dir.into(),
             password,
             params,
@@ -1732,6 +1763,11 @@ impl Announcer {
     /// A peer that has already acknowledged and acknowledges again with a valid
     /// message gets `Ok`, and nothing changes. When the call refuses, neither
     /// the waiting list nor the saved promise changes.
+    ///
+    /// Before anything else, `peer` must be a component name, by
+    /// [`canonical::require_component_name`](crate::canonical::require_component_name);
+    /// one outside the rule is [`TlsError::Params`], and is not repeated
+    /// *(0.12.0)*.
     pub fn acked(
         &self,
         peer: &str,
@@ -1761,7 +1797,8 @@ impl Announcer {
         )
     }
 
-    /// What [`Announcer::acked`] and [`Announcer::acked_handled`] share. An
+    /// What [`Announcer::acked`] and [`Announcer::acked_handled`] share. A
+    /// `peer` that is not a component name is refused first *(0.12.0)*. An
     /// acknowledgement (`what`) addressed to `addressee` is refused unless an
     /// announcement is pending and `addressee` is this announcer; `ack` then
     /// checks and verifies it against the announced fingerprint in the
@@ -1778,6 +1815,7 @@ impl Announcer {
         addressee: &str,
         ack: impl FnOnce(&mut Schedule, &str) -> Result<(), TlsError>,
     ) -> Result<(), TlsError> {
+        crate::canonical::require_component_name(peer, "peer")?;
         {
             let pending = self
                 .pending

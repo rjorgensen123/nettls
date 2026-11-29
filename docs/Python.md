@@ -199,7 +199,9 @@ The rhythm is yours, as in Rust: nothing happens unless you call it. `announcer.
 receipt before it strikes the peer *(0.12.0)*: it must be to this announcer, from `"peer"`, which
 must be one of the peers, signed with that peer's pinned Ed25519 key, which comes from krypto, as
 in Rust — `krypto_py.sign` in Python — and for the fingerprint announced. A refused receipt raises
-`ProofInvalidError` and changes nothing. A `Handled` from the peer counts as a receipt:
+`ProofInvalidError` and changes nothing, while a `peer` that is not a component name, or a
+fingerprint given to `Schedule.acked` that is not 64 lowercase hex characters, raises `ParamsError`
+*(0.12.0)*. A `Handled` from the peer counts as a receipt:
 `announcer.acked_handled("peer", handled, pinned_pubkey)` checks it the same way *(0.12.0)*.
 `Schedule.acked` and `Schedule.acked_handled` take the announced fingerprint as well, last.
 

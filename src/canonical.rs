@@ -94,7 +94,15 @@ pub fn require_component_name(v: &str, field: &str) -> Result<(), TlsError> {
 ///
 /// Refuses empty, too long, and anything that could break the line structure
 /// — `\n`, `\r` and other control characters.
+///
+/// More than `4 * max` bytes cannot be `max` characters, so such a value is
+/// refused as too long before its characters are counted *(0.12.0)*.
 pub fn require_name(v: &str, field: &str, max: usize) -> Result<(), TlsError> {
+    if v.len() > max.saturating_mul(4) {
+        return Err(TlsError::Params(format!(
+            "{field}: too long (max {max} characters)"
+        )));
+    }
     if v.is_empty() {
         return Err(TlsError::Params(format!("{field}: cannot be empty")));
     }
@@ -112,10 +120,42 @@ pub fn require_name(v: &str, field: &str, max: usize) -> Result<(), TlsError> {
     Ok(())
 }
 
+/// The longest version field `v` a message read from JSON may carry, in bytes
+/// *(0.12.0)*.
+const MAX_VERSION_LEN: usize = 64;
+
+/// Requires the version field `v` of a message read from JSON to be
+/// `expected`, the first line of its canonical form. A `v` over 64 bytes is
+/// [`TlsError::Proof`] whose text gives its length and not its content; a
+/// shorter one that is not `expected` is shown escaped, as `{:?}` shows it
+/// *(0.12.0)*. Every `from_json` of a signed message checks `v` here.
+pub(crate) fn require_version(v: &str, expected: &str) -> Result<(), TlsError> {
+    if v.len() > MAX_VERSION_LEN {
+        return Err(TlsError::Proof(format!(
+            "unknown message version: v is {} bytes, over the bound of {MAX_VERSION_LEN} bytes; \
+             expected \"{expected}\"",
+            v.len()
+        )));
+    }
+    if v != expected {
+        return Err(TlsError::Proof(format!(
+            "unknown message version {v:?}, expected \"{expected}\""
+        )));
+    }
+    Ok(())
+}
+
 /// Joins the lines into canonical form: LF between, **no** trailing LF.
 fn assemble(lines: &[&str]) -> Vec<u8> {
     lines.join("\n").into_bytes()
 }
+
+/// The most tokens a support statement lists: the three of [`algsupport_v1`]'s
+/// order, `aegis256`, `xchacha20` and `aes256gcm` *(0.12.0)*.
+pub(crate) const MAX_ALG_TOKENS: usize = 3;
+/// The longest of those tokens, in bytes: `xchacha20` and `aes256gcm` are 9
+/// *(0.12.0)*.
+pub(crate) const MAX_ALG_TOKEN_LEN: usize = 9;
 
 /// The signed AEAD support statement (0.8.2) — the authenticated basis for
 /// algorithm fallback. Only the party that does NOT support an algorithm can
@@ -130,15 +170,23 @@ fn assemble(lines: &[&str]) -> Vec<u8> {
 ///
 /// The token list is validated fail-closed: unknown tokens, duplicates, an
 /// empty list or a non-canonical order are rejected — two spellings of the
-/// same support set must not exist.
+/// same support set must not exist. A token over 9 bytes is refused by its
+/// length, without being shown *(0.12.0)*.
 pub fn algsupport_v1(component: &str, algs: &str, timestamp: i64) -> Result<Vec<u8>, TlsError> {
     require_component_name(component, "component")?;
-    const ORDER: [&str; 3] = ["aegis256", "xchacha20", "aes256gcm"];
+    const ORDER: [&str; MAX_ALG_TOKENS] = ["aegis256", "xchacha20", "aes256gcm"];
     if algs.is_empty() {
         return Err(TlsError::Params("algs: cannot be empty".into()));
     }
     let mut last_pos: Option<usize> = None;
     for token in algs.split(',') {
+        if token.len() > MAX_ALG_TOKEN_LEN {
+            return Err(TlsError::Params(format!(
+                "algs: a token is {} bytes, over the bound of {MAX_ALG_TOKEN_LEN} bytes — known: \
+                 aegis256, xchacha20, aes256gcm",
+                token.len()
+            )));
+        }
         let Some(pos) = ORDER.iter().position(|t| *t == token) else {
             return Err(TlsError::Params(format!(
                 "algs: unknown token {token:?} — known: aegis256, xchacha20, aes256gcm"
@@ -379,5 +427,12 @@ mod tests {
     fn empty_name_is_rejected() {
         assert!(approve_v1("", FP_A, "operator", 1).is_err());
         assert!(approve_v1("gateway", FP_A, "", 1).is_err());
+    }
+
+    #[test]
+    fn require_name_with_the_largest_max_takes_a_short_name_without_overflowing() {
+        // 0.12.0: the byte bound, four bytes for each of `max` characters,
+        // cannot overflow.
+        require_name("operator", "approved_by", usize::MAX).unwrap();
     }
 }

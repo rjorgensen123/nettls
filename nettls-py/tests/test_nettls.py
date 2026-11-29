@@ -173,6 +173,16 @@ def test_a_json_text_over_1_mib_is_a_value_error_before_it_is_parsed():
         AnnouncementJson.loads("x" * (1024 * 1024 + 1))
 
 
+def test_a_version_over_64_bytes_is_refused_without_being_shown():
+    # 0.12.0: `loads` takes the text; `from_json` refuses `v` by its length.
+    data = json.loads(Receipt.new("service", "gateway", FP_B, 100, SEED).to_json().dumps())
+    data["v"] = "x" * 59 + "marker"
+    receipt_json = nettls.announcement.ReceiptJson.loads(json.dumps(data))
+    with pytest.raises(nettls.ProofError, match="v is 65 bytes, over the bound of 64 bytes") as e:
+        Receipt.from_json(receipt_json)
+    assert "marker" not in str(e.value)
+
+
 def test_an_unknown_key_is_a_value_error_that_names_it():
     data = json.loads(Handled.new("service", "gateway", FP_B, 100, SEED).to_json().dumps())
     data["extra"] = 1

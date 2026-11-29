@@ -184,16 +184,20 @@ impl Announcement {
     ///
     /// The order is not accidental either. The announcer is checked first: an
     /// announcement from another peer is refused before anything else
-    /// *(0.12.0)*. **The fingerprint comes next**: if `new_cert_pem` was
-    /// swapped in transit, that must be discovered before we use that key for
-    /// anything at all.
+    /// *(0.12.0)*. Before it is compared, `expected_announcer` must be a
+    /// component name, by [`canonical::require_component_name`]; one outside
+    /// the rule is [`TlsError::Params`], and is not repeated *(0.12.0)*. **The
+    /// fingerprint comes next**: if `new_cert_pem` was swapped in transit,
+    /// that must be discovered before we use that key for anything at all.
     ///
     /// Right after it, `new_cert_pem` must be an X.509 certificate with a P-256
     /// key, the key the next announcement is signed with; a certificate of
     /// another kind is refused before the rest is checked *(0.12.0)*.
     ///
-    /// The receiver's certificates are read with [`verify_p256`], so each is
-    /// at most 1 MiB of DER *(0.12.0)*.
+    /// Each of the receiver's certificates is at most 1 MiB of DER: one over
+    /// the bound is [`TlsError::Params`] naming it, refused at the step that
+    /// first hashes it, before it is hashed; within the bound it is read with
+    /// [`verify_p256`] *(0.12.0)*.
     pub fn verify(
         &self,
         expected_announcer: &str,
@@ -201,6 +205,7 @@ impl Announcement {
         curr_cert_der: &[u8],
     ) -> Result<(), TlsError> {
         // 0. The announcement must be from the peer we expect it from.
+        canonical::require_component_name(expected_announcer, "expected_announcer")?;
         if self.announcer != expected_announcer {
             return Err(TlsError::ProofInvalid(format!(
                 "the announcement is from the announcer {:?}, but {expected_announcer:?} was \
@@ -232,7 +237,7 @@ impl Announcement {
         })?;
 
         // 2. The announcement must apply to the identity we actually have.
-        let actual_curr = to_hex("the certificate fingerprint", &sha256(curr_cert_der))?;
+        let actual_curr = receiver_fingerprint("curr_cert_der", curr_cert_der)?;
         if !same_fingerprint(&actual_curr, &self.curr_fp) {
             return Err(TlsError::Chain(format!(
                 "the announcement is issued by {}, but we know {actual_curr} as current — \
@@ -249,7 +254,7 @@ impl Announcement {
         // 4. The previous signature: required as soon as the receiver HAS a previous.
         match (prev_cert_der, &self.prev_fp, &self.sig_prev) {
             (Some(der), Some(fp), Some(sig)) => {
-                let actual_prev = to_hex("the certificate fingerprint", &sha256(der))?;
+                let actual_prev = receiver_fingerprint("prev_cert_der", der)?;
                 if !same_fingerprint(&actual_prev, fp) {
                     return Err(TlsError::Chain(format!(
                         "the announcement states {fp} as previous, we have {actual_prev}"
@@ -310,14 +315,12 @@ impl Announcement {
     }
 
     /// From serialized form. **Fail-closed** on anything that does not add up.
+    ///
+    /// A `v` over 64 bytes is [`TlsError::Proof`] whose text gives its length
+    /// and not its content; a shorter wrong one is shown with its control
+    /// characters escaped *(0.12.0)*.
     pub fn from_json(j: &AnnouncementJson) -> Result<Self, TlsError> {
-        if j.v != canonical::ROTATE_V2 {
-            return Err(TlsError::Proof(format!(
-                "unknown message version \"{}\", expected \"{}\"",
-                j.v,
-                canonical::ROTATE_V2
-            )));
-        }
+        canonical::require_version(&j.v, canonical::ROTATE_V2)?;
         // The fields are validated here, not at use: a value that cannot be part
         // of a canonical string must never get further than this.
         canonical::require_component_name(&j.announcer, "announcer")?;
@@ -380,6 +383,18 @@ impl Announcement {
     pub fn is_bootstrap(&self) -> bool {
         self.prev_fp.is_none()
     }
+}
+
+/// The fingerprint of the receiver's certificate `der`, given to
+/// [`Announcement::verify`] as `field`. More than 1 MiB is
+/// [`TlsError::Params`] naming `field`, refused before it is hashed, as
+/// [`cert_fingerprint_sha256`](crate::material::cert_fingerprint_sha256)
+/// refuses it *(0.12.0)*.
+fn receiver_fingerprint(field: &str, der: &[u8]) -> Result<String, TlsError> {
+    crate::material::cert_fingerprint_sha256(der).map_err(|e| match e {
+        TlsError::Params(s) => TlsError::Params(format!("{field}: {s}")),
+        other => other,
+    })
 }
 
 #[cfg(test)]
@@ -701,6 +716,112 @@ mod tests {
         let err = serde_json::from_str::<AnnouncementJson>(&j.to_string()).unwrap_err();
         assert!(err.to_string().contains("unknown field `extra`"), "{err}");
     }
+
+    #[test]
+    fn a_version_over_64_bytes_is_refused_without_being_shown() {
+        // 0.12.0: the four messages read `v` by one rule. Within the bound, a
+        // wrong version is shown escaped, as `{:?}` shows it.
+        let c0 = generation("c0");
+        let c1 = generation("c1");
+        let seed = krypto::SecretBuf::from_vec(vec![3u8; 32]).unwrap();
+        let announcement = Announcement::new("gateway", None, (&c0.fp, &c0.pkcs8), &c1.pem, 100)
+            .unwrap()
+            .to_json()
+            .unwrap();
+        let receipt = Receipt::new("service", "gateway", &c1.fp, 100, &seed)
+            .unwrap()
+            .to_json()
+            .unwrap();
+        let handled = Handled::new("service", "gateway", &c1.fp, 100, &seed)
+            .unwrap()
+            .to_json()
+            .unwrap();
+        let approval =
+            crate::approval::Approval::new("gateway", &c1.fp, "operator", 100, "portal", &seed)
+                .unwrap()
+                .to_json()
+                .unwrap();
+        let refusals = |v: &str| {
+            let (mut a, mut r, mut h, mut p) = (
+                announcement.clone(),
+                receipt.clone(),
+                handled.clone(),
+                approval.clone(),
+            );
+            (a.v, r.v, h.v, p.v) = (v.into(), v.into(), v.into(), v.into());
+            [
+                (
+                    Announcement::from_json(&a).unwrap_err(),
+                    canonical::ROTATE_V2,
+                ),
+                (
+                    Receipt::from_json(&r).unwrap_err(),
+                    canonical::ROTATE_ACK_V2,
+                ),
+                (
+                    Handled::from_json(&h).unwrap_err(),
+                    canonical::ROTATE_HANDLED_V1,
+                ),
+                (
+                    crate::approval::Approval::from_json(&p).unwrap_err(),
+                    canonical::APPROVE_V1,
+                ),
+            ]
+        };
+
+        for (err, expected) in refusals(&format!("{}marker", "x".repeat(59))) {
+            assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
+            let text = err.to_string();
+            assert!(
+                text.contains("v is 65 bytes, over the bound of 64 bytes"),
+                "{text}"
+            );
+            assert!(text.contains(&format!("expected \"{expected}\"")), "{text}");
+            assert!(!text.contains("marker"), "{text}");
+        }
+        for (err, expected) in refusals(&format!("{}\n", "x".repeat(63))) {
+            assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
+            let text = err.to_string();
+            let shown = format!("unknown message version \"{}\\n\"", "x".repeat(63));
+            assert!(text.contains(&shown), "{text}");
+            assert!(text.contains(&format!("expected \"{expected}\"")), "{text}");
+            assert!(!text.contains('\n'), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_receivers_certificate_over_1_mib_is_refused_before_it_is_hashed() {
+        // 0.12.0: at the bound the certificate is hashed and compared as before.
+        use crate::material::MAX_MATERIAL_LEN;
+        let c0 = generation("c0");
+        let c1 = generation("c1");
+        let c2 = generation("c2");
+        let k = Announcement::new(
+            "gateway",
+            Some((&c0.fp, &c0.pkcs8)),
+            (&c1.fp, &c1.pkcs8),
+            &c2.pem,
+            100,
+        )
+        .unwrap();
+        let text = "is 1048577 bytes, over the bound of 1048576 bytes; it was not hashed";
+
+        let over = vec![0u8; MAX_MATERIAL_LEN + 1];
+        let err = k.verify("gateway", Some(&c0.der), &over).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(err.to_string().contains("curr_cert_der"), "{err}");
+        assert!(err.to_string().contains(text), "{err}");
+        let err = k.verify("gateway", Some(&over), &c1.der).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(err.to_string().contains("prev_cert_der"), "{err}");
+        assert!(err.to_string().contains(text), "{err}");
+
+        let at_bound = vec![0u8; MAX_MATERIAL_LEN];
+        let err = k.verify("gateway", Some(&c0.der), &at_bound).unwrap_err();
+        assert!(err.to_string().contains("missed a rotation"), "{err}");
+        let err = k.verify("gateway", Some(&at_bound), &c1.der).unwrap_err();
+        assert!(matches!(err, TlsError::Chain(_)), "{err:?}");
+    }
 }
 
 // --------------------------------------------------------------------------- //
@@ -781,12 +902,20 @@ impl Receipt {
     /// another peer is refused before anything else *(0.12.0)*. A receipt that
     /// is genuine but applies to a *different* rotation is a replay — and it
     /// must not make us roll.
+    ///
+    /// Before anything is compared, `expected_acker` must be a component name,
+    /// by [`canonical::require_component_name`], and `expected_new_fp` 64
+    /// lowercase hex characters, by [`canonical::require_fingerprint`]; a
+    /// value outside its rule is [`TlsError::Params`], and is not repeated
+    /// *(0.12.0)*.
     pub fn verify(
         &self,
         expected_acker: &str,
         pinned_pubkey: &[u8],
         expected_new_fp: &str,
     ) -> Result<(), TlsError> {
+        canonical::require_component_name(expected_acker, "expected_acker")?;
+        canonical::require_fingerprint(expected_new_fp, "expected_new_fp")?;
         if self.acker != expected_acker {
             return Err(TlsError::ProofInvalid(format!(
                 "the receipt is from the acker {:?}, but {expected_acker:?} was expected — \
@@ -819,15 +948,10 @@ impl Receipt {
         })
     }
 
-    /// From serialized form. Fail-closed.
+    /// From serialized form. Fail-closed. `v` is checked as
+    /// [`Announcement::from_json`] checks it *(0.12.0)*.
     pub fn from_json(j: &ReceiptJson) -> Result<Self, TlsError> {
-        if j.v != canonical::ROTATE_ACK_V2 {
-            return Err(TlsError::Proof(format!(
-                "unknown message version \"{}\", expected \"{}\"",
-                j.v,
-                canonical::ROTATE_ACK_V2
-            )));
-        }
+        canonical::require_version(&j.v, canonical::ROTATE_ACK_V2)?;
         canonical::require_component_name(&j.acker, "acker")?;
         canonical::require_component_name(&j.announcer, "announcer")?;
         canonical::require_fingerprint(&j.new_fingerprint, "new_fingerprint")?;
@@ -1028,12 +1152,18 @@ impl Handled {
     /// first: a handled message from another peer is refused before anything
     /// else *(0.12.0)*. A handled message that is genuine but applies to a
     /// *different* rotation is a replay — and it must not make us roll.
+    ///
+    /// `expected_acker` and `expected_new_fp` are checked by their rules
+    /// before anything is compared, as [`Receipt::verify`] checks them
+    /// *(0.12.0)*.
     pub fn verify(
         &self,
         expected_acker: &str,
         pinned_pubkey: &[u8],
         expected_new_fp: &str,
     ) -> Result<(), TlsError> {
+        canonical::require_component_name(expected_acker, "expected_acker")?;
+        canonical::require_fingerprint(expected_new_fp, "expected_new_fp")?;
         if self.acker != expected_acker {
             return Err(TlsError::ProofInvalid(format!(
                 "the handled message is from the acker {:?}, but {expected_acker:?} was \
@@ -1066,15 +1196,10 @@ impl Handled {
         })
     }
 
-    /// From serialized form. Fail-closed.
+    /// From serialized form. Fail-closed. `v` is checked as
+    /// [`Announcement::from_json`] checks it *(0.12.0)*.
     pub fn from_json(j: &HandledJson) -> Result<Self, TlsError> {
-        if j.v != canonical::ROTATE_HANDLED_V1 {
-            return Err(TlsError::Proof(format!(
-                "unknown message version \"{}\", expected \"{}\"",
-                j.v,
-                canonical::ROTATE_HANDLED_V1
-            )));
-        }
+        canonical::require_version(&j.v, canonical::ROTATE_HANDLED_V1)?;
         canonical::require_component_name(&j.acker, "acker")?;
         canonical::require_component_name(&j.announcer, "announcer")?;
         canonical::require_fingerprint(&j.new_fingerprint, "new_fingerprint")?;
@@ -1507,10 +1632,14 @@ mod archive_tests {
 /// `cert_pem`. A mismatch, or a `cert_pem` that is not exactly one X.509
 /// certificate, fails the read *(0.12.0)*. So does a key the type does not
 /// know, in `announcement` as well *(0.12.0)*, and a `cert_pem` over
-/// [`MAX_CERT_PEM_LEN`] bytes *(0.12.0)*.
+/// [`MAX_CERT_PEM_LEN`] bytes *(0.12.0)*. A `fingerprint` over 71 bytes is
+/// refused before `cert_pem` is parsed, without being shown, and a
+/// `not_after` is held to the rule [`IdentityJson::new`] holds it to
+/// *(0.12.0)*.
 #[derive(Debug, Clone, Serialize)]
 pub struct IdentityJson {
-    /// The fingerprint being served right now, with the `sha256:` prefix.
+    /// The fingerprint being served right now: 64 lowercase hex characters,
+    /// with or without a `sha256:` prefix *(0.12.0)*.
     pub fingerprint: String,
     /// The certificate in its entirety.
     pub cert_pem: String,
@@ -1542,6 +1671,14 @@ impl IdentityJson {
     /// Fails with [`TlsError::Encode`] when the announcement's signatures
     /// cannot be encoded as hex *(0.12.0)*. A `cert_pem` over
     /// [`MAX_CERT_PEM_LEN`] bytes is [`TlsError::Params`] *(0.12.0)*.
+    ///
+    /// `fingerprint` must have the form a reader takes: an optional `sha256:`
+    /// and then 64 lowercase hex characters, the test
+    /// [`canonical::require_fingerprint`] makes. `not_after`, when given, must
+    /// not be empty (leave it out with `None` instead), must be at most 64
+    /// characters and must hold no control character. Either outside its rule
+    /// is [`TlsError::Params`], refused before anything is stored, and is not
+    /// shown *(0.12.0)*.
     pub fn new(
         fingerprint: impl Into<String>,
         cert_pem: impl Into<String>,
@@ -1550,10 +1687,27 @@ impl IdentityJson {
         sent_at: i64,
         announcement: Option<&Announcement>,
     ) -> Result<Self, TlsError> {
+        let fingerprint = fingerprint.into();
+        let hex = fingerprint.strip_prefix("sha256:").unwrap_or(&fingerprint);
+        canonical::require_fingerprint(hex, "fingerprint").map_err(|_| {
+            let wrong = if hex.len() == 64 {
+                "a character is not lowercase hex".to_string()
+            } else {
+                format!(
+                    "{} bytes were given, not counting a «sha256:» prefix",
+                    hex.len()
+                )
+            };
+            TlsError::Params(format!(
+                "fingerprint: must be 64 lowercase hex characters, with or without a «sha256:» \
+                 prefix; {wrong}"
+            ))
+        })?;
         let cert_pem = cert_pem.into();
         check_cert_pem_len("cert_pem", &cert_pem)?;
+        check_not_after(not_after.as_deref())?;
         Ok(Self {
-            fingerprint: fingerprint.into(),
+            fingerprint,
             cert_pem,
             not_after,
             mode,
@@ -1584,6 +1738,7 @@ impl<'de> Deserialize<'de> for IdentityJson {
         let w = IdentityJsonWire::deserialize(deserializer)?;
         require_served_fingerprint(&w.fingerprint, &w.cert_pem)
             .map_err(serde::de::Error::custom)?;
+        check_not_after(w.not_after.as_deref()).map_err(serde::de::Error::custom)?;
         Ok(Self {
             fingerprint: w.fingerprint,
             cert_pem: w.cert_pem,
@@ -1595,11 +1750,65 @@ impl<'de> Deserialize<'de> for IdentityJson {
     }
 }
 
+/// The longest `fingerprint` an [`IdentityJson`] is read with, in bytes:
+/// `sha256:` and 64 hex characters *(0.12.0)*.
+const MAX_SERVED_FINGERPRINT_LEN: usize = 71;
+
+/// The most characters the `not_after` of an [`IdentityJson`] has *(0.12.0)*.
+const MAX_NOT_AFTER_CHARS: usize = 64;
+
+/// Requires `not_after`, when present, to be at most 64 characters, not
+/// empty, and without control characters, with [`TlsError::Params`] that does
+/// not show it *(0.12.0)*. More than 4 bytes for each of the 64 characters is
+/// refused before the characters are counted.
+fn check_not_after(not_after: Option<&str>) -> Result<(), TlsError> {
+    let Some(t) = not_after else {
+        return Ok(());
+    };
+    let max_bytes = 4 * MAX_NOT_AFTER_CHARS;
+    if t.len() > max_bytes {
+        return Err(TlsError::Params(format!(
+            "not_after is {} bytes, over the bound of {max_bytes} bytes for at most \
+             {MAX_NOT_AFTER_CHARS} characters",
+            t.len()
+        )));
+    }
+    if t.is_empty() {
+        return Err(TlsError::Params(
+            "not_after is empty; leave it out when there is no expiry to give".into(),
+        ));
+    }
+    let chars = t.chars().count();
+    if chars > MAX_NOT_AFTER_CHARS {
+        return Err(TlsError::Params(format!(
+            "not_after is {chars} characters, over the bound of {MAX_NOT_AFTER_CHARS} characters"
+        )));
+    }
+    if let Some(c) = t.chars().find(|c| c.is_control()) {
+        return Err(TlsError::Params(format!(
+            "not_after contains the control character U+{:04X}",
+            c as u32
+        )));
+    }
+    Ok(())
+}
+
 /// Requires `fingerprint`, as lowercase hex with or without its `sha256:`
 /// prefix, to be the SHA-256 of the one certificate in `cert_pem`. The error
 /// says which of the two is wrong. A `cert_pem` over [`MAX_CERT_PEM_LEN`]
 /// bytes is refused by [`der_from_pem`] before it is parsed *(0.12.0)*.
+///
+/// A `fingerprint` over 71 bytes is refused first, by its length, before
+/// `cert_pem` is parsed, and is not shown; a shorter one that is not the
+/// certificate's is shown escaped, as `{:?}` shows it *(0.12.0)*.
 fn require_served_fingerprint(fingerprint: &str, cert_pem: &str) -> Result<(), String> {
+    if fingerprint.len() > MAX_SERVED_FINGERPRINT_LEN {
+        return Err(format!(
+            "fingerprint is {} bytes, over the bound of {MAX_SERVED_FINGERPRINT_LEN} bytes for \
+             «sha256:» and 64 hex characters; it was not compared",
+            fingerprint.len()
+        ));
+    }
     let not_one = |e: TlsError| format!("cert_pem is not exactly one X.509 certificate: {e}");
     let der = der_from_pem(cert_pem).map_err(not_one)?;
     crate::material::read_certificate(&der).map_err(not_one)?;
@@ -1734,5 +1943,102 @@ mod identity_tests {
         j["announcement"]["extra"] = 1.into();
         let err = serde_json::from_str::<IdentityJson>(&j.to_string()).unwrap_err();
         assert!(err.to_string().contains("unknown field `extra`"), "{err}");
+    }
+
+    #[test]
+    fn a_fingerprint_over_71_bytes_or_not_of_the_read_form_is_refused_without_being_shown() {
+        // 0.12.0: `sha256:` and 64 hex characters are 71 bytes.
+        let c = generation("gateway");
+        let other = generation("other");
+        let made = IdentityJson::new(c.fp.clone(), c.pem.clone(), None, Mode::Rolling, 5, None);
+        let mut wire = serde_json::to_value(made.unwrap()).unwrap();
+        let mut read = |fingerprint: String| {
+            wire["fingerprint"] = fingerprint.into();
+            serde_json::from_value::<IdentityJson>(wire.clone())
+        };
+
+        let over = format!("sha256:{}marker", &c.fp[..59]);
+        let err = read(over.clone()).unwrap_err().to_string();
+        assert!(
+            err.contains("fingerprint is 72 bytes, over the bound of 71 bytes"),
+            "{err}"
+        );
+        assert!(!err.contains("marker"), "{err}");
+        assert!(read(format!("sha256:{}", c.fp)).is_ok());
+        let err = read(format!("sha256:{}", other.fp))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("is not the SHA-256 of cert_pem"), "{err}");
+
+        let make = |fingerprint: &str| {
+            IdentityJson::new(fingerprint, c.pem.clone(), None, Mode::Rolling, 5, None)
+        };
+        let marked = format!("{}marker", &c.fp[..58]);
+        let rule = "fingerprint: must be 64 lowercase hex characters, with or without a «sha256:» \
+                    prefix; ";
+        for (refused, wrong) in [
+            (over, "65 bytes were given, not counting a «sha256:» prefix"),
+            (marked, "a character is not lowercase hex"),
+            (
+                format!("sha256:{}", c.fp.to_uppercase()),
+                "a character is not lowercase hex",
+            ),
+        ] {
+            let err = make(&refused).unwrap_err();
+            assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+            assert!(err.to_string().contains(&format!("{rule}{wrong}")), "{err}");
+            assert!(!err.to_string().contains("marker"), "{err}");
+        }
+        make(&c.fp).unwrap();
+        make(&format!("sha256:{}", c.fp)).unwrap();
+    }
+
+    #[test]
+    fn a_not_after_empty_over_64_characters_or_with_a_control_character_is_refused() {
+        // 0.12.0: in `new` and when it is read; the bytes are counted first.
+        let c = generation("gateway");
+        let make = |not_after: &str| {
+            IdentityJson::new(
+                c.fp.clone(),
+                c.pem.clone(),
+                Some(not_after.to_string()),
+                Mode::Rolling,
+                5,
+                None,
+            )
+        };
+        let at_bound = format!("2026-09-10T12:00:00Z{}", " ".repeat(44));
+        let mut wire = serde_json::to_value(make(&at_bound).unwrap()).unwrap();
+        assert!(serde_json::from_value::<IdentityJson>(wire.clone()).is_ok());
+
+        let over = format!("{at_bound}marker");
+        let over_bytes = format!("marker{}", "x".repeat(251));
+        for (value, text) in [
+            (
+                over.as_str(),
+                "not_after is 70 characters, over the bound of 64 characters",
+            ),
+            (
+                over_bytes.as_str(),
+                "not_after is 257 bytes, over the bound of 256 bytes for at most 64 characters",
+            ),
+            (
+                "",
+                "not_after is empty; leave it out when there is no expiry to give",
+            ),
+            (
+                "2026-09-10\n12:00:00Z",
+                "not_after contains the control character U+000A",
+            ),
+        ] {
+            let err = make(value).unwrap_err();
+            assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+            assert!(err.to_string().contains(text), "{err}");
+            assert!(!err.to_string().contains("marker"), "{err}");
+            wire["not_after"] = value.into();
+            let err = serde_json::from_value::<IdentityJson>(wire.clone()).unwrap_err();
+            assert!(err.to_string().contains(text), "{err}");
+            assert!(!err.to_string().contains("marker"), "{err}");
+        }
     }
 }

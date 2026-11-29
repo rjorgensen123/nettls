@@ -22,7 +22,7 @@
 use krypto::Alg;
 use serde::{Deserialize, Serialize};
 
-use crate::canonical::{self, algsupport_v1};
+use crate::canonical::{self, MAX_ALG_TOKEN_LEN, MAX_ALG_TOKENS, algsupport_v1};
 use crate::error::{TlsError, to_hex};
 use crate::signature::{sign_p256, verify_p256};
 
@@ -41,8 +41,16 @@ pub fn alg_token(alg: Alg) -> &'static str {
     }
 }
 
-/// Parse a wire token — fail-closed on anything unknown.
+/// Parse a wire token — fail-closed on anything unknown. A token over 9 bytes
+/// is refused by its length, without being shown *(0.12.0)*.
 pub fn alg_from_token(token: &str) -> Result<Alg, TlsError> {
+    if token.len() > MAX_ALG_TOKEN_LEN {
+        return Err(TlsError::Params(format!(
+            "the AEAD token is {} bytes, over the bound of {MAX_ALG_TOKEN_LEN} bytes — known: \
+             aegis256, xchacha20, aes256gcm",
+            token.len()
+        )));
+    }
     match token {
         "aegis256" => Ok(Alg::Aegis256),
         "xchacha20" => Ok(Alg::XChaCha20Poly1305),
@@ -113,23 +121,53 @@ impl SupportStatement {
     /// signer's certificate (DER — the pinned identity you already trust for
     /// this peer), and return the declared algorithms.
     ///
-    /// The component is checked first: a statement from another component is
-    /// refused before anything else ([`TlsError::ProofInvalid`]) *(0.12.0)*.
-    /// Fail-closed the whole way: unknown tokens, non-canonical order and a
-    /// bad signature all reject — an unverifiable statement authorizes
-    /// nothing ([`TlsError::ProofInvalid`]). A signer's certificate over 1 MiB
-    /// of DER is refused before it is parsed, as such a [`TlsError::ProofInvalid`]
-    /// whose text names the bound *(0.12.0)*.
+    /// The component is checked first *(0.12.0)*: `expected_component` and the
+    /// statement's `component` must each be a component name, by
+    /// [`canonical::require_component_name`] ([`TlsError::Params`], the value
+    /// not shown), and a statement from another component is then refused
+    /// before anything else ([`TlsError::ProofInvalid`]). The `supported`
+    /// list may hold at most 3 entries of at most 9 bytes each; over either
+    /// bound it is [`TlsError::Params`], refused before the list is joined and
+    /// without showing an entry *(0.12.0)*.
+    /// Fail-closed the whole way, and an unverifiable statement authorizes
+    /// nothing: an unknown token, a token twice, an empty list or a
+    /// non-canonical order is [`TlsError::Params`], from [`algsupport_v1`]; a
+    /// signature that is empty, not lowercase hex, or over 144 hex characters
+    /// *(0.12.0)* is [`TlsError::Proof`]; anything from the signature check,
+    /// the signer's certificate included, is [`TlsError::ProofInvalid`]. A
+    /// signer's certificate over 1 MiB of DER is refused before it is parsed,
+    /// as such a [`TlsError::ProofInvalid`] whose text names the bound
+    /// *(0.12.0)*.
     pub fn verify(
         &self,
         expected_component: &str,
         signer_cert_der: &[u8],
     ) -> Result<Vec<Alg>, TlsError> {
+        canonical::require_component_name(expected_component, "expected_component")?;
+        canonical::require_component_name(&self.component, "component")?;
         if self.component != expected_component {
             return Err(TlsError::ProofInvalid(format!(
                 "support statement: it is from the component {:?}, but {expected_component:?} \
                  was expected — a statement from another component authorizes nothing here",
                 self.component
+            )));
+        }
+        if self.supported.len() > MAX_ALG_TOKENS {
+            return Err(TlsError::Params(format!(
+                "support statement: supported has {} entries, over the bound of {MAX_ALG_TOKENS}",
+                self.supported.len()
+            )));
+        }
+        if let Some((i, token)) = self
+            .supported
+            .iter()
+            .enumerate()
+            .find(|(_, t)| t.len() > MAX_ALG_TOKEN_LEN)
+        {
+            return Err(TlsError::Params(format!(
+                "support statement: supported entry {i} is {} bytes, over the bound of \
+                 {MAX_ALG_TOKEN_LEN} bytes for a token",
+                token.len()
             )));
         }
         let csv = self.supported.join(",");

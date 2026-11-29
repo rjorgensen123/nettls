@@ -152,7 +152,8 @@ Each failure is `Params`: the SAN list is empty, or has more than 100 names *(0.
 `valid_days` is outside 1 to 397; the common name
 is empty or only whitespace, longer than 64 characters, or has a control character. A SAN that
 parses as an IP address is taken as it is. A DNS name is at most 253 bytes, a trailing dot
-counted, may end in one dot, has no empty part, and each part is at most 63 bytes of ASCII letters
+counted (a longer one is refused by its length, and is not shown *(0.12.0)*), may end in one dot,
+has no empty part, and each part is at most 63 bytes of ASCII letters
 (either case), digits and hyphens, with no hyphen first or last; the wildcard rule is under
 `is_valid_san`. A failure inside rcgen is `Generate`. A generated certificate whose PEM is over
 `MAX_CERT_PEM_LEN` (16 KiB), the most an announcement carries, is refused with `Params`
@@ -460,8 +461,10 @@ A certificate given as DER is at most 1 MiB wherever nettls parses it *(0.12.0)*
 from a certificate with them, `Announcement::verify` (the receiver's certificates, also through
 `Recognition::verify` and `Context`) and `SupportStatement::verify` (the signer's certificate).
 More is `Params`, refused before it is parsed. `Announcement::verify` compares the receiver's
-fingerprints before it reads a key, and `SupportStatement::verify` gives every failure of its
-signature check as `ProofInvalid`, the bound's text included.
+fingerprints before it reads a key, and refuses a certificate of the receiver's over 1 MiB with
+`Params` before it hashes it, naming `curr_cert_der` or `prev_cert_der` *(0.12.0)*;
+`SupportStatement::verify` gives every failure of its signature check as `ProofInvalid`, the
+bound's text included.
 
 ### `Generations` — the state for ONE peer
 
@@ -582,11 +585,20 @@ impl Announcement {
 > the receiver.
 
 `verify` checks the announcer first: an announcement from another peer than `expected_announcer`
-is refused before anything else *(0.12.0)*.
+is refused before anything else *(0.12.0)*. Before it is compared, `expected_announcer` must be a
+component name; one outside the rule is `Params`, and is not shown *(0.12.0)*.
 
 `verify` requires `new_cert_pem` to be an X.509 certificate with a P-256 key, right after the
 fingerprint check and before the rest is checked: it is the key the next announcement is signed
 with *(0.12.0)*.
+
+The order of the checks in `verify`: the expected announcer and the announcer, `new_fingerprint`
+against `new_cert_pem`, the key in `new_cert_pem`, `curr_cert_der` against `curr_fingerprint`,
+the canonical form (which refuses an announcement that names one certificate twice), the current
+signature, and last what the receiver's previous calls for: with a previous and a double-signed
+announcement, `prev_cert_der` against `prev_fingerprint` and then the previous signature. Each of
+the receiver's certificates is checked against the 1 MiB bound where it is first hashed, so an
+over-large `curr_cert_der` or `prev_cert_der` is `Params` at its place in that order *(0.12.0)*.
 
 `AnnouncementJson` (serialized form; the field names are contract): `v` · `announcer` ·
 `prev_fingerprint` · `curr_fingerprint` · `new_fingerprint` · `new_cert_pem` · `sent_at` ·
@@ -619,7 +631,10 @@ impl Receipt {
 
 `verify` requires the expected acker, the pinned key and the expected fingerprint: a genuine
 receipt from another peer is refused before anything else *(0.12.0)*, and a genuine receipt for a
-*different* rotation is a replay and must not make you roll.
+*different* rotation is a replay and must not make you roll. Before anything is compared,
+`expected_acker` must be a component name and `expected_new_fp` 64 lowercase hex characters, by
+`require_component_name` and `require_fingerprint`; a value outside its rule is `Params`, and is
+not shown *(0.12.0)*.
 
 ### `Handled` — the acknowledgement once more *(0.12.0)*
 
@@ -646,7 +661,8 @@ and gets `Received::Known` sends the `Receipt` first, unchanged, and then this. 
 receipt's fields under its own first line, `nettls-rotate-handled/v1`, signed once with the acker's
 Ed25519 key, so a receipt's signature never holds for it, nor the other way round. `verify`
 requires the expected acker *(0.12.0)*, the pinned key and the expected fingerprint, as for a
-receipt. `to_json` fails with `TlsError::Encode` when the signature cannot be encoded as hex.
+receipt, and checks `expected_acker` and `expected_new_fp` by their rules first, as for a receipt
+*(0.12.0)*. `to_json` fails with `TlsError::Encode` when the signature cannot be encoded as hex.
 
 For the one who announces, a `Handled` that verifies counts as a receipt: an earlier receipt may
 have been lost, but the peer is ready. Hand it to `Announcer::acked_handled`, which verifies it
@@ -658,12 +674,12 @@ nothing. That is why the receipt goes first.
 
 ### `IdentityJson` — what a service publishes
 
-Fields: `fingerprint` (stored as given: `new` neither adds nor checks a `sha256:` prefix) ·
-`cert_pem` · `not_after` · `mode` · `sent_at` ·
+Fields: `fingerprint` (stored as given: `new` neither adds nor removes a `sha256:` prefix, and
+takes it with or without one *(0.12.0)*) · `cert_pem` · `not_after` · `mode` · `sent_at` ·
 `announcement` *(field names ARE the wire names — the wire went fully English in 0.7.0)*.
-`not_after` (optional; the expiry as ISO 8601 text, stored as given) and `announcement` (an
-optional `AnnouncementJson`) are left out of the JSON when absent; `mode` is a `Mode`, `sent_at` an
-`i64`.
+`not_after` (optional; the expiry as ISO 8601 text, stored as given and not parsed as a date) and
+`announcement` (an optional `AnnouncementJson`) are left out of the JSON when absent; `mode` is a
+`Mode`, `sent_at` an `i64`.
 
 ```rust
 impl IdentityJson {
@@ -676,12 +692,19 @@ impl IdentityJson {
 Read `fingerprint`/`cert_pem` **from what is actually served** (the resolver), never from a
 cached startup value. `new` fails with `TlsError::Encode` when the announcement's signatures cannot
 be encoded as hex *(0.12.0)*, and with `Params` for a `cert_pem` over `MAX_CERT_PEM_LEN`
-*(0.12.0)*.
+*(0.12.0)*. It also fails with `Params`, before anything is stored, for a `fingerprint` that is not
+64 lowercase hex characters after an optional `sha256:` prefix (the test `require_fingerprint`
+makes), and for a `not_after` that is empty, longer than 64 characters, or holds a control
+character; the value is not shown *(0.12.0)*. An empty `not_after` is refused: leave it out with
+`None` instead. `new` does not compare `fingerprint` with `cert_pem`.
 
 Reading an `IdentityJson` (serde, and `loads` in Python) requires `fingerprint`, written as
 lowercase hex with or without its `sha256:` prefix, to be the SHA-256 of the one certificate in
 `cert_pem`. A mismatch, or a `cert_pem` that is not exactly one X.509 certificate, fails the read
-*(0.12.0)*, and so does a `cert_pem` over `MAX_CERT_PEM_LEN`, before it is parsed *(0.12.0)*.
+*(0.12.0)*, and so does a `cert_pem` over `MAX_CERT_PEM_LEN`, before it is parsed *(0.12.0)*. A
+`fingerprint` over 71 bytes (`sha256:` and 64 hex characters) fails the read before `cert_pem` is
+parsed, and is not shown; a shorter one that is not the certificate's is shown with its control
+characters escaped. A `not_after` fails the read by the rule `new` holds it to *(0.12.0)*.
 
 ---
 
@@ -806,8 +829,10 @@ the waiting list *(0.12.0)*: something must be announced, `peer` must be one of 
 message must verify (`Receipt::verify`, `Handled::verify`) as from `peer`, against `pinned_pubkey`
 and `expected_new_fp`. The state machine does not know the announcement, so the caller gives the
 fingerprint. A peer that has already acknowledged and acknowledges again with a valid message gets
-`Ok`, and nothing changes. A refusal is `TlsError::ProofInvalid` and changes nothing. `remove_peer`
-takes no proof: it is the operator's named way out, not an acknowledgement.
+`Ok`, and nothing changes. Before anything else, `peer` must be a component name and
+`expected_new_fp` 64 lowercase hex characters; a value outside its rule is `Params`, and is not
+shown *(0.12.0)*. Any other refusal is `TlsError::ProofInvalid`. A refusal changes nothing.
+`remove_peer` takes no proof: it is the operator's named way out, not an acknowledgement.
 
 Peer names are checked when they are given (`Schedule::new`, `add_peer`, `Announcer::add_peer`)
 *(0.12.0)*: each must be a component name, by `require_component_name` (`[a-z0-9-]{1,32}`), and a
@@ -884,8 +909,10 @@ before anything is struck from the waiting list *(0.12.0)*: an announcement must
 message must be to this announcer (its `announcer` is this announcer's name), `peer` must be one of
 the peers, and the message must verify as from `peer`, against the key and the fingerprint
 announced. A peer that has already acknowledged and acknowledges again with a valid message gets
-`Ok`, and nothing changes: a receipt and a handled message can arrive one after the other. A
-refusal is `TlsError::ProofInvalid`, and neither the waiting list nor the saved promise changes.
+`Ok`, and nothing changes: a receipt and a handled message can arrive one after the other. A `peer`
+that is not a component name is refused first with `Params`, and is not shown *(0.12.0)*; any
+other refusal is `TlsError::ProofInvalid`. On a refusal neither the waiting list nor the saved
+promise changes.
 `acked_handled` saves the promise as `acked` does. `remove_peer` takes no proof: it is the
 operator's named way out, not an acknowledgement.
 
@@ -916,8 +943,10 @@ before 0.10.0 do, is refused at start *(0.12.0)*.
 
 `Announcer::new` passes an error from opening `material.locked` or `previous-key.locked` through
 as `lockbox::unlock` gives it, not as `Chain`; any error loading the pair in `new/` at start is `Chain`. It
-does not check the announcer's `name` or the fingerprints in `anchor`: `prepare` checks them when
-it builds the announcement, after it has written `new/`.
+checks the announcer's `name`, which must be a component name, and the fingerprints in `anchor`
+(`current`, and `previous` when there is one), which must be 64 lowercase hex characters, first,
+before the password and before anything on disk is read or written; a value outside its rule is
+`Params`, and is not shown *(0.12.0)*.
 
 | In `dir` | Holds | Mode |
 |---|---|---|
@@ -1008,6 +1037,7 @@ pub fn algsupport_v1(component: &str, algs: &str, timestamp: i64) -> Result<Vec<
 
 pub fn alg_token(alg: Alg) -> &'static str;                    // krypto-cli's vocabulary
 pub fn alg_from_token(token: &str) -> Result<Alg, TlsError>;   // fail-closed: the three tokens, case-sensitive; else Params
+        // a token over 9 bytes is refused by its length and not shown, here and in algsupport_v1 (0.12.0)
 
 pub struct SupportStatement { pub component: String, pub supported: Vec<String>, pub timestamp: i64, pub signature: String }
 impl SupportStatement {
@@ -1015,6 +1045,9 @@ impl SupportStatement {
         // an empty list, an algorithm twice or a component name that breaks the rule → Params; the order is normalised
     pub fn verify(&self, expected_component: &str, signer_cert_der: &[u8]) -> Result<Vec<Alg>, TlsError>;
         // expected_component (0.12.0)
+        // first: expected_component and component by the component-name rule → Params, not shown (0.12.0)
+        // then the comparison → ProofInvalid; then supported over 3 entries, or an entry over 9 bytes
+        // → Params, not shown (0.12.0)
         // then: a token list or component that breaks the rules → Params, a signature that is empty or not lowercase hex,
         // or over 144 hex characters, refused before it is decoded (0.12.0) → Proof,
         // anything from the signature check, the certificate included → ProofInvalid
@@ -1161,14 +1194,16 @@ pub fn require_name(v: &str, field: &str, max: usize) -> Result<(), TlsError>; /
 |---|---|
 | component name, `require_component_name`: `[a-z0-9-]{1,32}` | `peer` (`approve_v1`), `announcer`, `acker`, `a`, `b`, `component` (`algsupport_v1`) |
 | fingerprint, `require_fingerprint`: exactly 64 lowercase hex characters, no prefix | `fingerprint`, `prev_fp` (when given), `curr_fp`, `new_fp`, `sealed_a_sha256`, `sealed_b_sha256` |
-| name, `require_name`: not empty, at most `max` characters (characters, not bytes), no control characters | `approved_by` and an approval's `key_id`, both with `max` 64 |
+| name, `require_name`: not empty, at most `max` characters (characters, not bytes), no control characters; more than `4 * max` bytes is refused as too long before the characters are counted, with the same text *(0.12.0)* | `approved_by` and an approval's `key_id`, both with `max` 64 |
 
 `rotate_v2` also refuses `prev_fp`, `curr_fp` and `new_fp` that are not all different, and
 `algsupport_v1` an empty token list.
 
 `from_json` of `Announcement`, `Receipt`, `Handled` and `Approval` checks the fields by these rules
 (`Params`), and `new_cert_pem` against `MAX_CERT_PEM_LEN` (`Params`). It refuses with `Proof` a
-`v` that is not exactly the form's first line, a `prev_fingerprint` without `sig_prev` or the
+`v` that is not exactly the form's first line (a `v` over 64 bytes by its length, without showing
+it; a shorter one is shown escaped, as Rust's `{:?}` shows it *(0.12.0)*), a `prev_fingerprint`
+without `sig_prev` or the
 reverse, and a signature that is empty or not lowercase hex, or longer than 144 hex characters, the
 72 bytes of the longest DER-encoded ECDSA P-256 signature, refused before it is decoded
 *(0.12.0)*. `Announcement::from_json` does not
@@ -1190,7 +1225,11 @@ first argument (`Recognition::verify` in `Context::peer`), and refuses a message
 the approval's `peer`, the announcement's `announcer`, the receipt's and the handled message's
 `acker`, the support statement's `component`. A genuine message for one peer says nothing about
 another. The names are compared exactly as they are, and the refusal is `TlsError::ProofInvalid`,
-naming both. `Generations::receive` and `Trust::receive` take the name after the announcement and
+naming both. Before it is compared, the expected name must be a component name, by
+`require_component_name`; one outside the rule is `Params`, and the name is not shown (the text
+names the one character outside `[a-z0-9-]` when that is what broke the rule).
+`SupportStatement::verify` holds the statement's `component` to the same rule before it compares
+or shows it. `Generations::receive` and `Trust::receive` take the name after the announcement and
 pass it on. An operator key, a `key_id` of the form `op:<name>`, may sign only approvals that name
 `<name>` as approver (`approved_by`); other key ids, such as `portal`, are not affected.
 
@@ -1448,8 +1487,10 @@ that can, so this is that piece, with no nettls logic in it. Whom to trust is th
 decision — `Trust::client_config` accepts `current` and `next` and promotes on proof (§6.7),
 `pinned_client_config` accepts one fingerprint — and the certificate shown is the server config's,
 so a `RotatingResolver` server follows the rotation. Both constructors complete the handshake
-before they return; an invalid `server_name` is `ParamsError`. `Stream` is a context manager that
-closes on exit, and its methods raise `ValueError` after `close`. The stream takes the socket over
+before they return; an invalid `server_name` is `ParamsError`, and one over 253 bytes is refused
+by its length before it is copied or handed to rustls, and is not shown *(0.12.0)*. `Stream` is a
+context manager that closes on exit, and its methods raise `ValueError` after `close`. The stream
+takes the socket over
 (`socket.detach()`), and its timeout carries over; the object must be a `socket.socket`, and
 anything else is a `TypeError` *(0.12.0)*. `read`, `write`, `flush`, `close` and the
 handshake wait without the GIL; `peer_fingerprint`, `peer_certificate`, `alpn_protocol` and
@@ -1489,7 +1530,8 @@ conn.cipher_suite() -> str | None       # rustls' name, e.g. "TLS13_AES_256_GCM_
 
 The caller moves the ciphertext; nothing waits, and nothing calls back into Python. `alpn`
 replaces the config's protocols for that connection, and an empty list offers none; an invalid
-`server_name` is `ParamsError`. While rustls holds plaintext, ciphertext that arrives
+`server_name` is `ParamsError`, one over 253 bytes refused as `Stream.connect` refuses it
+*(0.12.0)*. While rustls holds plaintext, ciphertext that arrives
 waits in the connection until `read` has taken that plaintext, and `pending()` counts it; that
 queue holds at most 16 MiB *(0.12.0)*: a `receive` that would make more wait is `ValueError`,
 saying how much waits, how much was given and the bound, and none of it is taken. `write` can take less than it is given: take the output, then write the rest. A transport that ended

@@ -1171,6 +1171,177 @@ fn a_password_over_krypto_limit_is_refused_at_construction() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Requires `r` to be a `Params` refusal (`what` names the call) whose text
+/// holds `text` and not the word "marker".
+fn refused_unshown(what: &str, r: Result<(), nettls::TlsError>, text: &str) {
+    let err = r.expect_err(what);
+    assert!(
+        matches!(err, nettls::TlsError::Params(_)),
+        "{what}: {err:?}"
+    );
+    assert!(err.to_string().contains(text), "{what}: {err}");
+    assert!(!err.to_string().contains("marker"), "{what}: {err}");
+}
+
+/// An empty directory under the temp dir, named after `name`.
+fn empty_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("nettls-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_name_outside_the_component_rule_is_refused_before_it_is_compared_or_shown() {
+    // 0.12.0: the names the program gives are checked first; `Announcer::new`
+    // checks its own before anything on disk is read or written.
+    use nettls::RotatingResolver;
+    use nettls::announcer::{Announcer, OwnMaterial, Schedule};
+    use nettls::approval::{Approval, Context, Recognition};
+    use nettls::capability::SupportStatement;
+
+    nettls::install_crypto_provider();
+    let bad = format!("{}marker", "x".repeat(27));
+    let text = "too long (max 32 characters for a component name)";
+    let c0 = generation();
+    let c1 = generation();
+    let resolver = Arc::new(RotatingResolver::new(&c0.material).unwrap());
+
+    let empty = empty_dir("name-rule-new");
+    let made = Announcer::new(
+        bad.as_str(),
+        &empty,
+        SelfSignedParams::new("localhost", ["localhost"]),
+        resolver.clone(),
+        OwnMaterial {
+            previous: None,
+            current: (c0.fp.clone(), c0.key()),
+        },
+        Schedule::new(vec!["service".to_string()], 0).unwrap(),
+        None,
+    );
+    refused_unshown("Announcer::new", made.map(|_| ()), text);
+    assert!(
+        std::fs::read_dir(&empty).unwrap().next().is_none(),
+        "the refused announcer created something in {}",
+        empty.display()
+    );
+    let _ = std::fs::remove_dir_all(&empty);
+
+    let seed = krypto::SecretBuf::from_vec(PEER_SEED.to_vec()).unwrap();
+    let key = krypto::sign::ed25519_public(&seed).unwrap().to_vec();
+    let der0 = c0.material.cert_chain()[0].as_ref().to_vec();
+    let k = Announcement::new("gateway", None, (&c0.fp, &c0.pkcs8), &c1.pem, 100).unwrap();
+    let receipt = Receipt::new("service", "gateway", &c1.fp, 100, &seed).unwrap();
+    let handled = Handled::new("service", "gateway", &c1.fp, 100, &seed).unwrap();
+    let approval = Approval::new("gateway", &c0.fp, "operator", 100, "portal", &seed).unwrap();
+    let keys = |id: &str| (id == "portal").then(|| key.clone());
+    let algs = [krypto::Alg::Aes256Gcm];
+    let statement = SupportStatement::signed("gateway", &algs, 1, &c0.pkcs8).unwrap();
+    let verified = [
+        ("Announcement::verify", k.verify(&bad, None, &der0)),
+        ("Receipt::verify", receipt.verify(&bad, &key, &c1.fp)),
+        ("Handled::verify", handled.verify(&bad, &key, &c1.fp)),
+        ("Approval::verify", approval.verify(&bad, &keys)),
+        (
+            "SupportStatement::verify",
+            statement.verify(&bad, &der0).map(|_| ()),
+        ),
+    ];
+    for (what, r) in verified {
+        refused_unshown(what, r, text);
+    }
+    let context = Context {
+        peer: &bad,
+        keys: &keys,
+        previous_der: None,
+        current_der: Some(&der0),
+    };
+    for r in [
+        Recognition::Operator(approval.clone()),
+        Recognition::Schedule(Box::new(k.clone())),
+    ] {
+        refused_unshown("Recognition::verify", r.verify(&context), text);
+    }
+
+    let mut schedule = Schedule::new(vec!["service".to_string()], 0).unwrap();
+    schedule.announced(100);
+    let acked = schedule.acked(&bad, &receipt, &key, &c1.fp);
+    refused_unshown("Schedule::acked", acked, text);
+    let acked = schedule.acked_handled(&bad, &handled, &key, &c1.fp);
+    refused_unshown("Schedule::acked_handled", acked, text);
+
+    let dir = dir_with("name-rule-acked", &c0);
+    let a = announcer_in(&dir, &c0, &resolver);
+    a.prepare(100).unwrap();
+    refused_unshown("Announcer::acked", a.acked(&bad, &receipt, &key), text);
+    let acked = a.acked_handled(&bad, &handled, &key);
+    refused_unshown("Announcer::acked_handled", acked, text);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_fingerprint_outside_the_rule_is_refused_before_it_is_compared_or_shown() {
+    // 0.12.0: 64 lowercase hex characters, by `require_fingerprint`;
+    // `Announcer::new` checks its anchor before anything on disk.
+    use nettls::RotatingResolver;
+    use nettls::announcer::{Announcer, OwnMaterial, Schedule};
+
+    nettls::install_crypto_provider();
+    let c0 = generation();
+    let c1 = generation();
+    let bad = format!("{}marker", &c1.fp[..60]);
+    let text = "expected 64 hex characters without a «sha256:» prefix, got 66 characters";
+    let resolver = Arc::new(RotatingResolver::new(&c0.material).unwrap());
+
+    let empty = empty_dir("fingerprint-rule-new");
+    for (previous, current) in [(None, bad.clone()), (Some(bad.clone()), c0.fp.clone())] {
+        let made = Announcer::new(
+            "gateway",
+            &empty,
+            SelfSignedParams::new("localhost", ["localhost"]),
+            resolver.clone(),
+            OwnMaterial {
+                previous: previous.map(|fp| (fp, c0.key())),
+                current: (current, c0.key()),
+            },
+            Schedule::new(vec!["service".to_string()], 0).unwrap(),
+            None,
+        );
+        refused_unshown("Announcer::new", made.map(|_| ()), text);
+        assert!(
+            std::fs::read_dir(&empty).unwrap().next().is_none(),
+            "the refused announcer created something in {}",
+            empty.display()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&empty);
+
+    let seed = krypto::SecretBuf::from_vec(PEER_SEED.to_vec()).unwrap();
+    let key = krypto::sign::ed25519_public(&seed).unwrap().to_vec();
+    let receipt = Receipt::new("service", "gateway", &c1.fp, 100, &seed).unwrap();
+    let handled = Handled::new("service", "gateway", &c1.fp, 100, &seed).unwrap();
+    refused_unshown(
+        "Receipt::verify",
+        receipt.verify("service", &key, &bad),
+        text,
+    );
+    refused_unshown(
+        "Handled::verify",
+        handled.verify("service", &key, &bad),
+        text,
+    );
+    let mut schedule = Schedule::new(vec!["service".to_string()], 0).unwrap();
+    schedule.announced(100);
+    let acked = schedule.acked("service", &receipt, &key, &bad);
+    refused_unshown("Schedule::acked", acked, text);
+    let acked = schedule.acked_handled("service", &handled, &key, &bad);
+    refused_unshown("Schedule::acked_handled", acked, text);
+    assert_eq!(schedule.waiting_for(), ["service"]);
+    schedule.acked("service", &receipt, &key, &c1.fp).unwrap();
+    assert!(schedule.waiting_for().is_empty());
+}
+
 #[test]
 fn saving_with_a_password_writes_nothing_in_cleartext_first() {
     // Up to 0.10 `save` wrote the key in cleartext to `.tmp-material/`, then

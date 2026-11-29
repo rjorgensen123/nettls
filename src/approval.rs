@@ -107,9 +107,12 @@ impl Approval {
     ///
     /// The peer is checked first: an approval for another peer is refused
     /// before anything else, since it says nothing about the peer expected
-    /// *(0.12.0)*. An operator key, a `key_id` of the form `op:<name>`, may
-    /// sign only an approval that names `<name>` in `approved_by`; other key
-    /// ids, such as `portal`, are not affected *(0.12.0)*.
+    /// *(0.12.0)*. Before it is compared, `expected_peer` must be a component
+    /// name, by [`canonical::require_component_name`]; one outside the rule is
+    /// [`TlsError::Params`], and is not repeated *(0.12.0)*. An operator key, a
+    /// `key_id` of the form `op:<name>`, may sign only an approval that names
+    /// `<name>` in `approved_by`; other key ids, such as `portal`, are not
+    /// affected *(0.12.0)*.
     ///
     /// `look_up_key` is the call site's key registry. That the lookup comes
     /// from outside is the point of the `key_id` mechanism: if the operator one
@@ -120,6 +123,7 @@ impl Approval {
         expected_peer: &str,
         look_up_key: &dyn Fn(&str) -> Option<Vec<u8>>,
     ) -> Result<(), TlsError> {
+        canonical::require_component_name(expected_peer, "expected_peer")?;
         if self.peer != expected_peer {
             return Err(TlsError::ProofInvalid(format!(
                 "the approval is for the peer {:?}, but {expected_peer:?} was expected — \
@@ -182,15 +186,10 @@ impl Approval {
         })
     }
 
-    /// From serialized form. Fail-closed.
+    /// From serialized form. Fail-closed. `v` is checked as
+    /// [`Announcement::from_json`] checks it *(0.12.0)*.
     pub fn from_json(j: &ApprovalJson) -> Result<Self, TlsError> {
-        if j.v != canonical::APPROVE_V1 {
-            return Err(TlsError::Proof(format!(
-                "unknown message version \"{}\", expected \"{}\"",
-                j.v,
-                canonical::APPROVE_V1
-            )));
-        }
+        canonical::require_version(&j.v, canonical::APPROVE_V1)?;
         canonical::require_component_name(&j.peer, "peer")?;
         canonical::require_fingerprint(&j.fingerprint, "fingerprint")?;
         canonical::require_name(&j.approved_by, "approved_by", 64)?;
@@ -235,7 +234,9 @@ impl Recognition {
     /// **One code path** (M-9). The call site does not need to know which kind it has.
     ///
     /// `k.peer` goes on to [`Approval::verify`] or [`Announcement::verify`],
-    /// so a recognition about another peer is refused *(0.12.0)*.
+    /// so a recognition about another peer is refused *(0.12.0)*. Both check
+    /// it by [`canonical::require_component_name`] before they compare it
+    /// *(0.12.0)*.
     pub fn verify(&self, k: &Context<'_>) -> Result<(), TlsError> {
         match self {
             Recognition::Operator(g) => g.verify(k.peer, k.keys),
