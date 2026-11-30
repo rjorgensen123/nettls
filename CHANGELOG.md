@@ -249,6 +249,11 @@ It is off unless set, and nothing changes for a program that does not set it.
 
 `docs/Python.md` names `Schedule.set_roll_without_acks` and `ROLL_WITHOUT_ACKS_AFTER_S`.
 
+### Changed — the lockfile takes krypto 0.9.1 *(2026-11-30)*
+
+`Cargo.lock` moves krypto to 0.9.1, and the Python tests install krypto-py
+0.9.1. The requirement in `Cargo.toml` stays `krypto = "0.9"`.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python
