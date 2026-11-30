@@ -254,6 +254,11 @@ It is off unless set, and nothing changes for a program that does not set it.
 `Cargo.lock` moves krypto to 0.9.1, and the Python tests install krypto-py
 0.9.1. The requirement in `Cargo.toml` stays `krypto = "0.9"`.
 
+### Changed — a load error names the directory also when locked memory cannot be had *(2026-11-30)*
+
+A stored identity that `auto` cannot load gives an error that names the
+directory for `LockedMemory`, `Params` and `Encode` too.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

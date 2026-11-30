@@ -127,9 +127,8 @@ Where the certificate came from. **Log this.**
 > silently. Both deserve loud log lines.
 >
 > `auto` makes a new identity only when the directory holds none. A stored one it cannot load is
-> returned as an error, and the files are left untouched *(0.10.0)*. A `Pem`, `KeyMismatch`,
-> `Certificate` or `Io` error names the directory; `Params`, `LockedMemory` and `Encode`
-> are returned as they are, without it.
+> returned as an error, and the files are left untouched *(0.10.0)*. The error names the
+> directory, also when it is `Params`, `LockedMemory` or `Encode` *(0.12.0)*.
 > What an interrupted save left in the directory is settled first, as described under
 > `TlsMaterial` below *(0.12.0)*.
 

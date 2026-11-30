@@ -850,6 +850,15 @@ fn left_untouched(e: TlsError, dir: &Path) -> TlsError {
                 dir.display()
             ),
         },
+        TlsError::Params(s) => TlsError::Params(ctx(s)),
+        TlsError::LockedMemory(s) => TlsError::LockedMemory(format!(
+            "{s} for the identity in {} (left untouched)",
+            dir.display()
+        )),
+        TlsError::Encode(s) => TlsError::Encode(format!(
+            "{s}; the identity in {} was left untouched",
+            dir.display()
+        )),
         other => other,
     }
 }
