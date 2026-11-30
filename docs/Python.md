@@ -205,6 +205,12 @@ fingerprint given to `Schedule.acked` that is not 64 lowercase hex characters, r
 `announcer.acked_handled("peer", handled, pinned_pubkey)` checks it the same way *(0.12.0)*.
 `Schedule.acked` and `Schedule.acked_handled` take the announced fingerprint as well, last.
 
+The switch waits for every receipt unless you choose otherwise *(0.12.0)*: call
+`schedule.set_roll_without_acks(True)` on the `Schedule` before you give it to `Announcer.new`, and
+the switch also goes through `an.ROLL_WITHOUT_ACKS_AFTER_S` (14 days) after the announcement was
+first published, with peers still waiting. It is off unless set and is not saved, so set it at
+every start. [Usage: step 5](Usage.md#step-5--if-you-chose-mode-2) says what each choice costs.
+
 > **Every `verify` takes the name of the peer you expect, first, and refuses a message about
 > another** *(0.12.0)*: a genuine message for one peer says nothing about another. A recognition
 > takes it as `peer` in `approval.Context(peer, keys, previous_der, current_der)`, and

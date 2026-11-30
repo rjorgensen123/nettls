@@ -245,6 +245,10 @@ name or fingerprint outside its rule, given to `verify`, `acked` or
 after the announcement was first published, also when receipts are missing.
 It is off unless set, and nothing changes for a program that does not set it.
 
+### Fixed — the Python guide says how the switch after 14 days is turned on *(2026-11-30)*
+
+`docs/Python.md` names `Schedule.set_roll_without_acks` and `ROLL_WITHOUT_ACKS_AFTER_S`.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python
