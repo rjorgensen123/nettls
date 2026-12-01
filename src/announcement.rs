@@ -1637,7 +1637,10 @@ mod archive_tests {
 /// [`MAX_CERT_PEM_LEN`] bytes *(0.12.0)*. A `fingerprint` over 71 bytes is
 /// refused before `cert_pem` is parsed, without being shown, and a
 /// `not_after` is held to the rule [`IdentityJson::new`] holds it to
-/// *(0.12.0)*.
+/// *(0.12.0)*. The `announcement`, when present, is checked as
+/// [`Announcement::from_json`] checks it, and a failure fails the read with
+/// `announcement:` and the reason that check gives; that is its form only,
+/// and its signatures are not verified *(0.12.0)*.
 #[derive(Debug, Clone, Serialize)]
 pub struct IdentityJson {
     /// The fingerprint being served right now: 64 lowercase hex characters,
@@ -1741,6 +1744,10 @@ impl<'de> Deserialize<'de> for IdentityJson {
         require_served_fingerprint(&w.fingerprint, &w.cert_pem)
             .map_err(serde::de::Error::custom)?;
         check_not_after(w.not_after.as_deref()).map_err(serde::de::Error::custom)?;
+        if let Some(announcement) = &w.announcement {
+            Announcement::from_json(announcement)
+                .map_err(|e| serde::de::Error::custom(format_args!("announcement: {e}")))?;
+        }
         Ok(Self {
             fingerprint: w.fingerprint,
             cert_pem: w.cert_pem,
@@ -1945,6 +1952,44 @@ mod identity_tests {
         j["announcement"]["extra"] = 1.into();
         let err = serde_json::from_str::<IdentityJson>(&j.to_string()).unwrap_err();
         assert!(err.to_string().contains("unknown field `extra`"), "{err}");
+    }
+
+    #[test]
+    fn an_identity_whose_announcement_has_an_unknown_version_or_an_invalid_announcer_is_refused() {
+        let c = generation("gateway");
+        let next = generation("next");
+        let k = Announcement::new("gateway", None, (&c.fp, &c.pkcs8), &next.pem, 5).unwrap();
+        let i = IdentityJson::new(
+            c.fp.clone(),
+            c.pem.clone(),
+            None,
+            Mode::Rolling,
+            5,
+            Some(&k),
+        )
+        .unwrap();
+        let j = serde_json::to_value(&i).unwrap();
+        let read = serde_json::from_str::<IdentityJson>(&j.to_string()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), j);
+
+        for (key, value, cause) in [
+            (
+                "v",
+                "nettls-rotate/v3",
+                "unknown message version \"nettls-rotate/v3\"",
+            ),
+            (
+                "announcer",
+                "Gateway",
+                "announcer: the character 'G' is outside [a-z0-9-]",
+            ),
+        ] {
+            let mut wrong = j.clone();
+            wrong["announcement"][key] = value.into();
+            let err = serde_json::from_str::<IdentityJson>(&wrong.to_string()).unwrap_err();
+            assert!(err.to_string().starts_with("announcement: "), "{err}");
+            assert!(err.to_string().contains(cause), "{err}");
+        }
     }
 
     #[test]

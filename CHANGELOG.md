@@ -274,6 +274,12 @@ base64 of a key nettls writes is held in a `SecretBuf`. `pem::encode` is unchang
 `Announcement.new` and `OwnMaterial` give the buffer PyO3 made for the key to krypto, which
 wipes it. What Python passes and gets is unchanged.
 
+### ⚠ Changed — an identity is refused at reading when the announcement it carries has an invalid form *(2026-12-01)*
+
+Reading an `IdentityJson` (serde, and `loads` in Python) checks its `announcement` as
+`Announcement::from_json` does; the error begins with `announcement:`. Signatures are still
+`verify`'s.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

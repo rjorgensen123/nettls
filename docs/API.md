@@ -703,7 +703,10 @@ lowercase hex with or without its `sha256:` prefix, to be the SHA-256 of the one
 *(0.12.0)*, and so does a `cert_pem` over `MAX_CERT_PEM_LEN`, before it is parsed *(0.12.0)*. A
 `fingerprint` over 71 bytes (`sha256:` and 64 hex characters) fails the read before `cert_pem` is
 parsed, and is not shown; a shorter one that is not the certificate's is shown with its control
-characters escaped. A `not_after` fails the read by the rule `new` holds it to *(0.12.0)*.
+characters escaped. A `not_after` fails the read by the rule `new` holds it to *(0.12.0)*. The
+`announcement`, when present, is checked as `Announcement::from_json` checks it, and a failure fails
+the read with `announcement:` and the reason that check gives; that is its form only, and its
+signatures are not verified *(0.12.0)*.
 
 ---
 
