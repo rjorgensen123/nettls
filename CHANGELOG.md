@@ -269,6 +269,11 @@ are corrected where they said something other than the code.
 The key in `material.locked` is parsed where it lies, with no copy in ordinary memory, and the
 base64 of a key nettls writes is held in a `SecretBuf`. `pem::encode` is unchanged.
 
+### Fixed — a key given in a tuple from Python is wiped as it is taken in *(2026-12-01)*
+
+`Announcement.new` and `OwnMaterial` give the buffer PyO3 made for the key to krypto, which
+wipes it. What Python passes and gets is unchanged.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

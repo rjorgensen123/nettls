@@ -57,9 +57,11 @@ pub(crate) fn bytes(v: Vec<u8>) -> Bytes {
 }
 
 /// A secret from Python, held the way nettls holds its own: in locked memory.
-/// A failure is the error nettls gives for the same thing (`src/secret.rs`).
-pub(crate) fn hold(b: &[u8], what: &str) -> PyResult<krypto::SecretBuf> {
-    krypto::SecretBuf::from_vec(b.to_vec()).map_err(|e| err(not_held(what, e)))
+/// A slice is copied in; a `Vec` given by value is wiped as it is taken in
+/// (0.12.0). A failure is the error nettls gives for the same thing
+/// (`src/secret.rs`).
+pub(crate) fn hold(b: impl Into<Vec<u8>>, what: &str) -> PyResult<krypto::SecretBuf> {
+    krypto::SecretBuf::from_vec(b.into()).map_err(|e| err(not_held(what, e)))
 }
 
 /// A password from Python, held in locked memory. A password over

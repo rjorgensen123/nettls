@@ -376,11 +376,16 @@ impl OwnMaterial {
 impl OwnMaterial {
     #[new]
     fn py_new(previous: Option<(String, Vec<u8>)>, current: (String, Vec<u8>)) -> PyResult<Self> {
+        // Both buffers are given away, and so wiped, before either result is
+        // looked at: a key that cannot be held leaves no copy of the other.
+        let previous = previous.map(|(fp, k)| (fp, hold(k, "a private key")));
+        let (current_fp, current_key) = current;
+        let current_key = hold(current_key, "a private key");
         let previous = match previous {
-            Some((fp, k)) => Some((fp, hold(&k, "a private key")?)),
+            Some((fp, k)) => Some((fp, k?)),
             None => None,
         };
-        let current = (current.0, hold(&current.1, "a private key")?);
+        let current = (current_fp, current_key?);
         Ok(Self {
             inner: Mutex::new(Some(an::OwnMaterial { previous, current })),
         })

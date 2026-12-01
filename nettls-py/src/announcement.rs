@@ -146,19 +146,20 @@ impl Announcement {
         new_cert_pem: &str,
         sent_at: i64,
     ) -> PyResult<Self> {
-        let prev_key = match &prev {
-            Some((_, k)) => Some(hold(k, "a private key")?),
+        // Both buffers are given away, and so wiped, before either result is
+        // looked at: a key that cannot be held leaves no copy of the other.
+        let prev = prev.map(|(fp, k)| (fp, hold(k, "a private key")));
+        let (curr_fp, curr_key) = curr;
+        let curr_key = hold(curr_key, "a private key");
+        let prev = match prev {
+            Some((fp, k)) => Some((fp, k?)),
             None => None,
         };
-        let curr_key = hold(&curr.1, "a private key")?;
-        let prev_ref = match (&prev, &prev_key) {
-            (Some((fp, _)), Some(k)) => Some((fp.as_str(), k)),
-            _ => None,
-        };
+        let curr_key = curr_key?;
         a::Announcement::new(
             announcer,
-            prev_ref,
-            (curr.0.as_str(), &curr_key),
+            prev.as_ref().map(|(fp, k)| (fp.as_str(), k)),
+            (curr_fp.as_str(), &curr_key),
             new_cert_pem,
             sent_at,
         )
