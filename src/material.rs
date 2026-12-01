@@ -140,8 +140,8 @@ enum Kind {
     },
     Pem {
         cert_pem: Vec<u8>,
-        /// The consumer's bytes, as handed in — wiped on drop. The locked
-        /// copy is what `load` builds from it (see `secret.rs`).
+        /// The consumer's bytes, as handed in — wiped on drop, not locked.
+        /// `load` parses the key from them (see `secret.rs`).
         key_pem: Zeroizing<Vec<u8>>,
     },
     SelfSigned(SelfSignedParams),
