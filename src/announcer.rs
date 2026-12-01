@@ -587,6 +587,14 @@ impl Announcer {
     /// caller could only build the resolver from the anchor, and the server
     /// must present what the chain says is current.
     ///
+    /// A switch that stopped after it wrote the previous-key file and before
+    /// it wrote the material is finished here by
+    /// [`Announcer::finish_switch`] *(0.12.0)*. It is recognised when the
+    /// previous-key file names as previous the material in the directory, or
+    /// the anchor when the directory holds no material, and the promise
+    /// announces the certificate the file names as current, another one than
+    /// the previous. A state that is not recognised is treated as before.
+    ///
     /// Returns `true` if a chain was restored, `false` if we have never
     /// rolled.
     ///
@@ -615,10 +623,39 @@ impl Announcer {
         };
 
         // `current` is derived from the material actually on disk — that is
-        // the single truth about what we are running now.
-        let material = self.load(&self.dir)?;
+        // the single truth about what we are running now. A switch that
+        // stopped before it wrote the material is finished first, and what it
+        // wrote is checked below as any material is.
+        let (material, current_fp) = match self.load(&self.dir) {
+            Ok(m) => {
+                let fp = to_hex(
+                    "the certificate fingerprint",
+                    &krypto::sha256(m.cert_chain()[0].as_ref()),
+                )?;
+                if self.switch_stopped(&read_back.fingerprint, &fp, c) {
+                    self.finish_switch(&read_back.fingerprint, c)?
+                } else {
+                    (m, fp)
+                }
+            }
+            // Before the first switch there is no material, and the anchor is
+            // what a stopped switch would have left in its place.
+            Err(e) => {
+                let anchor = self
+                    .material
+                    .read()
+                    .map_err(|_| TlsError::poisoned("the material lock"))?
+                    .current
+                    .0
+                    .clone();
+                if !(self.no_material() && self.switch_stopped(&read_back.fingerprint, &anchor, c))
+                {
+                    return Err(e);
+                }
+                self.finish_switch(&read_back.fingerprint, c)?
+            }
+        };
         let der = material.cert_chain()[0].as_ref().to_vec();
-        let current_fp = to_hex("the certificate fingerprint", &krypto::sha256(&der))?;
         let current_pkcs8 = crate::pkcs8::pkcs8_p256(material.key_der(), &der)?;
 
         if same_fingerprint(&read_back.fingerprint, &current_fp) {
@@ -722,6 +759,83 @@ impl Announcer {
             },
         )?;
         Ok(Some(read_back))
+    }
+
+    /// Loads the pair in `new/` and checks it before it is installed: its
+    /// certificate must be `announced_fp`, the one that was announced, and
+    /// valid by the system clock, by [`require_valid_at`]. Returns the pair and
+    /// its fingerprint. A switch uses it, and so does a start that finishes a
+    /// stopped switch *(0.12.0)*.
+    fn load_announced(&self, announced_fp: &str) -> Result<(TlsMaterial, String), TlsError> {
+        let new_dir = self.dir.join("new");
+        let fresh = self.load(&new_dir)?;
+        let new_fp = to_hex(
+            "the certificate fingerprint",
+            &krypto::sha256(fresh.cert_chain()[0].as_ref()),
+        )?;
+        // What is installed must be what was announced. The
+        // material in `new/` is our own, but it is read back from disk: a
+        // second `prepare`, another process on the same directory or a changed
+        // file puts something else there.
+        if !same_fingerprint(&new_fp, announced_fp) {
+            return Err(TlsError::Chain(format!(
+                "the certificate in {} is {new_fp}, but {announced_fp} was announced. The \
+                 switch is refused, and the current certificate stays",
+                new_dir.display()
+            )));
+        }
+        // Peers check the dates against their own clocks, so a certificate
+        // outside them is refused here, before anything is written. The system
+        // clock is used, not the `now` a switch is given, which may be
+        // simulated time.
+        require_valid_at(&fresh, &new_dir, crate::material::now_unix())?;
+        Ok((fresh, new_fp))
+    }
+
+    /// Whether a switch from `previous` to `current` stopped after it wrote
+    /// the previous-key file and before it wrote the material: `on_disk`, the
+    /// material in the directory or the anchor when there is none, is still
+    /// `previous`, `current` is another certificate, and the promise announces
+    /// `current`. A promise that cannot be read does not count as one
+    /// *(0.12.0)*.
+    fn switch_stopped(&self, previous: &str, on_disk: &str, current: &str) -> bool {
+        same_fingerprint(previous, on_disk)
+            && !same_fingerprint(previous, current)
+            && matches!(
+                self.read_promise(),
+                Ok(Some((_, k))) if same_fingerprint(k.new_fingerprint(), current)
+            )
+    }
+
+    /// Finishes a switch from `previous` to `current` that stopped after the
+    /// previous-key file was written: the pair in `new/` is loaded and checked
+    /// by [`Announcer::load_announced`], written as the material, and read
+    /// back by [`Announcer::verify_switch`]. Each step's error is returned as
+    /// the step gives it. The gate is not asked, and the previous-key file is
+    /// not written again *(0.12.0)*.
+    fn finish_switch(
+        &self,
+        previous: &str,
+        current: &str,
+    ) -> Result<(TlsMaterial, String), TlsError> {
+        let (fresh, new_fp) = self.load_announced(current)?;
+        self.save(&fresh, &self.dir)?;
+        self.verify_switch(&new_fp, previous)?;
+        Ok((fresh, new_fp))
+    }
+
+    /// Whether the announcer has no material in its directory: none of the
+    /// files [`Announcer::save`] writes it to is there. Until the first switch
+    /// it has written none, and the anchor stands for it *(0.12.0)*.
+    fn no_material(&self) -> bool {
+        let files: &[&str] = match self.password {
+            Some(_) => &[Self::LOCKED_FILE],
+            None => &[crate::material::CERT_FILE, crate::material::KEY_FILE],
+        };
+        files.iter().all(|f| {
+            matches!(std::fs::symlink_metadata(self.dir.join(f)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        })
     }
 
     /// Reads back what a switch wrote and checks it (0.10.0).
@@ -1666,6 +1780,13 @@ impl Announcer {
     /// must handle. (This used to be two separate calls the consumer had to
     /// remember — the trap SPEC-nettls §6.11b exists to remove.)
     ///
+    /// A switch that stopped after it wrote the previous-key file and before
+    /// it wrote the material is finished *(0.12.0)*: when that file names as
+    /// previous the material in `dir`, or the anchor when `dir` holds none,
+    /// and the promise announces the certificate the file names as current,
+    /// `new/` is checked as the switch checks it, written and read back. The
+    /// gate is not asked.
+    ///
     /// `name` must be a component name, by
     /// [`canonical::require_component_name`](crate::canonical::require_component_name),
     /// and each fingerprint in `anchor` 64 lowercase hex characters, by
@@ -2048,26 +2169,7 @@ impl Announcer {
 
         // Write and check everything first; nothing in memory moves until the
         // disk holds the new pair (0.10.0).
-        let fresh = self.load(&self.dir.join("new"))?;
-        let new_fp = to_hex(
-            "the certificate fingerprint",
-            &krypto::sha256(fresh.cert_chain()[0].as_ref()),
-        )?;
-        // What is installed must be what was announced. The
-        // material in `new/` is our own, but it is read back from disk: a
-        // second `prepare`, another process on the same directory or a changed
-        // file puts something else there.
-        if !same_fingerprint(&new_fp, &announced_fp) {
-            return Err(TlsError::Chain(format!(
-                "the certificate in {} is {new_fp}, but {announced_fp} was announced. The \
-                 switch is refused, and the current certificate stays",
-                self.dir.join("new").display()
-            )));
-        }
-        // Peers check the dates against their own clocks, so a certificate
-        // outside them is refused here, before anything is written. The system
-        // clock is used, not `now`, which may be simulated time.
-        require_valid_at(&fresh, &self.dir.join("new"), crate::material::now_unix())?;
+        let (fresh, new_fp) = self.load_announced(&announced_fp)?;
         let mut next = self
             .schedule
             .read()
@@ -2521,37 +2623,17 @@ impl Announcer {
     /// carries only the announcement and who we are waiting for; the private
     /// key lies where it was written in `prepare`. A promise whose certificate
     /// is already the current one was switched before the restart; only its
-    /// cleanup is left, and that is done here *(0.10.0)*.
+    /// cleanup is left, and that is done here *(0.10.0)*. That holds too for a
+    /// switch [`Announcer::restore_material`] has just finished *(0.12.0)*.
     ///
     /// A file over [`MAX_STATE_FILE_LEN`] is [`TlsError::Io`], refused before
     /// it is read, and a `new_cert_pem` in it over
     /// [`MAX_CERT_PEM_LEN`](crate::announcement::MAX_CERT_PEM_LEN) bytes is
     /// [`TlsError::Params`] *(0.12.0)*.
     fn restore_pending(&self) -> Result<bool, TlsError> {
-        let path = self.dir.join(PENDING_FILE);
-        let mut file = match std::fs::File::open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(TlsError::io(&path, e)),
+        let Some((on_disk, k)) = self.read_promise()? else {
+            return Ok(false);
         };
-        let text = String::from_utf8(read_state_file(&mut file, &path, "the pending file")?)
-            .map_err(|_| {
-                TlsError::io(
-                    &path,
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "stream did not contain valid UTF-8",
-                    ),
-                )
-            })?;
-        let on_disk: PendingOnDisk = serde_json::from_str(&text)
-            .map_err(|e| TlsError::Proof(format!("the pending file could not be parsed: {e}")))?;
-        crate::announcement::check_cert_pem_len(
-            "new_cert_pem in the pending file",
-            &on_disk.new_cert_pem,
-        )?;
-
-        let k = Announcement::from_json(&on_disk.announcement)?;
         let current = self
             .material
             .read()
@@ -2589,6 +2671,37 @@ impl Announcer {
             .map_err(|_| TlsError::poisoned("the rotation lock"))?;
         r.restore_announced(on_disk.waiting_for, on_disk.first_announced);
         Ok(true)
+    }
+
+    /// Reads the promise in [`PENDING_FILE`] and the announcement it holds,
+    /// with the checks [`Announcer::restore_pending`] describes. `None` when
+    /// there is none *(0.12.0)*.
+    fn read_promise(&self) -> Result<Option<(PendingOnDisk, Announcement)>, TlsError> {
+        let path = self.dir.join(PENDING_FILE);
+        let mut file = match std::fs::File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(TlsError::io(&path, e)),
+        };
+        let text = String::from_utf8(read_state_file(&mut file, &path, "the pending file")?)
+            .map_err(|_| {
+                TlsError::io(
+                    &path,
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "stream did not contain valid UTF-8",
+                    ),
+                )
+            })?;
+        let on_disk: PendingOnDisk = serde_json::from_str(&text)
+            .map_err(|e| TlsError::Proof(format!("the pending file could not be parsed: {e}")))?;
+        crate::announcement::check_cert_pem_len(
+            "new_cert_pem in the pending file",
+            &on_disk.new_cert_pem,
+        )?;
+
+        let k = Announcement::from_json(&on_disk.announcement)?;
+        Ok(Some((on_disk, k)))
     }
 }
 
@@ -3289,6 +3402,95 @@ mod bound_tests {
         // by the daily cap, and meets the same refusal.
         let err = a.roll_if_ready(201).unwrap_err();
         assert!(err.to_string().contains("is not valid yet"), "{err}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Leaves `d` as a switch leaves it when it stops right after writing the
+    /// previous-key file: the promise and `new/` hold a new certificate, the
+    /// previous-key file names it as current, and the material is not written.
+    /// Returns the new certificate's fingerprint.
+    fn stop_switch_after_previous_key(
+        d: &std::path::Path,
+        anchor: &TlsMaterial,
+        password: Option<&str>,
+    ) -> String {
+        let a = announcer(d, anchor, password).unwrap();
+        let new_fp = a.prepare(100).unwrap().new_fingerprint().to_string();
+        let previous = {
+            let m = a.material.read().unwrap();
+            (
+                m.current.0.clone(),
+                crate::secret::copy(&m.current.1).unwrap(),
+            )
+        };
+        a.save_previous(&previous, &new_fp, 200).unwrap();
+        new_fp
+    }
+
+    /// Asserts that `b`, started on `d`, has finished the switch from `anchor`
+    /// to `new_fp`, and cleaned up after it.
+    fn assert_switched(b: &Announcer, d: &std::path::Path, anchor: &TlsMaterial, new_fp: &str) {
+        let trio = b.own_trio().unwrap();
+        assert_eq!(trio.current_fingerprint, new_fp);
+        assert_eq!(trio.previous_fingerprint, Some(anchor.fingerprint_sha256()));
+        assert_eq!(trio.next_fingerprint, None);
+        assert_eq!(b.load(d).unwrap().fingerprint_sha256(), new_fp);
+        assert_eq!(b.resolver.fingerprint_sha256().unwrap(), new_fp);
+        assert!(!d.join(PENDING_FILE).exists(), "the promise is left");
+        assert!(!d.join("new").exists(), "new/ is left");
+    }
+
+    #[test]
+    fn a_start_finishes_a_switch_that_stopped_after_the_previous_key_file() {
+        for password in [None, Some("secret")] {
+            let d = scratch("stopped-switch");
+            let anchor = anchor();
+            // The anchor is the material in the directory, the certificate in use.
+            announcer(&d, &anchor, password)
+                .unwrap()
+                .save(&anchor, &d)
+                .unwrap();
+            let new_fp = stop_switch_after_previous_key(&d, &anchor, password);
+
+            let b = announcer(&d, &anchor, password).unwrap();
+            assert_switched(&b, &d, &anchor, &new_fp);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn a_start_finishes_a_first_switch_that_stopped_before_any_material_was_written() {
+        for password in [None, Some("secret")] {
+            // Nothing but the switch writes material, so before the first one
+            // the directory holds none.
+            let d = scratch("stopped-first-switch");
+            let anchor = anchor();
+            let new_fp = stop_switch_after_previous_key(&d, &anchor, password);
+
+            let b = announcer(&d, &anchor, password).unwrap();
+            assert_switched(&b, &d, &anchor, &new_fp);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn a_stopped_switch_without_its_promise_is_refused_at_start() {
+        let d = scratch("stopped-switch-no-promise");
+        let anchor = anchor();
+        announcer(&d, &anchor, None)
+            .unwrap()
+            .save(&anchor, &d)
+            .unwrap();
+        stop_switch_after_previous_key(&d, &anchor, None);
+        std::fs::remove_file(d.join(PENDING_FILE)).unwrap();
+
+        let err = refused(announcer(&d, &anchor, None));
+        assert!(matches!(err, TlsError::Chain(_)), "{err:?}");
+        assert!(
+            err.to_string()
+                .contains("previous and current have the same fingerprint"),
+            "{err}"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

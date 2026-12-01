@@ -290,6 +290,11 @@ also says that `==` on a `ChainState` compares `waiting_for` as the list stands.
 `previous-key.json` is read straight into a `SecretBuf` and written straight from one. Reading it
 can now fail with `LockedMemory` when no more memory can be locked.
 
+### Fixed — a start finishes a switch that stopped between its two writes *(2026-12-01)*
+
+A start recognises a switch that wrote the previous-key file but not the new pair, checks `new/`
+as a switch does, and finishes it; before, every start failed. The gate is not asked.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

@@ -934,7 +934,14 @@ writes the file with the previous key, then the new pair, and reads them back be
 memory moves: if one of these steps fails, nothing in memory moves and the next call tries again,
 but nothing already written is undone: the file with the previous key may be written, and the new
 pair may be in place, or, without a password, only the new certificate, with its key left in
-`key.tmp`. Before a switch copies the new key, asks the gate or reads `new/`, it checks that `now`
+`key.tmp`. A start finishes a switch that stopped between the two writes *(0.12.0)*: when the file
+with the previous key names as previous the pair in `dir`, or the anchor when no file of the
+current pair is in `dir`, and the promise announces the certificate that file names as current,
+another one than the previous, it checks `new/` as a switch does, writes the new pair and reads
+both back, with the errors a switch gives there. The gate is not asked, the file with the previous
+key is not written again, and no new rotation time is drawn. A state that does not fit this is
+treated as before. Before a switch copies the new
+key, asks the gate or reads `new/`, it checks that `now`
 plus the most `draw_roll_time` can add, 9 days less a second, fits in an `i64`; when it does not,
 the call is `Params`, the gate is not asked, and nothing has been switched *(0.12.0)*. Once it has
 read `new/` and found the announced certificate there, and before it writes anything, a switch
@@ -955,7 +962,9 @@ certificate it belongs to and when the pair came about. One that lacks either, a
 before 0.10.0 do, is refused at start *(0.12.0)*.
 
 `Announcer::new` passes an error from opening `material.locked` or `previous-key.locked` through
-as `lockbox::unlock` gives it, not as `Chain`; any error loading the pair in `new/` at start is `Chain`. It
+as `lockbox::unlock` gives it, not as `Chain`; any error loading the pair in `new/` to restore a
+promised rotation at start is `Chain`, and one while it finishes a stopped switch is passed through
+as the load gives it *(0.12.0)*. It
 checks the announcer's `name`, which must be a component name, and the fingerprints in `anchor`
 (`current`, and `previous` when there is one), which must be 64 lowercase hex characters, first,
 before the password and before anything on disk is read or written; a value outside its rule is
@@ -1314,7 +1323,7 @@ pub enum TlsError {
     Sign(String),
     Negotiation(String),     // no authenticated common AEAD — hard failure (0.8.2)
     Envelope(String),        // the envelope or the password lock failed (0.11.0); too long (0.12.0); content too large after opening (0.12.0)
-    LockedMemory(String),    // a secret could not be held in locked memory (0.11.0); loading `new/` at start, and locking the serialized previous key at a switch, give `Chain`
+    LockedMemory(String),    // a secret could not be held in locked memory (0.11.0); loading `new/` to restore a promise at start, and locking the serialized previous key at a switch, give `Chain`
     Random(String),          // random numbers could not be obtained; the message says why (0.11.0)
     LockPoisoned(String),    // a thread panicked holding a lock — a bug (0.11.0)
     Encode(String),          // a value could not be encoded as hex, base64 or PEM (0.12.0)
@@ -1329,15 +1338,15 @@ pub enum TlsError {
 | `Certificate` | the certificate could not be parsed |
 | `Generate` | generation failed |
 | `Rustls` | rustls rejected the config |
-| `Params` | invalid parameters in; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; except that any error loading the pair in `new/` at start is `Chain`, and so is the serialized previous key a switch cannot hold in locked memory |
+| `Params` | invalid parameters in; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; except that any error loading the pair in `new/` to restore a promised rotation at start is `Chain`, and so is the serialized previous key a switch cannot hold in locked memory |
 | `Fingerprint` | the fingerprint has the wrong shape |
 | `Proof` | the proof/message could not be parsed |
 | `ProofInvalid` | parsed fine but does not hold |
-| `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous, a previous key for another material, previous and current alike, a `new/` that is not what was announced), an approval signed with a key not in the registry, or an announcement to verify without a current generation. Also a previous-key file that cannot be parsed, lacks a field, or is stored in the other form than the password setup; a promised rotation whose `new/` cannot be loaded at start, whatever the error; and at a switch, a previous key whose serialized form cannot be made or held in locked memory, or files that, read back, hold another certificate or previous key than was written, or no previous-key file (a read-back that fails to load gives that load's own error); and at a switch, a certificate in `new/` that is not valid yet or has expired by the system clock *(0.12.0)* |
+| `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous, a previous key for another material, previous and current alike, a `new/` that is not what was announced), an approval signed with a key not in the registry, or an announcement to verify without a current generation. Also a previous-key file that cannot be parsed, lacks a field, or is stored in the other form than the password setup; a promised rotation whose `new/` cannot be loaded when it is restored at start, whatever the error; and at a switch, a previous key whose serialized form cannot be made or held in locked memory, or files that, read back, hold another certificate or previous key than was written, or no previous-key file (a read-back that fails to load gives that load's own error); and at a switch, a certificate in `new/` that is not valid yet or has expired by the system clock *(0.12.0)* |
 | `Sign` | signing failed |
 | `Negotiation` | no *authenticated* common AEAD — the connection must fail, never silently weaken *(0.8.2)* |
 | `Envelope` | the sealed envelope or the password lock failed: too short, wrong format, or a key, derivation or sealing step *(0.11.0)*; too long for krypto's largest blob *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)* |
-| `LockedMemory` | a secret could not be held in locked memory (`mlock`, `RLIMIT_MEMLOCK`) *(0.11.0)*; a secret over krypto's size limit is `Params` *(0.12.0)*; any error loading the pair in `new/` at start is `Chain` (the copy of its key made afterwards is `LockedMemory` or `Params` as usual), and so, for either reason, is the serialized previous key a switch cannot hold in locked memory |
+| `LockedMemory` | a secret could not be held in locked memory (`mlock`, `RLIMIT_MEMLOCK`) *(0.11.0)*; a secret over krypto's size limit is `Params` *(0.12.0)*; any error loading the pair in `new/` to restore a promised rotation at start is `Chain` (the copy of its key made afterwards is `LockedMemory` or `Params` as usual), and so, for either reason, is the serialized previous key a switch cannot hold in locked memory |
 | `Random` | random numbers could not be obtained; the message says why *(0.11.0)* |
 | `LockPoisoned` | a thread panicked while holding one of the crate's locks — a bug, not an input error *(0.11.0)* |
 | `Encode` | a value could not be encoded as hex, base64 or PEM: it is over krypto's size limit, or the memory for the text could not be reserved *(0.12.0)* |
