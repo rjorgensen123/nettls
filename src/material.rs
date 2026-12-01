@@ -16,7 +16,6 @@ use zeroize::Zeroizing;
 use crate::error::{TlsError, to_hex};
 use crate::pem;
 use crate::provider::provider;
-use crate::secret;
 use crate::transport::TransportPolicy;
 use krypto::sha256;
 
@@ -414,7 +413,11 @@ impl TlsMaterial {
 
     /// Parses the chain and the key. Either PEM over [`MAX_MATERIAL_LEN`] is
     /// [`TlsError::Params`], refused before it is parsed *(0.12.0)*.
-    fn from_pem(cert_pem: &[u8], key_pem: &[u8], origin: CertOrigin) -> Result<Self, TlsError> {
+    pub(crate) fn from_pem(
+        cert_pem: &[u8],
+        key_pem: &[u8],
+        origin: CertOrigin,
+    ) -> Result<Self, TlsError> {
         use rustls_pki_types::pem::PemObject;
         for (what, len) in [
             ("the certificate PEM", cert_pem.len()),
@@ -680,10 +683,12 @@ impl TlsMaterial {
         })
     }
 
-    /// The certificate chain and the private key as PEM, built in memory: the
-    /// key in locked memory from its first byte *(0.11.0)*. What `save_pem`
-    /// writes, and what `Announcer` locks with a password without the key
-    /// ever touching the disk in cleartext.
+    /// The certificate chain and the private key as PEM, built in memory
+    /// *(0.11.0)*: the key by `pem::encode_secret`, which holds its base64 in
+    /// locked memory and moves its PEM there from one buffer of its final
+    /// size, wiped as it is moved *(0.12.0)*. What `save_pem` writes, and what
+    /// `Announcer` locks with a password without the key ever touching the
+    /// disk in cleartext.
     pub(crate) fn pem_pair(&self) -> Result<(Vec<u8>, krypto::SecretBuf), TlsError> {
         let (label, der) = match &*self.key {
             PrivateKeyDer::Pkcs8(k) => ("PRIVATE KEY", k.secret_pkcs8_der()),
@@ -697,8 +702,9 @@ impl TlsMaterial {
                 ));
             }
         };
-        // The PEM form of the key goes straight into locked memory.
-        let key_pem = secret::hold(pem::encode(label, der)?)?;
+        // The base64 and the PEM form of the key are held in locked memory
+        // (0.12.0).
+        let key_pem = pem::encode_secret(label, der)?;
 
         let mut cert_pem = Vec::new();
         for c in &self.chain {

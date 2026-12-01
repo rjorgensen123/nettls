@@ -264,6 +264,11 @@ directory for `LockedMemory`, `Params` and `Encode` too.
 Comments in `src/material.rs` and the Python binding, `nettls-py/README.md` and `docs/Usage.md`
 are corrected where they said something other than the code.
 
+### Changed — a key is held in locked memory in two more places *(2026-12-01)*
+
+The key in `material.locked` is parsed where it lies, with no copy in ordinary memory, and the
+base64 of a key nettls writes is held in a `SecretBuf`. `pem::encode` is unchanged.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

@@ -6,7 +6,9 @@
 //! `[REDACTED]` in `Debug`, and readable only inside an `expose` closure. That
 //! covers the PKCS#8 keys of the generation triple ([`OwnMaterial`],
 //! [`Pending`]), the anchor handed to the consumer ([`TlsMaterial::anchor_pkcs8`]),
-//! the PEM read from disk, and the PEM written to disk.
+//! the PEM read from disk, the PEM unlocked from `material.locked`, whose
+//! chain and key are parsed where they lie *(0.12.0)*, and the PEM written to
+//! disk.
 //!
 //! **The honest limit.** Two copies are outside our fence, and no amount of
 //! wrapping here changes that:
@@ -24,7 +26,9 @@
 //! consumer) is a `Zeroizing<Vec<u8>>` — guaranteed wipe, no lock. The PKCS#8
 //! built from a SEC1 key has no such intermediate *(0.12.0)*: the scalar goes
 //! straight into a `SecretBuf`, and the key is assembled in one buffer of its
-//! final size, which `SecretBuf::from_vec` wipes as it takes it over.
+//! final size, which `SecretBuf::from_vec` wipes as it takes it over. Nor has
+//! the PEM of a key nettls writes *(0.12.0)*: its base64 goes straight into a
+//! `SecretBuf`, and the PEM is assembled from it in the same way.
 //! `pem::wipe`, the best-effort loop this crate
 //! carried under `forbid(unsafe_code)`, is gone: `zeroize` does the same job
 //! with a guarantee, and without `unsafe` in this crate.

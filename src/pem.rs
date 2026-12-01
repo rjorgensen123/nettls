@@ -26,7 +26,7 @@ const MAX_LABEL_LEN: usize = 64;
 /// here — consumers that used to build PEM by hand use this instead. The
 /// base64 body is the canonical `krypto::base64`. The intermediate is
 /// zeroized: the DER may be a private key. (The returned buffer is the
-/// caller's to protect — for a key, `save_pem` holds it in a `SecretBuf`.)
+/// caller's to protect; `save_pem` holds a key's PEM in a `SecretBuf`.)
 ///
 /// Fails with [`TlsError::Encode`] when the DER is over krypto's size limit,
 /// or the memory for the base64 or the PEM text could not be reserved
@@ -38,12 +38,37 @@ const MAX_LABEL_LEN: usize = 64;
 pub fn encode(label: &str, der: &[u8]) -> Result<Vec<u8>, TlsError> {
     check_label(label)?;
     // Wiped when it goes out of scope, on the error path too.
-    let b64 = Zeroizing::new(
-        krypto::base64::encode(der)
-            .map_err(|e| TlsError::Encode(format!("the DER as base64: {e}")))?
-            .into_bytes(),
-    );
+    let b64 = Zeroizing::new(base64_of(der)?);
+    pem_from_base64(label, &b64)
+}
 
+/// [`encode`] for a private key, held in locked memory *(0.12.0)*: the base64
+/// goes into a `SecretBuf` as soon as it is made, and the PEM is assembled from
+/// it in one buffer of its exact final size, which `secret::hold` wipes as it
+/// moves it into a `SecretBuf`. The bytes are the ones [`encode`] gives for the
+/// same label and DER.
+///
+/// Fails as [`encode`] does, and with [`TlsError::LockedMemory`] or
+/// [`TlsError::Params`] by the rule of `secret::hold` when the base64 or the
+/// PEM cannot be held in locked memory.
+pub(crate) fn encode_secret(label: &str, der: &[u8]) -> Result<krypto::SecretBuf, TlsError> {
+    check_label(label)?;
+    let b64 = crate::secret::hold(base64_of(der)?)?;
+    b64.expose(|b| crate::secret::hold(pem_from_base64(label, b)?))
+}
+
+/// The base64 of `der`, as krypto's canonical encoding. DER over krypto's size
+/// limit is [`TlsError::Encode`].
+fn base64_of(der: &[u8]) -> Result<Vec<u8>, TlsError> {
+    Ok(krypto::base64::encode(der)
+        .map_err(|e| TlsError::Encode(format!("the DER as base64: {e}")))?
+        .into_bytes())
+}
+
+/// The PEM block with `label` around the base64 body `b64`, 64 characters per
+/// line, in one buffer reserved to its exact final size. The caller has checked
+/// the label. Memory that cannot be reserved is [`TlsError::Encode`].
+fn pem_from_base64(label: &str, b64: &[u8]) -> Result<Vec<u8>, TlsError> {
     // Exactly what is written below: the two label lines are 32 bytes apart
     // from the labels, and every body line ends in a newline. Saturating, so a
     // size that does not fit fails the reservation instead of wrapping.

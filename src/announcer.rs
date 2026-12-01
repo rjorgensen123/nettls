@@ -495,7 +495,9 @@ impl Announcer {
         let file = crate::lockbox::read_locked_file(&mut f, &path)?;
         let out = crate::lockbox::unlock(pw, &file)?;
         out.expose(|b| {
-            // Split on the raw bytes — no `String` copy of the key on the way.
+            // Split on the raw bytes, and parse both parts where they lie in
+            // locked memory: no copy of the key on the way *(0.12.0)*. The
+            // origin is the one `TlsMaterial::load` gives PEM from memory.
             const MARKER: &[u8] = b"-----BEGIN PRIVATE KEY-----";
             let key_start = b
                 .windows(MARKER.len())
@@ -503,10 +505,11 @@ impl Announcer {
                 .ok_or_else(|| {
                     TlsError::Pem("no private key found in the locked material".into())
                 })?;
-            TlsMaterial::load(&CertSource::pem(
-                b[..key_start].to_vec(),
-                b[key_start..].to_vec(),
-            ))
+            TlsMaterial::from_pem(
+                &b[..key_start],
+                &b[key_start..],
+                crate::material::CertOrigin::Pem,
+            )
         })
     }
 
