@@ -285,6 +285,11 @@ Reading an `IdentityJson` (serde, and `loads` in Python) checks its `announcemen
 Anything else is a `TypeError`, the socket `wrap_socket` itself returns included. `docs/API.md`
 also says that `==` on a `ChainState` compares `waiting_for` as the list stands.
 
+### Changed — the previous key is read and written through locked memory also without a password *(2026-12-01)*
+
+`previous-key.json` is read straight into a `SecretBuf` and written straight from one. Reading it
+can now fail with `LockedMemory` when no more memory can be locked.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

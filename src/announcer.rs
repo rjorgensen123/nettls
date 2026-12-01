@@ -564,11 +564,14 @@ impl Announcer {
         let secret = krypto::SecretBuf::from_vec(json)
             .map_err(|e| TlsError::Chain(format!("could not lock the previous key: {e}")))?;
 
-        let out = match &self.password {
-            Some(pw) => secret.expose(|b| crate::lockbox::lock(pw, b))?,
-            None => secret.expose(|b| b.to_vec()),
-        };
-        crate::pem::write_atomic(&path, &out, 0o600)
+        match &self.password {
+            Some(pw) => {
+                let out = secret.expose(|b| crate::lockbox::lock(pw, b))?;
+                crate::pem::write_atomic(&path, &out, 0o600)
+            }
+            // Written straight from locked memory, with no copy beside it.
+            None => secret.expose(|b| crate::pem::write_atomic(&path, b, 0o600)),
+        }
     }
 
     /// Restore the chain `(previous, current)` after a restart. Called by
@@ -662,14 +665,12 @@ impl Announcer {
     /// `previous-key.locked` against the longest file
     /// [`lockbox::unlock`](crate::lockbox::unlock) takes, with
     /// [`TlsError::Envelope`], and `previous-key.json` against
-    /// [`MAX_STATE_FILE_LEN`], with [`TlsError::Io`].
+    /// [`MAX_STATE_FILE_LEN`], with [`TlsError::Io`]. `previous-key.json` is
+    /// read into locked memory *(0.12.0)*.
     fn read_previous(&self) -> Result<Option<PreviousOnDisk>, TlsError> {
         let path = self.previous_path();
-        let raw = match std::fs::File::open(&path) {
-            Ok(mut f) => match &self.password {
-                Some(_) => crate::lockbox::read_locked_file(&mut f, &path)?,
-                None => read_state_file(&mut f, &path, "the previous-key file")?,
-            },
+        let mut f = match std::fs::File::open(&path) {
+            Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // If the OTHER form is there, the setup has changed under our
                 // feet — a password added or removed. Then the chain is
@@ -697,20 +698,29 @@ impl Announcer {
             Err(e) => return Err(TlsError::io(&path, e)),
         };
 
-        let read_back: PreviousOnDisk = match &self.password {
+        let cleartext = match &self.password {
             Some(pw) => {
-                let out = crate::lockbox::unlock(pw, &raw)?;
-                out.expose(|b| serde_json::from_slice(b))
+                let raw = crate::lockbox::read_locked_file(&mut f, &path)?;
+                crate::lockbox::unlock(pw, &raw)?
             }
-            None => serde_json::from_slice(&raw),
-        }
-        .map_err(|e| {
-            TlsError::Chain(format!(
-                "the previous key in {} could not be parsed: {e}. The chain is broken, and the \
-                 pair must be approved anew by an operator",
-                path.display()
-            ))
-        })?;
+            None => crate::pem::read_capped_secret(
+                &mut f,
+                MAX_STATE_FILE_LEN,
+                |e| TlsError::io(&path, e),
+                |len| {
+                    crate::pem::over_bound(&path, "the previous-key file", MAX_STATE_FILE_LEN, len)
+                },
+            )?,
+        };
+        let read_back: PreviousOnDisk = cleartext.expose(|b| serde_json::from_slice(b)).map_err(
+            |e| {
+                TlsError::Chain(format!(
+                    "the previous key in {} could not be parsed: {e}. The chain is broken, and the \
+                     pair must be approved anew by an operator",
+                    path.display()
+                ))
+            },
+        )?;
         Ok(Some(read_back))
     }
 
@@ -2946,11 +2956,16 @@ mod bound_tests {
         let anchor = anchor();
         let over = MAX_STATE_FILE_LEN + 1;
 
-        // At the bound the file is read, and refused as JSON it cannot parse.
+        // At the bound the file is not refused for its size: it is read into
+        // locked memory, and refused there when that much cannot be locked, or
+        // as JSON it cannot parse.
         let previous = d.join(Announcer::PREVIOUS_CLEARTEXT_FILE);
         set_len(&previous, MAX_STATE_FILE_LEN);
         let err = refused(announcer(&d, &anchor, None));
-        assert!(matches!(err, TlsError::Chain(_)), "{err:?}");
+        assert!(
+            matches!(err, TlsError::Chain(_) | TlsError::LockedMemory(_)),
+            "{err:?}"
+        );
         set_len(&previous, over);
         let err = refused(announcer(&d, &anchor, None));
         assert!(matches!(err, TlsError::Io { .. }), "{err:?}");

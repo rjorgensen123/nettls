@@ -249,9 +249,8 @@ wipe, no lock. What nettls does not wipe:
 - The previous key as it is written to JSON and read back from it, with or without a password.
   It is held in an ordinary `Vec<u8>` that is wiped on drop, but the JSON buffer grows as it is
   written and the key vector grows as it is read, and the buffers they outgrow are freed without
-  being wiped.
-- Without a password, the cleartext JSON written to `previous-key.json`, and that file as it is
-  read back: ordinary buffers.
+  being wiped. Without a password the cleartext JSON is written to `previous-key.json` from a
+  `SecretBuf`, and the file is read back into one *(0.12.0)*.
 - The copies of the key `TlsMaterial` hands to rustls (`clone_key()`); rustls' ring provider
   loads them under `Zeroizing`.
 - The base64 buffer inside the PEM reader of `rustls-pki-types`.
