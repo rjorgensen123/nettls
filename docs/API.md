@@ -855,10 +855,12 @@ message must be a component name and equal to the peer's name.
 ### `Status` — for alerting
 
 ```rust
-pub struct Status { pub waiting_for: Vec<String>, pub alarm: bool, pub seconds_until_stop: i64 }
+pub struct Status { pub waiting_for: Vec<String>, pub alarm: bool, pub seconds_until_stop: i64,
+                    pub previous_key_missing: bool }   // previous_key_missing (0.12.0)
 impl Status {
     pub fn countdown(&self) -> String;                          // "d days hh:mm:ss"
     pub fn message(&self, own_name: &str) -> Option<String>;      // always names WHO is blocking
+        // while previous_key_missing, says that instead, starting with "ERROR:" (0.12.0)
 }
 ```
 
@@ -868,6 +870,16 @@ an `i64`, `Schedule::status` and `Announcer::status` give `Params` instead of a 
 *(0.12.0)*. With `set_roll_without_acks` on, the switch comes `ROLL_WITHOUT_ACKS_AFTER_S` after the
 announcement, and a waiting peer that has not stored the new certificate stops trusting ours then,
 which can be before this count ends *(0.12.0)*.
+
+`previous_key_missing` *(0.12.0)* is `true` when the announcer's start found no previous-key file
+and took the certificate in its directory, another one than the anchor, as current, with no
+previous, no switch has given it a previous since, and no rotation is pending. The announcer serves
+that certificate but cannot rotate: a new announcement needs the previous key's signature.
+`Schedule::status` always gives `false`; `Announcer::status` gives the real value. While it is
+`true`, `message` gives, in place of the message about waiting peers, one that begins with `ERROR:`,
+says the previous key is missing and the node cannot rotate, and that an operator must put the
+previous-key file back, or start it over with an empty directory and a new anchor, before the
+certificate expires, followed by the countdown.
 
 ### `Announcer` — the one that binds it together
 
@@ -890,10 +902,14 @@ impl Announcer {
                password: Option<krypto::SecretString>) -> Result<Self, TlsError>;
         // load-or-init, fail-closed: disk state overrides the anchor; unreadable state = error
         // the restored certificate is put into the resolver (0.12.0)
+        // no previous-key file and another certificate in `dir` than the anchor: that one is
+        // current, with no previous, and Status::previous_key_missing is true while it has no
+        // previous and nothing is pending (0.12.0)
 
     pub fn keys_locked(&self) -> bool;   // whether the keys it stores in `dir` are locked with a password (0.12.0)
     pub fn own_trio(&self) -> Result<OwnTrio, TlsError>;
     pub fn prepare(&self, now: i64) -> Result<Announcement, TlsError>;   // create + persist + announce; idempotent
+        // Io for the previous-key file while the previous key is missing and nothing is pending (0.12.0)
     pub fn acked(&self, peer: &str, receipt: &Receipt, pinned_pubkey: &[u8])
         -> Result<(), TlsError>;   // verifies before it strikes; persists (0.12.0)
     pub fn acked_handled(&self, peer: &str, handled: &Handled, pinned_pubkey: &[u8])
@@ -960,6 +976,15 @@ the stored chain is checked against the material,
 and the 24-hour cap holds across the restart. The file with the previous key must name the
 certificate it belongs to and when the pair came about. One that lacks either, as files written
 before 0.10.0 do, is refused at start *(0.12.0)*.
+
+A start without the previous-key file *(0.12.0)*: with no file of the current pair in `dir`, or the
+anchor's own, the anchor is current, as before. The pair of another certificate becomes current,
+with no previous, and is put into the resolver; a pair that cannot be loaded is the load's own
+error. The 24-hour cap is not restored then: the time of the last switch stood in the missing file.
+The announcer serves that certificate. A pending rotation is restored, returned by `prepare` and
+switched as before, and the switch gives the announcer a previous again. With nothing pending at
+start the announcer cannot rotate: `Status::previous_key_missing` is `true`, and `prepare` is `Io`
+for the previous-key file, before anything is made or written.
 
 `Announcer::new` passes an error from opening `material.locked` or `previous-key.locked` through
 as `lockbox::unlock` gives it, not as `Chain`; any error loading the pair in `new/` to restore a
@@ -1113,7 +1138,8 @@ impl PeerReport {
 
 pub struct IdentityReport { pub fingerprint_sha256: String, pub origin: String,   // CertOrigin's Debug form
                             pub not_after: Option<i64>, pub days_until_expiry: i64, pub expiry_warning: bool }
-pub struct RotationReport { pub waiting_for: Vec<String>, pub alarm: bool, pub seconds_until_stop: i64 }
+pub struct RotationReport { pub waiting_for: Vec<String>, pub alarm: bool, pub seconds_until_stop: i64,
+                            pub previous_key_missing: bool }   // previous_key_missing (0.12.0)
 
 pub struct Report { pub version: &'static str, pub level: Level, pub headline: String,
                     pub identity: IdentityReport, pub rotation: Option<RotationReport>, pub peers: Vec<PeerReport> }
@@ -1159,6 +1185,14 @@ comparisons behind `expiry_warning` and `level` saturate, which gives the right 
 `Alert` with the headline `certificate not valid yet — peers refuse it`, in place of every other
 headline but one: only a broken trust chain takes the headline before it. The report reads no clock:
 it judges by the `now` it is given. The headline names no peer, so `summary()` gives it as it is.
+
+**A missing previous key** *(0.12.0)*: `RotationReport::previous_key_missing`, the JSON key
+`previous_key_missing` under `rotation`, is copied from the announcer's `Status`. When it is `true`
+the report is `Alert` with the headline
+`previous key missing — cannot rotate; an operator must restore it or start over`. A broken trust
+chain, a certificate not valid yet, expired or in its last day, and a peer that does not answer
+take the headline before it; it takes the headline before a rotation alarm. The headline names no
+peer, so `summary()` gives it as it is.
 
 ---
 
@@ -1332,7 +1366,7 @@ pub enum TlsError {
 
 | Variant | When |
 |---|---|
-| `Io` | file/directory; also a file over its bound, refused before it is read *(0.12.0)* |
+| `Io` | file/directory; also a file over its bound, refused before it is read *(0.12.0)*; also `Announcer::prepare` while the previous key is missing and nothing is pending, for the previous-key file *(0.12.0)* |
 | `Pem` | the PEM could not be read |
 | `KeyMismatch` | the key does not belong to the certificate; the message gives the certificate's SHA-256 fingerprint, and both file names when the pair was read from files *(0.12.0)* |
 | `Certificate` | the certificate could not be parsed |

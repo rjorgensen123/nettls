@@ -72,6 +72,7 @@ fn the_summary_names_no_peer_where_the_report_does() {
         waiting_for: vec!["gateway".into()],
         alarm: true,
         seconds_until_stop: 86_400,
+        previous_key_missing: false,
     };
     for (status, peers) in [
         (None, vec![PeerReport::broken("gateway", "aa".repeat(32))]),
@@ -90,6 +91,26 @@ fn the_summary_names_no_peer_where_the_report_does() {
         assert!(!s.headline.contains("gateway"), "{}", s.headline);
         assert!(!s.headline.is_empty());
     }
+}
+
+#[test]
+fn a_missing_previous_key_is_alert_with_its_own_headline() {
+    let m = material(365);
+    // With the alarm up as well, the missing key is the headline.
+    let status = Status {
+        waiting_for: vec!["gateway".into()],
+        alarm: true,
+        seconds_until_stop: 86_400,
+        previous_key_missing: true,
+    };
+    let r = Report::collect(now(), &m, Some(&status), vec![]);
+    assert_eq!(r.level, Level::Alert);
+    assert_eq!(
+        r.headline,
+        "previous key missing — cannot rotate; an operator must restore it or start over"
+    );
+    let json = serde_json::to_value(&r).unwrap();
+    assert_eq!(json["rotation"]["previous_key_missing"], true);
 }
 
 #[test]
@@ -213,6 +234,7 @@ fn a_rotation_alarm_is_alert_and_named_and_a_bootstrap_peer_is_ok() {
         waiting_for: vec!["gateway".into()],
         alarm: true,
         seconds_until_stop: 86_400,
+        previous_key_missing: false,
     };
     let r = Report::collect(now(), &m, Some(&status), vec![]);
     assert_eq!(r.level, Level::Alert);

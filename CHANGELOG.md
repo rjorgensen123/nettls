@@ -295,6 +295,12 @@ can now fail with `LockedMemory` when no more memory can be locked.
 A start recognises a switch that wrote the previous-key file but not the new pair, checks `new/`
 as a switch does, and finishes it; before, every start failed. The gate is not asked.
 
+### ⚠ Changed — a start without the previous-key file serves the certificate in the directory and says it cannot rotate *(2026-12-01)*
+
+`Status` and the status report get the field `previous_key_missing`, and `prepare` refuses with
+`Io` while it holds; a pair in the directory that cannot be loaded now fails such a start.
+`docs/Usage.md` says what an operator does.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

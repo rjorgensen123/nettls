@@ -220,6 +220,7 @@ pub(crate) struct RotationReport {
     waiting_for: Vec<String>,
     alarm: bool,
     seconds_until_stop: i64,
+    previous_key_missing: bool,
 }
 
 impl RotationReport {
@@ -228,6 +229,7 @@ impl RotationReport {
             waiting_for: r.waiting_for,
             alarm: r.alarm,
             seconds_until_stop: r.seconds_until_stop,
+            previous_key_missing: r.previous_key_missing,
         }
     }
 
@@ -236,6 +238,7 @@ impl RotationReport {
             waiting_for: self.waiting_for.clone(),
             alarm: self.alarm,
             seconds_until_stop: self.seconds_until_stop,
+            previous_key_missing: self.previous_key_missing,
         }
     }
 }

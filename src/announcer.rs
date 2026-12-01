@@ -595,8 +595,10 @@ impl Announcer {
     /// announces the certificate the file names as current, another one than
     /// the previous. A state that is not recognised is treated as before.
     ///
-    /// Returns `true` if a chain was restored, `false` if we have never
-    /// rolled.
+    /// Returns `true` if a chain was restored, `false` if there is no
+    /// previous-key file: we have never rolled, or the file is missing, and
+    /// [`Announcer::restore_without_previous`] then reads the directory
+    /// *(0.12.0)*.
     ///
     /// # Fail-closed
     ///
@@ -694,6 +696,62 @@ impl Announcer {
             current: (current_fp, current_pkcs8),
         };
         Ok(true)
+    }
+
+    /// The start when there is no previous-key file *(0.12.0)*. Called by
+    /// [`Announcer::new`] when [`Announcer::restore_material`] found none.
+    ///
+    /// With no material in the directory, or the anchor's own, the anchor
+    /// stays current, and the answer is `false`. Material of another
+    /// certificate is the one in use: it becomes current, with no previous,
+    /// and is put into the resolver, and the answer is `true`. The 24-hour cap
+    /// is not restored, since the time of the last switch stood in the file
+    /// that is missing. Material that cannot be loaded is the load's own
+    /// error.
+    fn restore_without_previous(&self) -> Result<bool, TlsError> {
+        if self.no_material() {
+            return Ok(false);
+        }
+        let material = self.load(&self.dir)?;
+        let der = material.cert_chain()[0].as_ref().to_vec();
+        let fp = to_hex("the certificate fingerprint", &krypto::sha256(&der))?;
+        let anchor = self
+            .material
+            .read()
+            .map_err(|_| TlsError::poisoned("the material lock"))?
+            .current
+            .0
+            .clone();
+        if same_fingerprint(&fp, &anchor) {
+            return Ok(false);
+        }
+        let pkcs8 = crate::pkcs8::pkcs8_p256(material.key_der(), &der)?;
+        self.resolver.swap(&material)?;
+        *self
+            .material
+            .write()
+            .map_err(|_| TlsError::poisoned("the material lock"))? = OwnMaterial {
+            previous: None,
+            current: (fp, pkcs8),
+        };
+        Ok(true)
+    }
+
+    /// Whether the previous key is missing and the announcer cannot rotate
+    /// *(0.12.0)*: the start took the material in the directory as current
+    /// without a previous, no switch has given the announcer one since, and
+    /// no rotation is pending. A pending rotation was announced with the
+    /// previous key, and its switch gives the announcer a previous again.
+    fn previous_key_missing(&self) -> Result<bool, TlsError> {
+        if !self.adopted_without_previous || self.pending()?.is_some() {
+            return Ok(false);
+        }
+        Ok(self
+            .material
+            .read()
+            .map_err(|_| TlsError::poisoned("the material lock"))?
+            .previous
+            .is_none())
     }
 
     /// Reads the previous-key file. `None` when there is none.
@@ -1242,7 +1300,8 @@ pub fn interval_after(elapsed_s: i64) -> i64 {
     }
 }
 
-/// What the operator should see about a pending rotation.
+/// What the operator should see about a pending rotation, or about a
+/// missing previous key *(0.12.0)*.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     /// Peers we are waiting for. Empty = all is well.
@@ -1262,6 +1321,15 @@ pub struct Status {
     /// that has not stored the new certificate stops trusting ours then, which
     /// can be before this count ends *(0.12.0)*.
     pub seconds_until_stop: i64,
+    /// The previous key is missing *(0.12.0)*: the start found no previous-key
+    /// file and took the certificate in its directory, another one than the
+    /// anchor, as current, with no previous, no switch has given it one since,
+    /// and no rotation is pending. The announcer serves it, but cannot rotate,
+    /// since a new announcement needs the previous key's signature. An operator
+    /// must put the previous-key file back, or start it over with an empty
+    /// directory and a new anchor, before the certificate expires.
+    /// [`Schedule::status`] always gives `false`.
+    pub previous_key_missing: bool,
 }
 
 impl Status {
@@ -1277,8 +1345,22 @@ impl Status {
         )
     }
 
-    /// The message the operator gets. Always names **who** is blocking.
+    /// The message the operator gets. A message about a pending rotation
+    /// always names **who** is blocking. While
+    /// [`previous_key_missing`](Self::previous_key_missing) is set, the message
+    /// says that instead, also with peers waiting, and begins with `ERROR:`
+    /// *(0.12.0)*.
     pub fn message(&self, own_name: &str) -> Option<String> {
+        if self.previous_key_missing {
+            return Some(format!(
+                "ERROR: the previous key of {own_name} is missing. {own_name} serves its current \
+                 certificate, but cannot rotate: a new announcement needs the signature of the \
+                 previous key. An operator must put the previous-key file back, or start \
+                 {own_name} over with an empty directory and a new anchor, before the \
+                 certificate expires. {} until internal communication stops.",
+                self.countdown()
+            ));
+        }
         if self.waiting_for.is_empty() {
             return None;
         }
@@ -1344,6 +1426,9 @@ impl Schedule {
     ///
     /// When `expires - now` does not fit in an `i64`, it is
     /// [`TlsError::Params`] *(0.12.0)*.
+    ///
+    /// `previous_key_missing` is always `false` here: a schedule does not know
+    /// the material. [`Announcer::status`] gives the real value *(0.12.0)*.
     pub fn status(&self, now: i64, expires: i64) -> Result<Status, TlsError> {
         let seconds_until_stop = expires.checked_sub(now).ok_or_else(|| {
             TlsError::Params(format!(
@@ -1355,6 +1440,7 @@ impl Schedule {
             waiting_for: self.waiting_for().into_iter().map(str::to_string).collect(),
             alarm: self.alarm(now),
             seconds_until_stop,
+            previous_key_missing: false,
         })
     }
 }
@@ -1721,8 +1807,9 @@ use crate::{CertSource, SelfSignedParams};
 /// [`TlsMaterial::anchor_pkcs8`](crate::material::TlsMaterial::anchor_pkcs8),
 /// which returns exactly this type.
 pub struct OwnMaterial {
-    /// The previous generation. `None` until the first rotation. Its
-    /// fingerprint is checked as `current`'s is *(0.12.0)*.
+    /// The previous generation. `None` until the first rotation, and after a
+    /// start that found the previous-key file missing, until the next switch
+    /// *(0.12.0)*. Its fingerprint is checked as `current`'s is *(0.12.0)*.
     pub previous: Option<(String, krypto::SecretBuf)>,
     /// Current: fingerprint (bare hex) and PKCS#8. [`Announcer::new`] refuses a
     /// fingerprint that is not 64 lowercase hex characters *(0.12.0)*.
@@ -1753,6 +1840,10 @@ pub struct Announcer {
     schedule: Arc<RwLock<Schedule>>,
     /// The announcement awaiting acknowledgement, with its key material.
     pending: Arc<RwLock<Option<Pending>>>,
+    /// Whether the start found no previous-key file and took the material in
+    /// `dir`, another certificate than the anchor, as current *(0.12.0)*.
+    /// Read through [`Announcer::previous_key_missing`].
+    adopted_without_previous: bool,
 }
 
 impl Announcer {
@@ -1765,20 +1856,33 @@ impl Announcer {
     /// chain exists on disk, it **overrides** the anchor, and the anchor is
     /// just the identity from the first boot.
     ///
-    /// Three outcomes, in order:
+    /// Four outcomes, in order:
     ///
     /// 1. A chain exists on disk → it is loaded, validated and used, and its
     ///    current certificate is put into the resolver *(0.12.0)*, so the
     ///    resolver can be built from the anchor at every start.
     /// 2. A chain exists but cannot be opened or parsed → **error** (N-2): a
     ///    chain that exists but cannot be read is a fault, not an absence.
-    /// 3. Nothing on disk → first boot; `anchor` becomes generation 0.
+    /// 3. The previous-key file is missing, and `dir` holds the material of
+    ///    another certificate than the anchor → that certificate becomes
+    ///    current, with no previous, and is put into the resolver; material
+    ///    that cannot be loaded is the load's own error *(0.12.0)*. The
+    ///    announcer serves it. Unless a rotation is pending, it cannot
+    ///    rotate, and says so: [`Status::previous_key_missing`] is `true` and
+    ///    [`prepare`](Self::prepare) refuses. The 24-hour cap is not restored.
+    /// 4. Nothing on disk, or only the anchor's own material → taken as a
+    ///    first boot; `anchor` becomes generation 0.
     ///
     /// A pending, announced-but-not-switched rotation (M-26) is restored the
-    /// same way. It is therefore impossible to hold an `Announcer` in a
-    /// silently wrong state: you either get a correct one, or an error you
-    /// must handle. (This used to be two separate calls the consumer had to
-    /// remember — the trap SPEC-nettls §6.11b exists to remove.)
+    /// same way. So you get a correct `Announcer`, one that serves its
+    /// current certificate and, when it cannot rotate, says so in its status
+    /// (outcome 3), or an error you must handle. (This used to be two
+    /// separate calls the consumer had to remember — the trap SPEC-nettls
+    /// §6.11b exists to remove.) What cannot be told from a first boot says
+    /// nothing: an emptied directory, and a lost previous-key file when the
+    /// anchor you pass is the pair the announcer itself wrote in `dir`, as
+    /// when a program loads its anchor from those files. Keep the anchor
+    /// apart from the announcer's directory *(0.12.0)*.
     ///
     /// A switch that stopped after it wrote the previous-key file and before
     /// it wrote the material is finished *(0.12.0)*: when that file names as
@@ -1822,7 +1926,7 @@ impl Announcer {
         if let Some(pw) = &password {
             crate::lockbox::check_password_len(pw)?;
         }
-        let s = Self {
+        let mut s = Self {
             name,
             dir: dir.into(),
             password,
@@ -1831,12 +1935,15 @@ impl Announcer {
             material: Arc::new(RwLock::new(anchor)),
             schedule: Arc::new(RwLock::new(schedule)),
             pending: Arc::new(RwLock::new(None)),
+            adopted_without_previous: false,
         };
         // A cleartext key a crash under 0.10 or earlier left behind goes
         // first, before anything is read (0.11.0).
         Self::remove_old_staging(&s.dir)?;
         Self::remove_old_staging(&s.dir.join("new"))?;
-        s.restore_material()?;
+        if !s.restore_material()? {
+            s.adopted_without_previous = s.restore_without_previous()?;
+        }
         s.restore_pending()?;
         Ok(s)
     }
@@ -1890,6 +1997,13 @@ impl Announcer {
     /// The promise is saved before the announcement is returned, so a restart
     /// resumes it (§6.9c). If saving fails, the error is returned, and the next
     /// call saves it again *(0.10.0)*.
+    ///
+    /// While the previous key is missing, see [`Status::previous_key_missing`],
+    /// and nothing is pending, the call is [`TlsError::Io`] for the
+    /// previous-key file, before anything is made or written: the next
+    /// announcement cannot carry the previous key's signature, and peers that
+    /// hold a previous certificate refuse one without it. A pending
+    /// announcement is returned as before *(0.12.0)*.
     pub fn prepare(&self, now: i64) -> Result<Announcement, TlsError> {
         // A poisoned lock is an error here, before anything is written
         // (0.12.0). Read as "nothing is out", it would put a new certificate
@@ -1897,6 +2011,17 @@ impl Announcer {
         if let Some(k) = self.pending()? {
             self.save_pending()?;
             return Ok(k);
+        }
+        if self.previous_key_missing()? {
+            return Err(TlsError::Io {
+                path: Some(self.previous_path()),
+                detail: "the previous-key file is missing, so the next announcement cannot carry \
+                         the signature of the previous key, and peers that hold a previous \
+                         certificate refuse it; nothing was announced. An operator must put the \
+                         file back, or start the announcer over with an empty directory and a \
+                         new anchor, before the certificate expires"
+                    .to_string(),
+            });
         }
 
         let fresh = TlsMaterial::load(&CertSource::self_signed(self.params.clone()))?;
@@ -2222,11 +2347,19 @@ impl Announcer {
     ///
     /// When `expires - now` does not fit in an `i64`, it is
     /// [`TlsError::Params`], as from [`Schedule::status`] *(0.12.0)*.
+    ///
+    /// [`Status::previous_key_missing`] is `true` while the previous key is
+    /// missing and nothing is pending: after a start that took the certificate
+    /// in `dir` as current without a previous, until a switch gives the
+    /// announcer one *(0.12.0)*.
     pub fn status(&self, now: i64, expires: i64) -> Result<Status, TlsError> {
-        self.schedule
+        let mut status = self
+            .schedule
             .read()
             .map_err(|_| TlsError::poisoned("the rotation lock"))?
-            .status(now, expires)
+            .status(now, expires)?;
+        status.previous_key_missing = self.previous_key_missing()?;
+        Ok(status)
     }
 
     /// The pending announcement, if one exists. A poisoned lock is
@@ -2901,7 +3034,8 @@ mod restart_and_deviation_tests {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnTrio {
     /// The retired generation still used for signing. `None` before the first
-    /// rotation.
+    /// rotation, and after a start that found the previous-key file missing,
+    /// until the next switch *(0.12.0)*.
     pub previous_fingerprint: Option<String>,
     /// What we serve right now.
     pub current_fingerprint: String,

@@ -39,7 +39,7 @@ pub enum Level {
     Warn,
     /// Something needs an operator NOW (broken trust, a peer that does not
     /// answer, alarm, a certificate in its last day or expired, or one not
-    /// valid yet *(0.12.0)*).
+    /// valid yet *(0.12.0)*, or a missing previous key *(0.12.0)*).
     Alert,
 }
 
@@ -149,6 +149,9 @@ pub struct RotationReport {
     pub alarm: bool,
     /// Seconds until the certificate in use expires (the countdown).
     pub seconds_until_stop: i64,
+    /// The announcer's previous key is missing, so it cannot rotate
+    /// *(0.12.0)*. Copied from [`Status::previous_key_missing`].
+    pub previous_key_missing: bool,
 }
 
 /// The detailed view — serve on the **admin** surface only.
@@ -218,6 +221,12 @@ impl Report {
     /// red with the headline "certificate not valid yet — peers refuse it";
     /// only a broken trust chain takes the headline before it *(0.12.0)*. The
     /// report reads no clock, so this is judged by the `now` it is given.
+    ///
+    /// When the announcer's previous key is missing, the report is red with
+    /// the headline "previous key missing — cannot rotate; an operator must
+    /// restore it or start over"; a broken trust chain, a certificate not
+    /// valid yet, expired or in its last day, and a peer that does not answer
+    /// take the headline before it *(0.12.0)*.
     pub fn collect(
         now: i64,
         material: &TlsMaterial,
@@ -258,6 +267,7 @@ impl Report {
             waiting_for: s.waiting_for.clone(),
             alarm: s.alarm,
             seconds_until_stop: s.seconds_until_stop,
+            previous_key_missing: s.previous_key_missing,
         });
 
         let broken: Vec<&str> = peers
@@ -276,6 +286,10 @@ impl Report {
             .map(|p| p.name.as_str())
             .collect();
         let alarm = rotation.as_ref().map(|r| r.alarm).unwrap_or(false);
+        let previous_key_missing = rotation
+            .as_ref()
+            .map(|r| r.previous_key_missing)
+            .unwrap_or(false);
         let stopping = rotation
             .as_ref()
             .map(|r| r.seconds_until_stop <= 0)
@@ -304,6 +318,12 @@ impl Report {
             )
         } else if !unreachable.is_empty() {
             (Level::Alert, unreachable_headline(&unreachable))
+        } else if previous_key_missing {
+            (
+                Level::Alert,
+                "previous key missing — cannot rotate; an operator must restore it or start over"
+                    .to_string(),
+            )
         } else if alarm {
             (
                 Level::Alert,

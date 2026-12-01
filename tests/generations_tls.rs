@@ -1062,6 +1062,114 @@ fn after_a_restart_the_resolver_serves_the_restored_certificate() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The announcer a process builds at start over `dir`, anchored in `c0`, with
+/// `password` or without, and the resolver it was given, built from the anchor.
+fn start_in(
+    dir: &std::path::Path,
+    c0: &Gen,
+    password: Option<&str>,
+) -> (Arc<nettls::RotatingResolver>, nettls::announcer::Announcer) {
+    use nettls::announcer::{Announcer, OwnMaterial, Schedule};
+    let resolver = Arc::new(nettls::RotatingResolver::new(&c0.material).unwrap());
+    let announcer = Announcer::new(
+        "gateway",
+        dir,
+        SelfSignedParams::new("localhost", ["localhost"]),
+        resolver.clone(),
+        OwnMaterial {
+            previous: None,
+            current: (c0.fp_bar(), c0.key()),
+        },
+        Schedule::new(vec!["service".to_string()], 0).unwrap(),
+        password.map(|p| krypto::SecretString::from_string(p.into()).unwrap()),
+    )
+    .unwrap();
+    (resolver, announcer)
+}
+
+/// The previous-key file in `dir`, by whether the announcer has a password.
+fn previous_key_file(dir: &std::path::Path, password: Option<&str>) -> std::path::PathBuf {
+    dir.join(match password {
+        Some(_) => "previous-key.locked",
+        None => "previous-key.json",
+    })
+}
+
+#[test]
+fn a_start_without_the_previous_key_file_serves_the_certificate_in_dir_and_says_so() {
+    nettls::install_crypto_provider();
+    for password in [None, Some("secret")] {
+        let c0 = generation();
+        let dir = empty_dir("lost-previous");
+        let (_, first) = start_in(&dir, &c0, password);
+        first.prepare(100).unwrap();
+        let (receipt, key) = receipt_for(&first, "service");
+        first.acked("service", &receipt, &key).unwrap();
+        assert!(first.roll_if_ready(200).unwrap().is_some());
+        let rolled = first.own_trio().unwrap().current_fingerprint;
+        drop(first);
+        let lost = previous_key_file(&dir, password);
+        std::fs::remove_file(&lost).unwrap();
+
+        // The program gives the original anchor, as at every start.
+        let (resolver, b) = start_in(&dir, &c0, password);
+        let trio = b.own_trio().unwrap();
+        assert_eq!(trio.current_fingerprint, rolled);
+        assert_eq!(trio.previous_fingerprint, None);
+        assert_eq!(resolver.fingerprint_sha256().unwrap(), rolled);
+        let status = b.status(0, 30 * 86_400).unwrap();
+        assert!(status.previous_key_missing);
+        let m = status.message("gateway").unwrap();
+        assert!(
+            m.starts_with("ERROR: the previous key of gateway is missing."),
+            "{m}"
+        );
+        let err = b.prepare(300).unwrap_err();
+        match &err {
+            nettls::TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(lost.as_path())),
+            other => panic!("expected Io, got {other:?}"),
+        }
+        assert!(
+            err.to_string().contains("the previous-key file is missing"),
+            "{err}"
+        );
+        assert!(!dir.join("new").exists(), "prepare made a new certificate");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_rotation_pending_at_a_start_without_the_previous_key_file_still_switches() {
+    nettls::install_crypto_provider();
+    for password in [None, Some("secret")] {
+        let c0 = generation();
+        let dir = empty_dir("lost-previous-pending");
+        let (_, first) = start_in(&dir, &c0, password);
+        first.prepare(100).unwrap();
+        let (receipt, key) = receipt_for(&first, "service");
+        first.acked("service", &receipt, &key).unwrap();
+        assert!(first.roll_if_ready(200).unwrap().is_some());
+        let rolled = first.own_trio().unwrap().current_fingerprint;
+        let next = first.prepare(300).unwrap();
+        let (receipt, key) = receipt_for(&first, "service");
+        first.acked("service", &receipt, &key).unwrap();
+        drop(first);
+        std::fs::remove_file(previous_key_file(&dir, password)).unwrap();
+
+        let (_, b) = start_in(&dir, &c0, password);
+        assert!(
+            !b.status(0, 0).unwrap().previous_key_missing,
+            "the pending rotation can still switch"
+        );
+        assert_eq!(b.prepare(400).unwrap(), next);
+        let later = 200 + nettls::announcer::MIN_BETWEEN_ROLLS_S;
+        assert!(b.roll_if_ready(later).unwrap().is_some());
+        assert!(!b.status(0, 0).unwrap().previous_key_missing);
+        assert_eq!(b.own_trio().unwrap().previous_fingerprint, Some(rolled));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn the_daily_cap_holds_across_a_restart() {
     nettls::install_crypto_provider();

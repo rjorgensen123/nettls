@@ -264,6 +264,15 @@ admin surface only, since peer names and waiting lists are operations data. `rep
 the general view, with only the version, the traffic light and the headline, for every logged-in
 user.
 
+With an announcer, give `announcer.status(now, expires)` in place of `None`. Its
+`previous_key_missing`, `report.rotation.previous_key_missing` in the report, is `True` while the
+announcer has no previous key and nothing is pending, after a start that found no previous-key file
+and took the certificate in the directory, another than the anchor, as current. The node then
+cannot rotate: the report is `Level.Alert`, and `announcer.prepare(now)` raises `IoError`
+*(0.12.0)*. [Usage](Usage.md#when-something-is-off) says what an operator does then. A `Status`
+you build yourself takes `previous_key_missing` as an optional fourth argument, `False` when left
+out *(0.12.0)*.
+
 ---
 
 ## Further

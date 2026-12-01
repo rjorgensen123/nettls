@@ -220,6 +220,7 @@ pub(crate) struct Status {
     waiting_for: Vec<String>,
     alarm: bool,
     seconds_until_stop: i64,
+    previous_key_missing: bool,
 }
 
 impl Status {
@@ -228,6 +229,7 @@ impl Status {
             waiting_for: s.waiting_for,
             alarm: s.alarm,
             seconds_until_stop: s.seconds_until_stop,
+            previous_key_missing: s.previous_key_missing,
         }
     }
 
@@ -236,18 +238,28 @@ impl Status {
             waiting_for: self.waiting_for.clone(),
             alarm: self.alarm,
             seconds_until_stop: self.seconds_until_stop,
+            previous_key_missing: self.previous_key_missing,
         }
     }
 }
 
 #[pymethods]
 impl Status {
+    /// `previous_key_missing` is optional and `False` unless given, so a call
+    /// with the first three arguments keeps working (0.12.0).
     #[new]
-    fn py_new(waiting_for: Vec<String>, alarm: bool, seconds_until_stop: i64) -> Self {
+    #[pyo3(signature = (waiting_for, alarm, seconds_until_stop, previous_key_missing = false))]
+    fn py_new(
+        waiting_for: Vec<String>,
+        alarm: bool,
+        seconds_until_stop: i64,
+        previous_key_missing: bool,
+    ) -> Self {
         Self {
             waiting_for,
             alarm,
             seconds_until_stop,
+            previous_key_missing,
         }
     }
 

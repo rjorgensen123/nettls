@@ -163,9 +163,17 @@ unknown message version, changing nothing — which is why the receipt goes firs
 > pinned under. An operator key `op:<name>` may sign only approvals that name `<name>` as approver.
 
 > `Announcer::new` restores the chain and any pending switch itself, fail-closed: state on disk
-> is used; state that exists but cannot be read fails construction loudly; nothing on disk means
-> your anchor is generation 0. There is no startup call left to forget. The restored certificate
+> is used; state that exists but cannot be read fails construction loudly; nothing on disk, or
+> only your anchor's own pair, means your anchor is generation 0. There is no startup call left to
+> forget. The restored certificate
 > is put into the resolver too, so build the resolver from your anchor at every start *(0.12.0)*.
+> A switch that stopped after it wrote the previous-key file and before it wrote the new pair, as
+> at a crash, is finished at the next start: `new/` is checked as the switch checks it, without
+> asking the gate, and the new pair is written and read back. There is nothing for you to do; if a
+> check fails, the start fails with its error *(0.12.0)*. When the previous-key file is missing
+> and the directory holds another certificate than your anchor, the start serves that certificate,
+> but unless a rotation is already pending it cannot rotate: see *When something is off*
+> *(0.12.0)*.
 
 **Why two generations?** Because two services do not switch in the same second. Both are held
 valid for a period, otherwise the connection would break mid-transition. Never more than two —
@@ -180,16 +188,17 @@ rotation time can be computed, and a `false` postpones with no side effects. Aft
 switch reads the pair in `new/` and checks that it is the certificate that was announced and that
 it is valid by the system clock; if not, the switch is still refused *(0.12.0)*.
 
-**A peer that never acknowledges?** By default the switch waits for every receipt, however long
-that takes. You can choose otherwise *(0.12.0)*: `schedule.set_roll_without_acks(true)`
-(`set_roll_without_acks(True)` in Python), on the `Schedule` before you give it to
-`Announcer::new`, lets the switch go through `ROLL_WITHOUT_ACKS_AFTER_S` (14 days) after the
-announcement was first published, with peers still on the waiting list; the 24-hour cap still
-applies. It is off unless you set it, and it is not saved: set it at every start, as you give the
-peer list. Each choice has its cost. Off, a rotation that never gets every receipt never switches,
-and the certificate in use runs on until it expires. On, a peer that did not store the
-announcement no longer trusts your new certificate after the switch, and has to be brought back
-with a new operator approval, as at generation 0.
+**A peer that never acknowledges?** By default the switch waits for every receipt, however long that
+takes. You can choose otherwise *(0.12.0)*: `schedule.set_roll_without_acks(true)`
+(`set_roll_without_acks(True)` in Python), on the `Schedule` before you give it to `Announcer::new`,
+lets the switch go through `ROLL_WITHOUT_ACKS_AFTER_S` (14 days) after the announcement was first
+published, with peers still on the waiting list; the 24-hour cap still applies (a start that found
+the previous-key file missing does not restore it, so the first switch after such a start is not
+held by it). It is off unless you set it, and it is not saved: set it at every start, as you give
+the peer list. Each choice has its cost. Off, a rotation that never gets every receipt never
+switches, and the certificate in use runs on until it expires. On, a peer that did not store the
+announcement no longer trusts your new certificate after the switch, and has to be brought back with
+a new operator approval, as at generation 0.
 
 ### The switch and the live connections
 
@@ -255,6 +264,30 @@ with nothing on disk, the anchor you give is generation 0. The status report cov
 in use: when the `now` you give it lies before the certificate's validity, it is `Alert` with the
 headline `certificate not valid yet — peers refuse it`.
 
+**A missing previous-key file** *(0.12.0)*. The previous-key file, `previous-key.json` or, with a
+password, `previous-key.locked`, holds the key that signs the next announcement together with the
+current one. When a start does not find it and the directory holds the pair of another certificate
+than your anchor, the node serves that certificate, but unless a rotation was already pending it
+cannot rotate: peers that hold a previous certificate refuse an announcement without that key's
+signature. A rotation that was pending is switched as usual, and the switch gives the node a
+previous key again. While it cannot rotate, the node says so: `status()` has
+`previous_key_missing` set and a message that begins with `ERROR:`; the status report is `Alert`,
+with the headline `previous key missing — cannot rotate; an operator must restore it or start over`
+unless something more urgent takes it; and `prepare()` refuses with `TlsError::Io`, naming the
+file, before it makes or writes anything. `should_announce()` may still say yes, and `prepare()`
+then refuses each time. The announcer's own pair in the directory (`material.locked` with a
+password, `cert.pem` and `key.pem` without) that cannot be loaded fails the start with the load's
+own error, also when the previous-key file is missing.
+
+There are two ways out; take one before the certificate in use expires and communication stops.
+First, put the previous-key file back, from a backup of the announcer's directory taken since the
+switch to the certificate in use, and restart: that is an ordinary start, and the node can rotate
+again. The file names the certificate it belongs to, so one from an older backup does not fit, and
+the start refuses it; take it out again, and the node starts and serves as before. Do not put the
+whole directory back from an older backup: the start takes it as it is, and the node serves a
+certificate the peers no longer trust. Otherwise, start over, as above: an empty directory for the
+announcer and a new anchor, which an operator approves anew with the peers.
+
 ## Step 6 — what you do yourself
 
 The library provides the building blocks. This is yours:
@@ -267,7 +300,7 @@ The library provides the building blocks. This is yours:
 | **Log** | fingerprint, origin, days left, and every rotation |
 | **Show the operator something** | approving the first identity is a human action |
 | **Publish the announcement** | the library builds it; you decide where it is fetched from |
-| **Keep the files** | the directory must survive restarts, or you lose the identity |
+| **Keep the files** | the directory must survive restarts, or you lose the identity; back up the announcer's directory whole after every switch (it holds the private keys, in cleartext without a password): a node that has lost its previous-key file serves, but its next rotation does not get through (see *When something is off*) *(0.12.0)* |
 
 ## Easy ways to trip
 
@@ -277,6 +310,11 @@ The library provides the building blocks. This is yours:
 - **Assuming rotation is automatic.** It happens when you call.
 - **Setting HSTS yourself.** With your own certificate it locks the operator out permanently in
   that browser.
+- **Loading your anchor from the files the announcer writes.** Without a password the announcer
+  keeps its pair as `cert.pem` and `key.pem` in its directory. If your anchor is read from those
+  files, a lost previous-key file cannot be told from a first start, and the node does not say
+  that the key is missing: its next announcement lacks the previous key's signature, the peers
+  refuse it, and the alarm names the peers. Keep the anchor in a directory of its own *(0.12.0)*.
 
 ## Further
 
