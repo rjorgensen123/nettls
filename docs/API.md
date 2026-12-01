@@ -1460,7 +1460,7 @@ How the Rust forms read in Python:
 | `Mode::Rolling`, `ChainState::Idle { attempt_at }`, … | `Mode.Rolling`, `ChainState.Idle(attempt_at=…)`, … — enums with data too |
 | A plain enum: `Alg`, `CertOrigin`, `Drift`, `Expiry`, `Level`, `Mode`, `PeerState`, `Received`, `TransportCipher` | `int()` is the variant's position from 0, and the variant equals that `int`; hashable; `repr()` is `Class.Variant`; `str(Mode.Rolling)` is `"rolling"` |
 | An enum variant with data | Read-only attributes: a named field by its name, a tuple field as `._0` or `[0]` (`ModeCheck.Agree`, `Deviation.InvalidSignature`, `Recognition.Operator`, `Recognition.Schedule`) |
-| A set (`ChainState::Announced`'s `waiting_for`) | A sorted `list` |
+| A set (`ChainState::Announced`'s `waiting_for`) | A sorted `list`. `==` compares the list as it stands: a `ChainState.Announced` a program builds itself with the names in another order, or with a name twice, is not equal to the one nettls gives |
 | A struct's `pub` fields | Attributes. `SelfSignedParams::valid_days` is both a field and a builder in Rust; in Python it is the field. Read-only: `OwnMaterial.previous` and `.current` (`current` is `(fingerprint, bytes)`, the key a copy, and `previous` the same or `None`; both raise `ValueError` once the `OwnMaterial` has been given to an `Announcer`), `Report.version`, `Summary.version`. Reading an attribute that holds a list or an object gives a copy (`Context.keys`, a function, is given as it is): changing the copy changes nothing; assign the attribute |
 | `X::new(…)` | `X.new(…)`. `X(…)` too for `AnnouncementJson`, `ReceiptJson`, `HandledJson` *(0.12.0)*, `ApprovalJson`, `Context`, `SupportStatement`, `Status`, `OwnMaterial`, `Schedule`, `Announcer`, `ClockDrift` and `RotatingResolver`; `SelfSignedParams()` and `TransportPolicy()` give the `Default` |
 | `&krypto::SecretBuf`, `krypto::SecretString` taken in | `bytes`, `str`, copied straight into locked memory |
@@ -1618,8 +1618,10 @@ size (`read` when it is given no buffer) with `ValueError`.
   `server_hostname`, and any `session`, are `ValueError`. When `TlsConnection.receive` refuses
   ciphertext for its 16 MiB bound, its `ValueError` passes through on both forms *(0.12.0)*; the
   bytes already read from `incoming` or from the socket are not put back.
-- **The socket form.** `wrap_socket` refuses a non-blocking socket with `ValueError` and leaves it
-  to the caller, and closes the socket after a failed handshake; with
+- **The socket form.** `wrap_socket` takes a `socket.socket`, and anything else is a `TypeError`
+  *(0.12.0)*; the socket `wrap_socket` returns is not one, so it cannot be wrapped again. It refuses
+  a non-blocking socket with `ValueError` and leaves it to the caller, and closes the socket after
+  a failed handshake; with
   `do_handshake_on_connect=False` the first `recv` or `send` does the handshake. One thread can
   send while another waits in `recv`, unlike `Stream`. After a failed send the connection is
   unusable, and every later `recv`, `send` and `sendall` raises `ssl.SSLError`. `close()` sends

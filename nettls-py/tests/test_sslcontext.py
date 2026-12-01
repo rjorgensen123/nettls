@@ -539,6 +539,8 @@ def test_each_context_keeps_its_side_and_a_server_its_alpn():
         with pytest.raises(ValueError, match="non-blocking"):
             client.wrap_socket(sock, server_hostname="localhost")
         assert sock.fileno() >= 0, "a refused socket stays the caller's"
+    with pytest.raises(TypeError, match="socket.socket"):
+        client.wrap_socket(b"x", server_hostname="localhost")
 
 
 # --------------------------------------------------------------------------- #

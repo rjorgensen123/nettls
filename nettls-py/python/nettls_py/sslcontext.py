@@ -565,8 +565,12 @@ class SSLContext(ssl.SSLContext):
         server_hostname=None,
         session=None,
     ):
-        """Takes `sock` over. A non-blocking socket is refused and left to the
-        caller; after a failed handshake `sock` is closed, as `ssl` closes it."""
+        """Takes `sock` over. It must be a `socket.socket`, and that is checked
+        before it is asked for anything; the socket this method returns is not
+        one. A non-blocking socket is refused and left to the caller; after a
+        failed handshake `sock` is closed, as `ssl` closes it."""
+        if not isinstance(sock, socket.socket):
+            raise TypeError(f"expected a socket.socket, got {type(sock).__name__}")
         if sock.gettimeout() == 0:
             raise ValueError(
                 "the socket is non-blocking: give it a timeout, or None to wait without one"

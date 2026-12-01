@@ -28,8 +28,9 @@ fn interval_after(elapsed_s: i64) -> i64 {
     an::interval_after(elapsed_s)
 }
 
-/// `nettls::announcer::ChainState`. `waiting_for` is sorted, as the set is in
-/// Rust.
+/// `nettls::announcer::ChainState`. `waiting_for` is a list. A value that
+/// comes from Rust has it sorted, as the set is in Rust; `==` compares the
+/// list as it stands.
 #[pyclass(
     eq,
     from_py_object,

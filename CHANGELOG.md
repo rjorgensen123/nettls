@@ -280,6 +280,11 @@ Reading an `IdentityJson` (serde, and `loads` in Python) checks its `announcemen
 `Announcement::from_json` does; the error begins with `announcement:`. Signatures are still
 `verify`'s.
 
+### ⚠ Changed — `wrap_socket` in Python takes only a `socket.socket` *(2026-12-01)*
+
+Anything else is a `TypeError`, the socket `wrap_socket` itself returns included. `docs/API.md`
+also says that `==` on a `ChainState` compares `waiting_for` as the list stands.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python
