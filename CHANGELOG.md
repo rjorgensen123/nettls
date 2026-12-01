@@ -259,6 +259,11 @@ It is off unless set, and nothing changes for a program that does not set it.
 A stored identity that `auto` cannot load gives an error that names the
 directory for `LockedMemory`, `Params` and `Encode` too.
 
+### Fixed — comments and two documents say what the code does *(2026-12-01)*
+
+Comments in `src/material.rs` and the Python binding, `nettls-py/README.md` and `docs/Usage.md`
+are corrected where they said something other than the code.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

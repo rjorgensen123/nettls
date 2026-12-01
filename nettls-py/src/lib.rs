@@ -4,9 +4,11 @@
 //! It is the Rust crate, run from Python: the same modules, names and types,
 //! with the same Rust code inside. The binding has no nettls logic of its own.
 //! What differs is what can be guaranteed, never what a function does. Private
-//! keys stay in nettls's locked memory wherever the crate keeps them; what
-//! Python itself holds (`bytes` and `str` passed in, and the copies handed
-//! out) is ordinary Python memory, neither locked nor wiped.
+//! keys are held as the crate holds them: in locked memory, except the key
+//! inside a `TlsMaterial`, a key given as PEM to `CertSource.pem`, and the
+//! copies rustls makes, which are ordinary memory; what Python itself holds
+//! (`bytes` and `str` passed in, and the copies handed out) is ordinary
+//! Python memory, neither locked nor wiped.
 //!
 //! `Result<T, TlsError>` becomes a return value or an exception: `TlsError`,
 //! with one subclass per variant (`TlsError::Pem` is `PemError`, and so on).

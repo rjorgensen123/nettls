@@ -74,11 +74,13 @@ pub enum CertOrigin {
     /// a date error she can act on. Regeneration must be a **deliberate
     /// action**. The consumer **MUST** log this very clearly.
     ReusedExpired,
-    /// Freshly generated self-signed that could **not** be saved (the
-    /// directory was missing or not writable). The fingerprint **changes on
-    /// every restart** — pinning does not work across restarts, and the
-    /// operator gets a new browser warning every time. The consumer should
-    /// log this clearly.
+    /// Freshly generated self-signed whose save failed, for any reason. When
+    /// the certificate was not put in place, the next start generates another,
+    /// with a new fingerprint, and so does every start while the save keeps
+    /// failing: pinning does not work across those restarts, and the operator
+    /// gets a new browser warning each time. When it was put in place, the
+    /// pair is settled and reused at the next start. The consumer should log
+    /// this clearly.
     Ephemeral,
 }
 
@@ -265,9 +267,10 @@ impl CertSource {
     /// place if it belongs to the certificate there, and removed if not. A temp
     /// file that cannot be read or removed is an error that names it.
     ///
-    /// If the directory is not writable, the certificate is generated in
-    /// memory and [`TlsMaterial::origin`] becomes [`CertOrigin::Ephemeral`].
-    /// The consumer **should log a warning** in that case.
+    /// If the generated pair cannot be saved, for any reason, the certificate
+    /// is used from memory and [`TlsMaterial::origin`] becomes
+    /// [`CertOrigin::Ephemeral`]. The consumer **should log a warning** in
+    /// that case.
     pub fn auto(dir: impl Into<PathBuf>, params: SelfSignedParams) -> Self {
         Self {
             kind: Kind::Auto {
@@ -402,9 +405,8 @@ impl TlsMaterial {
         let (chain, key) = generate(params)?;
         let mut m = Self::from_der(chain, key, CertOrigin::Generated)?;
         if m.save_pem(dir).is_err() {
-            // The directory does not exist or is read-only. The service must
-            // still come up with TLS — but the consumer has to know that the
-            // fingerprint does not survive a restart.
+            // The save failed. The service must still come up with TLS — but the
+            // consumer has to know that the fingerprint may not survive a restart.
             m.origin = CertOrigin::Ephemeral;
         }
         Ok(m)
@@ -1071,8 +1073,9 @@ const MAX_DNS_LABEL: usize = 63;
 /// something that works today.
 ///
 /// For everything else, RFC 1035/1123 applies: 1–253 characters in total,
-/// labels of 1–63 characters with `a-z 0-9 -`, and no hyphen first or last in
-/// a label. A wildcard is accepted as the **first** label (`*.example.no`)
+/// labels of 1–63 characters with ASCII letters (either case), digits and
+/// hyphens, and no hyphen first or last in a label. A wildcard is accepted
+/// as the **first** label (`*.example.no`)
 /// because that is legitimate and in use; `*` anywhere else is meaningless in
 /// a certificate name. At least two labels must follow it *(0.12.0)*: `*`, `*.`
 /// and `*.no` are refused, since a wildcard alone or directly under a

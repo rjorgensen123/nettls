@@ -49,10 +49,10 @@ make a new one if it is missing).
 `auto` is the usual one. The point is the reuse: make a new certificate on every start, and the
 fingerprint changes every time — and everyone who recognized you no longer does.
 
-> ⚠ **Always log `origin()` at startup.** If the directory is not writable, `auto` falls back to
-> a certificate that only exists in memory (`Ephemeral`). Everything works — until the next
-> restart, when the fingerprint is new and the peers no longer recognize you. That is a failure
-> you want to discover at once, not in three weeks.
+> ⚠ **Always log `origin()` at startup.** If the generated pair cannot be saved, for any reason,
+> `auto` falls back to the certificate it holds in memory (`Ephemeral`). Everything works — until
+> the next restart, when the fingerprint may be new and the peers no longer recognize you. That is
+> a failure you want to discover at once, not in three weeks.
 >
 > ⚠ **A stored identity that cannot be loaded is an error, not a reason for a new one** *(0.10.0)*:
 > a file that cannot be read, corrupt PEM, a key that does not belong to the certificate, or one of

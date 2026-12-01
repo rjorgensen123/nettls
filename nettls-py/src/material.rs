@@ -143,7 +143,8 @@ impl CertSource {
     }
 }
 
-/// `nettls::TlsMaterial`. The private key stays in locked memory.
+/// `nettls::TlsMaterial`. The private key is wiped when dropped, but it is
+/// in ordinary memory, not locked: rustls takes only its own key type.
 #[pyclass(frozen, module = "nettls_py.material", name = "TlsMaterial")]
 pub(crate) struct TlsMaterial {
     pub(crate) inner: nettls::TlsMaterial,

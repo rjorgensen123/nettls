@@ -35,7 +35,9 @@ with nettls.stream.Stream.connect(sock, config, "localhost") as tls:
 Errors are exceptions, one per kind, all under `nettls_py.TlsError`. Socket and TLS failures in
 `nettls_py.stream` are `OSError`, as Python's own `ssl` gives them.
 
-The private keys live in nettls's locked memory, kept out of core dumps and wiped when dropped.
+The private keys nettls holds live in locked memory, kept out of core dumps on Linux and wiped
+when dropped, except the key inside a `TlsMaterial`, a key given as PEM to `CertSource.pem`, and
+the copies rustls makes: those are ordinary memory, and the first two are wiped when dropped.
 What Python itself holds — the `bytes` and `str` you pass in, and the copies handed out — is
 ordinary Python memory, neither locked nor wiped.
 
