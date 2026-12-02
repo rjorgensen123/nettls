@@ -541,20 +541,6 @@ def test_wrong_password_gives_authentication_failure():
         L.unlock("another-password", f)
 
 
-def test_no_phc_hash_in_the_file():
-    f = L.lock("secret-password", b"x")
-    assert b"$argon2" not in f
-    assert f[:8] == b"NETTLS\x01\x00"
-    assert f[8 + 32 : 8 + 32 + 4] == b"FAFN"
-
-
-def test_altered_file_rejected():
-    f = bytearray(L.lock("secret-password", b"something important"))
-    f[-1] ^= 1
-    with pytest.raises(nettls.TlsError):
-        L.unlock("secret-password", bytes(f))
-
-
 def test_wrong_format_says_it_is_the_format():
     with pytest.raises(nettls.EnvelopeError, match="unknown file format"):
         L.unlock("x", b"this is quite definitely not a locked file at all")
@@ -567,13 +553,6 @@ def test_password_over_krypto_limit_is_params():
         L.lock("p" * (limit + 1), b"x")
     with pytest.raises(nettls.ParamsError, match=f"max {limit}"):
         L.unlock("p" * (limit + 1), b"short")
-
-
-def test_a_long_password_is_params_before_it_is_locked():
-    # 0.12.0: the binding checks the length before it locks the password, so a
-    # password too large for locked memory is still refused by its size.
-    with pytest.raises(nettls.ParamsError, match="the password was not accepted"):
-        L.lock("p" * (2 * 1024 * 1024), b"x")
 
 
 def test_envelope_roundtrip_and_public_part():
@@ -681,15 +660,6 @@ def test_acked_verifies_the_message_before_it_strikes(tmp_path):
     a.acked("peer", receipt, PEER_KEY)
     a.acked_handled("peer", Handled.new("peer", "gw", fp, 100, SEED), PEER_KEY)
     assert a.status(0, 0).waiting_for == ["other"]
-
-
-def test_a_restart_does_not_wait_for_a_peer_taken_out_of_the_list(tmp_path):
-    anchor = anchor_material()
-    a = announcer_in(tmp_path, anchor, ["peer", "gone"])
-    fp = a.prepare(100).new_fingerprint()
-    a.acked("peer", receipt_for("peer", fp), PEER_KEY)
-    b = announcer_in(tmp_path, anchor, ["peer"])
-    assert b.roll_if_ready(200) == anchor.fingerprint_sha256()
 
 
 def test_the_announcer_says_whether_its_keys_are_locked(tmp_path, capfd):

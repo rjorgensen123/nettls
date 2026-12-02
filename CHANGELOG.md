@@ -301,6 +301,11 @@ as a switch does, and finishes it; before, every start failed. The gate is not a
 `Io` while it holds; a pair in the directory that cannot be loaded now fails such a start.
 `docs/Usage.md` says what an operator does.
 
+### Changed — the tests run faster, and four overlapping Python tests are gone *(2026-12-02)*
+
+`Cargo.toml` builds `argon2` and `blake2` optimised in development and test builds, as krypto
+does for its own. Only nettls's own builds are affected.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

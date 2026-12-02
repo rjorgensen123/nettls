@@ -109,3 +109,13 @@ tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring
 tokio = { version = "1", features = ["net", "io-util", "macros", "rt", "rt-multi-thread", "time"] }
 # The test vectors (§6.14) are JSON and are read/written by the test.
 serde_json = "1"
+
+# Development and test builds only. Argon2id is slow on purpose, and built
+# without optimisation every lock or unlock takes seconds. krypto sets the same
+# for its own builds, but a profile applies only in the workspace root. A
+# release build, and a build of a crate that depends on nettls, is unaffected.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
