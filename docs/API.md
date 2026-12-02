@@ -1009,7 +1009,7 @@ before the password and before anything on disk is read or written; a value outs
 |---|---|---|
 | `material.locked`, or `cert.pem` + `key.pem` without a password | the current pair | 0600; `cert.pem` 0644 |
 | `previous-key.locked`, or `previous-key.json` without a password | the previous key | 0600 |
-| `pending-rotation.json` | the promise; `save_pending` removes it when nothing is pending | 0600 |
+| `pending-rotation.json` | the promise; `save_pending` removes it when nothing is pending. Cleartext and not authenticated, also with a password: a known limit (issue #57) | 0600 |
 | `new/` | the announced pair: `material.locked`, or `cert.pem` + `key.pem` | 0700 |
 
 The previous-key file and `pending-rotation.json` refuse a JSON key they do not know when they are

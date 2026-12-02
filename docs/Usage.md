@@ -296,6 +296,12 @@ announcer and a new anchor, which an operator approves anew with the peers.
 used fails the start with `TlsError::Io`, naming the file and the field, before anything is written.
 The ways out are the same two: a good copy of the file back, or starting over.
 
+**The promise file is not protected.** `pending-rotation.json`, which remembers an announced
+rotation across a restart, is cleartext and not authenticated, also with a password: someone who can
+write in the announcer's directory can make a rotation switch before every peer has answered. No key
+is exposed by it. Keep that directory writable only by the service itself. It is a known limit
+(issue #57).
+
 ## Step 6 — what you do yourself
 
 The library provides the building blocks. This is yours:

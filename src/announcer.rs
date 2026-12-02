@@ -2761,6 +2761,17 @@ mod lifetime_tests {
 // --------------------------------------------------------------------------- //
 
 /// The file the pending announcement is persisted in.
+///
+/// **A known hole, left open** (2026-12-02). The file is cleartext and is not
+/// authenticated, also when a password locks the keys beside it, and a start
+/// trusts the waiting list and the time of the first announcement it reads
+/// from it. Someone who can write in the announcer's directory can therefore
+/// empty the list, and after the next start a switch goes through without the
+/// peers' receipts. No key is read or changed that way, and whoever can write
+/// there can already stop the node by removing a file. Closing it takes an
+/// authenticated store for the announcer's state, which is a good deal of
+/// complexity for a limited problem. This is followed up in issue #57 and
+/// under the internal case number FS-0229.
 pub const PENDING_FILE: &str = "pending-rotation.json";
 
 #[derive(serde::Serialize, serde::Deserialize)]
