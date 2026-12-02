@@ -317,6 +317,11 @@ A start refuses a previous-key file whose fingerprint or key cannot be used, wit
 file. `prepare` refuses with `Sign` before anything is made or written when a signing key is not
 ECDSA P-256.
 
+### Fixed — the usage guide says that either way of carrying an announcement works *(2026-12-02)*
+
+`docs/Usage.md` said the peers fetch the announcement. nettls carries nothing: the program sends it
+to the peers, or serves it where they ask for it.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

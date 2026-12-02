@@ -125,8 +125,12 @@ This is the part that asks the most of you, so here is the whole flow in broad s
 
 1. **You announce.** When the time approaches, you create an announcement: *"here is my next
    certificate"*, signed with the identities the peer already trusts (previous + current key —
-   forging it takes two consecutive private keys). It is published where the peers can fetch it.
-2. **The peers fetch and verify.** They check the signatures against what they have stored.
+   forging it takes two consecutive private keys). How it reaches the peers is yours: you can
+   send it to each peer, or serve it where the peers ask for it. nettls carries nothing either
+   way. If you send it, telling the peers is in your hands; if they fetch it, you know they have
+   it only when the receipt comes.
+2. **The peers verify.** Each checks the signatures of the announcement it got against what it
+   has stored.
    If they hold, they store the new certificate as accepted — *next to* the old one.
 3. **The peers acknowledge.** The receipt is signed too, and it is the gate. Without it, nothing
    more happens, unless you have turned on the switch after 14 days (below) *(0.12.0)*. A peer
@@ -303,7 +307,7 @@ The library provides the building blocks. This is yours:
 | **Judge freshness** | the time fields in the messages are for logs — what is too old is yours to decide |
 | **Log** | fingerprint, origin, days left, and every rotation |
 | **Show the operator something** | approving the first identity is a human action |
-| **Publish the announcement** | the library builds it; you decide where it is fetched from |
+| **Carry the announcement** | the library builds it; you send it to the peers, or serve it where they ask for it |
 | **Keep the files** | the directory must survive restarts, or you lose the identity; back up the announcer's directory whole after every switch (it holds the private keys, in cleartext without a password): a node that has lost its previous-key file serves, but its next rotation does not get through (see *When something is off*) *(0.12.0)* |
 
 ## Easy ways to trip
