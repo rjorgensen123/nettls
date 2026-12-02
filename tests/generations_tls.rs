@@ -1743,6 +1743,105 @@ fn a_previous_key_file_with_an_unknown_key_is_refused_at_start() {
     assert!(err.to_string().contains("unknown field `extra`"), "{err}");
 }
 
+/// Requires `err` to be `Io` for the previous-key file that
+/// `restart_after_editing_previous_key` edited for `name`, with a text that
+/// holds `text`.
+fn refused_for_previous_key_file(name: &str, err: nettls::TlsError, text: &str) {
+    let file = std::env::temp_dir()
+        .join(format!("nettls-{name}-{}", std::process::id()))
+        .join("previous-key.json");
+    match &err {
+        nettls::TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(file.as_path())),
+        other => panic!("expected Io, got {other:?}"),
+    }
+    assert!(err.to_string().contains(text), "{err}");
+}
+
+#[test]
+fn a_previous_key_whose_fingerprint_is_not_lowercase_hex_is_refused_at_start() {
+    // 0.12.0
+    let name = "prev-upper-fingerprint";
+    let err = restart_after_editing_previous_key(name, |m| {
+        let upper = m["fingerprint"].as_str().unwrap().to_uppercase();
+        m.insert("fingerprint".into(), upper.into());
+    })
+    .err()
+    .expect("a fingerprint in upper case is refused");
+    refused_for_previous_key_file(
+        name,
+        err,
+        "`fingerprint`: fingerprints are written in lowercase",
+    );
+}
+
+#[test]
+fn a_previous_key_that_is_not_a_usable_p256_key_is_refused_at_start() {
+    // 0.12.0: one byte changed in the private scalar.
+    let name = "prev-changed-key";
+    let err = restart_after_editing_previous_key(name, |m| {
+        let byte = &mut m["pkcs8"][40];
+        *byte = (byte.as_u64().unwrap() ^ 1).into();
+    })
+    .err()
+    .expect("a changed key is refused");
+    refused_for_previous_key_file(name, err, "`pkcs8`: not a usable ECDSA P-256 private key");
+}
+
+#[test]
+fn an_anchor_whose_key_cannot_sign_starts_and_prepare_refuses_before_anything_is_written() {
+    // 0.12.0
+    use nettls::RotatingResolver;
+    use nettls::announcer::{Announcer, OwnMaterial, Schedule};
+
+    nettls::install_crypto_provider();
+    let c0 = generation();
+    let not_a_key = || krypto::SecretBuf::from_vec(vec![1; 32]).unwrap();
+    for (anchor, key) in [
+        (
+            OwnMaterial {
+                previous: None,
+                current: (c0.fp.clone(), not_a_key()),
+            },
+            "the current signing key",
+        ),
+        (
+            OwnMaterial {
+                previous: Some(("ab".repeat(32), not_a_key())),
+                current: (c0.fp.clone(), c0.key()),
+            },
+            "the previous signing key",
+        ),
+    ] {
+        let dir = empty_dir("anchor-key-cannot-sign");
+        let resolver = Arc::new(RotatingResolver::new(&c0.material).unwrap());
+        let a = Announcer::new(
+            "gateway",
+            &dir,
+            SelfSignedParams::new("localhost", ["localhost"]),
+            resolver.clone(),
+            anchor,
+            Schedule::new(vec!["service".to_string()], 0).unwrap(),
+            None,
+        )
+        .expect("an anchor whose key cannot sign starts");
+        assert_eq!(
+            resolver.fingerprint_sha256().unwrap(),
+            c0.material.fingerprint_sha256(),
+            "the node serves its certificate"
+        );
+        let err = a.prepare(100).unwrap_err();
+        assert!(matches!(err, nettls::TlsError::Sign(_)), "{err:?}");
+        let text = format!("{key}: not a usable ECDSA P-256 private key");
+        assert!(err.to_string().contains(&text), "{err}");
+        assert!(!dir.join("new").exists(), "prepare made a new certificate");
+        assert!(
+            !dir.join(nettls::announcer::PENDING_FILE).exists(),
+            "prepare wrote a promise"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn a_pending_file_with_an_unknown_key_is_refused_at_start() {
     use nettls::announcer::{Announcer, OwnMaterial, Schedule};

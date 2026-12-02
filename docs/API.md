@@ -235,10 +235,11 @@ the §6 domain: it feeds `Announcer::new`'s anchor, so announcements are signed 
 identity the server serves. It is not a general key export — the output is PKCS#8 for the anchor
 construction, nothing else. **Since 0.8.3 it is a `krypto::SecretBuf`** (was `Vec<u8>`): locked
 memory, wiped on drop, `[REDACTED]` in `Debug`, readable only through `expose`. A PKCS#8 key is
-passed through as it is, whatever its algorithm. A SEC1 key (EC PRIVATE KEY) is built into PKCS#8
-with the public point from the certificate: a certificate whose key is not an uncompressed P-256
-point is `ProofInvalid`, and a SEC1 key not in the strict P-256 form is `Sign`. Any other key, an
-RSA PRIVATE KEY, is `Sign`.
+passed through as it is, whatever its algorithm: an `Announcer` whose anchor key is not ECDSA P-256
+starts and serves, and `prepare` refuses with `Sign` *(0.12.0)*. A SEC1 key (EC PRIVATE KEY) is
+built into PKCS#8 with the public point from the certificate: a certificate whose key is not an
+uncompressed P-256 point is `ProofInvalid`, and a SEC1 key not in the strict P-256 form is `Sign`.
+Any other key, an RSA PRIVATE KEY, is `Sign`.
 
 **Private keys in memory (0.8.3).** Every key the crate *holds* — the generation triple in
 `OwnMaterial`/`Pending`, the anchor above, PEM read from or written to disk — is a `SecretBuf`.
@@ -910,6 +911,8 @@ impl Announcer {
     pub fn own_trio(&self) -> Result<OwnTrio, TlsError>;
     pub fn prepare(&self, now: i64) -> Result<Announcement, TlsError>;   // create + persist + announce; idempotent
         // Io for the previous-key file while the previous key is missing and nothing is pending (0.12.0)
+        // Sign, before anything is made or written, when nothing is pending and the current or the
+        // previous signing key is not a usable ECDSA P-256 key (0.12.0)
     pub fn acked(&self, peer: &str, receipt: &Receipt, pinned_pubkey: &[u8])
         -> Result<(), TlsError>;   // verifies before it strikes; persists (0.12.0)
     pub fn acked_handled(&self, peer: &str, handled: &Handled, pinned_pubkey: &[u8])
@@ -945,7 +948,10 @@ promise changes.
 `acked_handled` saves the promise as `acked` does. `remove_peer` takes no proof: it is the
 operator's named way out, not an acknowledgement.
 
-`prepare` and `acked` save the promise themselves, so a restart resumes it *(0.10.0)*. A switch
+`prepare` and `acked` save the promise themselves, so a restart resumes it *(0.10.0)*. With nothing
+pending, `prepare` checks the current signing key, and the previous one when there is one, wherever
+it came from, before anything is made or written: one that is not a usable ECDSA P-256 key is
+`Sign`, naming the key, with krypto's reason *(0.12.0)*. A switch
 writes the file with the previous key, then the new pair, and reads them back before anything in
 memory moves: if one of these steps fails, nothing in memory moves and the next call tries again,
 but nothing already written is undone: the file with the previous key may be written, and the new
@@ -975,7 +981,11 @@ of the pair it read and checked in `new/` *(0.12.0)*. At start,
 the stored chain is checked against the material,
 and the 24-hour cap holds across the restart. The file with the previous key must name the
 certificate it belongs to and when the pair came about. One that lacks either, as files written
-before 0.10.0 do, is refused at start *(0.12.0)*.
+before 0.10.0 do, is refused at start *(0.12.0)*. Its `fingerprint` must be 64 lowercase hex
+characters, and its `pkcs8` an ECDSA P-256 private key krypto can sign with; either fault is `Io`
+for the previous-key file, naming the field, refused before the pair in `dir` is loaded or anything
+is written. The text says that nothing was changed, and that an operator must put a good copy of
+the file back, or start the announcer over with an empty directory and a new anchor *(0.12.0)*.
 
 A start without the previous-key file *(0.12.0)*: with no file of the current pair in `dir`, or the
 anchor's own, the anchor is current, as before. The pair of another certificate becomes current,
@@ -1366,7 +1376,7 @@ pub enum TlsError {
 
 | Variant | When |
 |---|---|
-| `Io` | file/directory; also a file over its bound, refused before it is read *(0.12.0)*; also `Announcer::prepare` while the previous key is missing and nothing is pending, for the previous-key file *(0.12.0)* |
+| `Io` | file/directory; also a file over its bound, refused before it is read *(0.12.0)*; also `Announcer::prepare` while the previous key is missing and nothing is pending, for the previous-key file *(0.12.0)*; also `Announcer::new` for a previous-key file whose `fingerprint` or `pkcs8` cannot be used *(0.12.0)* |
 | `Pem` | the PEM could not be read |
 | `KeyMismatch` | the key does not belong to the certificate; the message gives the certificate's SHA-256 fingerprint, and both file names when the pair was read from files *(0.12.0)* |
 | `Certificate` | the certificate could not be parsed |
@@ -1377,7 +1387,7 @@ pub enum TlsError {
 | `Proof` | the proof/message could not be parsed |
 | `ProofInvalid` | parsed fine but does not hold |
 | `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous, a previous key for another material, previous and current alike, a `new/` that is not what was announced), an approval signed with a key not in the registry, or an announcement to verify without a current generation. Also a previous-key file that cannot be parsed, lacks a field, or is stored in the other form than the password setup; a promised rotation whose `new/` cannot be loaded when it is restored at start, whatever the error; and at a switch, a previous key whose serialized form cannot be made or held in locked memory, or files that, read back, hold another certificate or previous key than was written, or no previous-key file (a read-back that fails to load gives that load's own error); and at a switch, a certificate in `new/` that is not valid yet or has expired by the system clock *(0.12.0)* |
-| `Sign` | signing failed |
+| `Sign` | signing failed; also `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is not a usable ECDSA P-256 key *(0.12.0)* |
 | `Negotiation` | no *authenticated* common AEAD — the connection must fail, never silently weaken *(0.8.2)* |
 | `Envelope` | the sealed envelope or the password lock failed: too short, wrong format, or a key, derivation or sealing step *(0.11.0)*; too long for krypto's largest blob *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)* |
 | `LockedMemory` | a secret could not be held in locked memory (`mlock`, `RLIMIT_MEMLOCK`) *(0.11.0)*; a secret over krypto's size limit is `Params` *(0.12.0)*; any error loading the pair in `new/` to restore a promised rotation at start is `Chain` (the copy of its key made afterwards is `LockedMemory` or `Params` as usual), and so, for either reason, is the serialized previous key a switch cannot hold in locked memory |

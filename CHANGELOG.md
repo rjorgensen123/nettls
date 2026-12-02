@@ -311,6 +311,12 @@ does for its own. Only nettls's own builds are affected.
 The key a switch installs is the key of the pair it read from `new/`, not the copy taken at
 start. A wrong pair in `new/` at a start could leave the announcer signing with the wrong key.
 
+### ⚠ Changed — a damaged previous-key file is refused at start, and `prepare` checks its signing keys first *(2026-12-02)*
+
+A start refuses a previous-key file whose fingerprint or key cannot be used, with `Io` naming the
+file. `prepare` refuses with `Sign` before anything is made or written when a signing key is not
+ECDSA P-256.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

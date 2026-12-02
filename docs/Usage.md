@@ -288,6 +288,10 @@ whole directory back from an older backup: the start takes it as it is, and the 
 certificate the peers no longer trust. Otherwise, start over, as above: an empty directory for the
 announcer and a new anchor, which an operator approves anew with the peers.
 
+**A damaged previous-key file** *(0.12.0)*. A previous-key file whose fingerprint or key cannot be
+used fails the start with `TlsError::Io`, naming the file and the field, before anything is written.
+The ways out are the same two: a good copy of the file back, or starting over.
+
 ## Step 6 — what you do yourself
 
 The library provides the building blocks. This is yours:

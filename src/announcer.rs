@@ -606,6 +606,13 @@ impl Announcer {
     /// not an absence. The two must not be treated alike: that would give a
     /// corrupt or tampered file exactly the silent state this call exists to
     /// prevent.
+    ///
+    /// The `fingerprint` in the previous-key file must be 64 lowercase hex
+    /// characters, by
+    /// [`canonical::require_fingerprint`](crate::canonical::require_fingerprint),
+    /// and its `pkcs8` an ECDSA P-256 private key krypto can sign with. Either
+    /// fault is [`TlsError::Io`] for the file, refused before the material in
+    /// the directory is loaded or anything is written *(0.12.0)*.
     fn restore_material(&self) -> Result<bool, TlsError> {
         let Some(mut read_back) = self.read_previous()? else {
             return Ok(false);
@@ -623,6 +630,18 @@ impl Announcer {
                 path.display()
             )));
         };
+        // The previous key signs the next announcement, so its fingerprint
+        // and its key are checked here, before the material in the directory
+        // is loaded or anything is written *(0.12.0)*.
+        crate::canonical::require_fingerprint(&read_back.fingerprint, "`fingerprint`").map_err(
+            |e| match e {
+                TlsError::Params(reason) => previous_unusable(&path, &reason),
+                other => other,
+            },
+        )?;
+        // `hold` zeroizes the deserialized Vec as it moves it into the lock.
+        let previous_key = crate::secret::hold(std::mem::take(&mut read_back.pkcs8))?;
+        require_p256_key(&previous_key, "`pkcs8`").map_err(|r| previous_unusable(&path, &r))?;
 
         // `current` is derived from the material actually on disk — that is
         // the single truth about what we are running now. A switch that
@@ -688,11 +707,7 @@ impl Announcer {
             .material
             .write()
             .map_err(|_| TlsError::poisoned("the material lock"))? = OwnMaterial {
-            // `hold` zeroizes the deserialized Vec as it moves it into the lock.
-            previous: Some((
-                std::mem::take(&mut read_back.fingerprint),
-                crate::secret::hold(std::mem::take(&mut read_back.pkcs8))?,
-            )),
+            previous: Some((std::mem::take(&mut read_back.fingerprint), previous_key)),
             current: (current_fp, current_pkcs8),
         };
         Ok(true)
@@ -962,6 +977,29 @@ fn read_state_file(
         |e| TlsError::io(path, e),
         |len| crate::pem::over_bound(path, what, MAX_STATE_FILE_LEN, len),
     )
+}
+
+/// Checks that `pkcs8` is an ECDSA P-256 private key krypto can sign with.
+/// When it is not, the error names `field` and gives krypto's reason, for the
+/// caller to put in its own error *(0.12.0)*.
+fn require_p256_key(pkcs8: &krypto::SecretBuf, field: &str) -> Result<(), String> {
+    krypto::sign::ecdsa_p256_public(pkcs8)
+        .map(|_| ())
+        .map_err(|e| format!("{field}: not a usable ECDSA P-256 private key ({e})"))
+}
+
+/// The [`TlsError::Io`] for the previous-key file at `path` when a field in it
+/// cannot be used; `reason` names the field and what is wrong with it
+/// *(0.12.0)*.
+fn previous_unusable(path: &std::path::Path, reason: &str) -> TlsError {
+    TlsError::Io {
+        path: Some(path.to_path_buf()),
+        detail: format!(
+            "the previous-key file cannot be used: {reason}. Nothing was changed. An operator \
+             must put a good copy of the file back, or start the announcer over with an empty \
+             directory and a new anchor"
+        ),
+    }
 }
 
 /// Refuses to install `material`, the certificate read from `dir`, unless
@@ -1809,10 +1847,15 @@ use crate::{CertSource, SelfSignedParams};
 pub struct OwnMaterial {
     /// The previous generation. `None` until the first rotation, and after a
     /// start that found the previous-key file missing, until the next switch
-    /// *(0.12.0)*. Its fingerprint is checked as `current`'s is *(0.12.0)*.
+    /// *(0.12.0)*. [`Announcer::new`] checks the form of its fingerprint as it
+    /// checks `current`'s, and the fingerprint and the key in the
+    /// previous-key file it restores; [`Announcer::prepare`] checks the key
+    /// before it signs with it *(0.12.0)*.
     pub previous: Option<(String, krypto::SecretBuf)>,
     /// Current: fingerprint (bare hex) and PKCS#8. [`Announcer::new`] refuses a
     /// fingerprint that is not 64 lowercase hex characters *(0.12.0)*.
+    /// [`Announcer::prepare`] refuses to sign with a key that is not an ECDSA
+    /// P-256 private key krypto can sign with *(0.12.0)*.
     pub current: (String, krypto::SecretBuf),
 }
 
@@ -1862,7 +1905,10 @@ impl Announcer {
     ///    current certificate is put into the resolver *(0.12.0)*, so the
     ///    resolver can be built from the anchor at every start.
     /// 2. A chain exists but cannot be opened or parsed → **error** (N-2): a
-    ///    chain that exists but cannot be read is a fault, not an absence.
+    ///    chain that exists but cannot be read is a fault, not an absence. A
+    ///    previous-key file whose fingerprint or key cannot be used is refused
+    ///    too, with [`TlsError::Io`] for the file, before the material in
+    ///    `dir` is loaded or anything is written *(0.12.0)*.
     /// 3. The previous-key file is missing, and `dir` holds the material of
     ///    another certificate than the anchor → that certificate becomes
     ///    current, with no previous, and is put into the resolver; material
@@ -2004,6 +2050,13 @@ impl Announcer {
     /// announcement cannot carry the previous key's signature, and peers that
     /// hold a previous certificate refuse one without it. A pending
     /// announcement is returned as before *(0.12.0)*.
+    ///
+    /// With nothing pending, the current signing key, and the previous one
+    /// when there is one, must be ECDSA P-256 private keys krypto can sign
+    /// with, wherever they came from: the anchor, the directory or a switch.
+    /// One that is not is [`TlsError::Sign`], naming the key, before anything
+    /// is made or written. An announcer that signs with an anchor key of
+    /// another kind starts and serves, but cannot rotate *(0.12.0)*.
     pub fn prepare(&self, now: i64) -> Result<Announcement, TlsError> {
         // A poisoned lock is an error here, before anything is written
         // (0.12.0). Read as "nothing is out", it would put a new certificate
@@ -2022,6 +2075,25 @@ impl Announcer {
                          new anchor, before the certificate expires"
                     .to_string(),
             });
+        }
+        // The announcement is signed by the current key, and by the previous
+        // one when there is one, wherever they came from. A key that cannot
+        // sign is refused here, before anything is made or written *(0.12.0)*.
+        {
+            let unusable = |reason: String| {
+                TlsError::Sign(format!(
+                    "{reason}. An announcement is signed with ECDSA P-256; nothing was made or \
+                     written"
+                ))
+            };
+            let m = self
+                .material
+                .read()
+                .map_err(|_| TlsError::poisoned("the material lock"))?;
+            require_p256_key(&m.current.1, "the current signing key").map_err(unusable)?;
+            if let Some((_, key)) = &m.previous {
+                require_p256_key(key, "the previous signing key").map_err(unusable)?;
+            }
         }
 
         let fresh = TlsMaterial::load(&CertSource::self_signed(self.params.clone()))?;
