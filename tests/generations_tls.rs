@@ -1032,6 +1032,41 @@ fn the_switch_refuses_material_that_is_not_what_was_announced() {
 }
 
 #[test]
+fn the_switch_signs_with_the_key_of_the_pair_it_read_from_new() {
+    // Another pair lay in `new/` at a start, and the announced one is back by the
+    // switch: from then on the announcer signs with the key of the pair it installed.
+    nettls::install_crypto_provider();
+    let c0 = generation();
+    let dir = dir_with("switch-key", &c0);
+    let new_dir = dir.join("new");
+    let resolver = Arc::new(nettls::RotatingResolver::new(&c0.material).unwrap());
+    let a = announcer_in(&dir, &c0, &resolver);
+    a.prepare(100).unwrap();
+    let announced = TlsMaterial::load(&CertSource::files(
+        new_dir.join(nettls::CERT_FILE),
+        new_dir.join(nettls::KEY_FILE),
+    ))
+    .unwrap();
+    generation().material.save_pem(&new_dir).unwrap();
+    drop(a);
+
+    let b = announcer_in(&dir, &c0, &resolver);
+    announced.save_pem(&new_dir).unwrap();
+    let (receipt, key) = receipt_for(&b, "service");
+    b.acked("service", &receipt, &key).unwrap();
+    assert!(b.roll_if_ready(200).unwrap().is_some());
+
+    let next = b.prepare(300).unwrap();
+    next.verify(
+        "gateway",
+        Some(c0.material.cert_chain()[0].as_ref()),
+        announced.cert_chain()[0].as_ref(),
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn after_a_restart_the_resolver_serves_the_restored_certificate() {
     nettls::install_crypto_provider();
     let c0 = generation();

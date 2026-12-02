@@ -306,6 +306,11 @@ as a switch does, and finishes it; before, every start failed. The gate is not a
 `Cargo.toml` builds `argon2` and `blake2` optimised in development and test builds, as krypto
 does for its own. Only nettls's own builds are affected.
 
+### Fixed — the switch signs with the key of the pair it has just checked *(2026-12-02)*
+
+The key a switch installs is the key of the pair it read from `new/`, not the copy taken at
+start. A wrong pair in `new/` at a start could leave the announcer signing with the wrong key.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

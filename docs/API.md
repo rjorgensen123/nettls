@@ -956,8 +956,7 @@ current pair is in `dir`, and the promise announces the certificate that file na
 another one than the previous, it checks `new/` as a switch does, writes the new pair and reads
 both back, with the errors a switch gives there. The gate is not asked, the file with the previous
 key is not written again, and no new rotation time is drawn. A state that does not fit this is
-treated as before. Before a switch copies the new
-key, asks the gate or reads `new/`, it checks that `now`
+treated as before. Before a switch asks the gate or reads `new/`, it checks that `now`
 plus the most `draw_roll_time` can add, 9 days less a second, fits in an `i64`; when it does not,
 the call is `Params`, the gate is not asked, and nothing has been switched *(0.12.0)*. Once it has
 read `new/` and found the announced certificate there, and before it writes anything, a switch
@@ -971,7 +970,8 @@ next call checks again, so the switch goes through once the system clock reaches
 if it will not become valid in time, to start over with a new generation 0 that an operator
 approves anew with the peers; for an expired one it says to start over. Both checks of `new/`
 come after the gate has said yes, so a switch can be refused after the gate was asked
-*(0.12.0)*. At start,
+*(0.12.0)*. The key a switch installs, the one the announcer signs with from then on, is the key
+of the pair it read and checked in `new/` *(0.12.0)*. At start,
 the stored chain is checked against the material,
 and the 24-hour cap holds across the restart. The file with the previous key must name the
 certificate it belongs to and when the pair came about. One that lacks either, as files written

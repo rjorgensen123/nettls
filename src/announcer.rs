@@ -2230,8 +2230,8 @@ impl Announcer {
     /// rule on *(0.12.0)*), the rate limit allows a switch and an
     /// announcement is pending, and `now` plus the most [`draw_roll_time`]
     /// can add, 9 days less a second, does not fit in an `i64`, the call is
-    /// [`TlsError::Params`] before the key is copied, the gate is asked or
-    /// anything is read from `new/`, and nothing has been switched; within
+    /// [`TlsError::Params`] before the gate is asked or anything is read from
+    /// `new/`, and nothing has been switched; within
     /// those 9 days of the edge this refuses even where a single draw would
     /// have fitted. Where no switch is due the answer stays `None`
     /// *(0.12.0)*.
@@ -2265,10 +2265,9 @@ impl Announcer {
                 return Ok(None);
             }
         }
-        // The key and the announced fingerprint are taken from `Pending`. The
-        // key is copied into a new lock — the original stays until the switch
-        // has actually happened.
-        let (new_pkcs8, announced_fp) = {
+        // The announced fingerprint is taken from `Pending`. The key is not:
+        // it is built from the pair read from `new/` below (0.12.0).
+        let announced_fp = {
             let g = self
                 .pending
                 .read()
@@ -2277,14 +2276,11 @@ impl Announcer {
                 return Ok(None);
             };
             // Something is pending, so the next rotation time must be
-            // computable before the key is copied, the gate is asked or `new/`
-            // is read. The latest time a draw can give is checked here, so the
-            // draw below cannot fail on it.
+            // computable before the gate is asked or `new/` is read. The
+            // latest time a draw can give is checked here, so the draw below
+            // cannot fail on it.
             roll_time(now, LATEST_ROLL_AFTER_S)?;
-            (
-                crate::secret::copy(&p.new_pkcs8)?,
-                p.announcement.new_fingerprint().to_string(),
-            )
+            p.announcement.new_fingerprint().to_string()
         };
 
         // The consumer's gate — last word before anything moves (SPEC-nettls §6.7e).
@@ -2308,6 +2304,10 @@ impl Announcer {
                 .map_err(|_| TlsError::poisoned("the material lock"))?;
             (m.current.0.clone(), crate::secret::copy(&m.current.1)?)
         };
+        // The key signed with from now on is that of the pair just read and
+        // checked, built before anything is written (0.12.0).
+        let der = fresh.cert_chain()[0].as_ref().to_vec();
+        let new_pkcs8 = crate::pkcs8::pkcs8_p256(fresh.key_der(), &der)?;
         self.save_previous(&previous, &new_fp, now)?;
         self.save(&fresh, &self.dir)?;
         self.verify_switch(&new_fp, &previous.0)?;
