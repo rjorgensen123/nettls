@@ -981,11 +981,12 @@ of the pair it read and checked in `new/` *(0.12.0)*. At start,
 the stored chain is checked against the material,
 and the 24-hour cap holds across the restart. The file with the previous key must name the
 certificate it belongs to and when the pair came about. One that lacks either, as files written
-before 0.10.0 do, is refused at start *(0.12.0)*. Its `fingerprint` must be 64 lowercase hex
-characters, and its `pkcs8` an ECDSA P-256 private key krypto can sign with; either fault is `Proof`,
-naming the previous-key file and the field, refused before the pair in `dir` is loaded or anything
-is written. The text says that nothing was changed, and that an operator must put a good copy of
-the file back, or start the announcer over with an empty directory and a new anchor *(0.12.0)*.
+before 0.10.0 do, is refused at start *(0.12.0)*. Its `fingerprint` and `current` must each be 64
+lowercase hex characters, and its `pkcs8` an ECDSA P-256 private key krypto can sign with; any of
+these faults is `Proof`, naming the previous-key file and the field, refused before the pair in
+`dir` is loaded or anything is written. The text says that nothing was changed, and that an
+operator must put a good copy of the file back, or start the announcer over with an empty
+directory and a new anchor *(0.12.0)*.
 
 A start without the previous-key file *(0.12.0)*: with no file of the current pair in `dir`, or the
 anchor's own, the anchor is current, as before. The pair of another certificate becomes current,
@@ -1364,7 +1365,7 @@ pub enum TlsError {
     Rustls(String),
     Params(String),          // invalid consumer input (empty SAN list, valid_days out of range, …); over krypto's size limit (0.12.0)
     Fingerprint(String),
-    Proof(String),           // could not be PARSED — fail-closed; a value read that breaks its rule (0.12.0); also a previous-key file that cannot be parsed, lacks a field, or has a `fingerprint` or `pkcs8` that cannot be used (0.12.0)
+    Proof(String),           // could not be PARSED — fail-closed; a value read that breaks its rule (0.12.0); also a previous-key file that cannot be parsed, lacks a field, or has a `fingerprint`, `current` or `pkcs8` that cannot be used (0.12.0)
     ProofInvalid(String),    // parses fine but does NOT hold (signature, wrong identity, replay)
     Chain(String),           // the chain does not connect — see the table; the system's best-explained error
     Sign(String),
@@ -1387,7 +1388,7 @@ pub enum TlsError {
 | `Rustls` | rustls rejected the config |
 | `Params` | invalid parameters the program gives in; the same check on a value read with `from_json` or `verify` is `Proof` *(0.12.0)*; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; also an announcement to verify without a current generation *(0.12.0)*; except that any error loading the pair in `new/` to restore a promised rotation at start is `Io` naming `new/` *(0.12.0)* |
 | `Fingerprint` | the fingerprint has the wrong shape |
-| `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json`, an announcement `verify` finds naming one certificate twice, the statement's `component` and `supported` in `SupportStatement::verify`, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both, or whose `fingerprint` or `pkcs8` cannot be used, with the file's path in the text *(0.12.0)* |
+| `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json`, an announcement `verify` finds naming one certificate twice, the statement's `component` and `supported` in `SupportStatement::verify`, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both, or whose `fingerprint`, `current` or `pkcs8` cannot be used, with the file's path in the text *(0.12.0)* |
 | `ProofInvalid` | parsed fine but does not hold |
 | `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous), or an approval signed with a key not in the registry |
 | `Sign` | signing failed; also `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is not a usable ECDSA P-256 key *(0.12.0)* |

@@ -127,6 +127,21 @@ fn check_label(label: &str) -> Result<(), TlsError> {
     Ok(())
 }
 
+/// The kind of fault in `e`, an error from the PEM reader, in fixed words
+/// *(0.12.0)*. The reader's own text shows the line or label it stopped at,
+/// and in a damaged key file that is the key itself, so it is never used.
+pub(crate) fn read_fault(e: &rustls_pki_types::pem::Error) -> &'static str {
+    use rustls_pki_types::pem::Error;
+    match e {
+        Error::MissingSectionEnd { .. } => "a BEGIN line has no matching END line",
+        Error::IllegalSectionStart { .. } => "a BEGIN line is malformed",
+        Error::Base64Decode(_) => "the base64 inside a block could not be decoded",
+        Error::NoItemsFound => "no block of the expected kind was found",
+        Error::SectionTooLarge => "a block is too large",
+        _ => "the PEM reader gave a fault of another kind",
+    }
+}
+
 /// Writes `bytes` to `path` atomically, with `mode`.
 ///
 /// The temp file is created 0600 and only if nothing is there; a leftover or a

@@ -56,7 +56,8 @@ pub fn der_from_pem(pem: &str) -> Result<Vec<u8>, TlsError> {
     check_cert_pem_len("the certificate PEM", pem)?;
     let mut found: Option<Vec<u8>> = None;
     for cert in rustls_pki_types::CertificateDer::pem_slice_iter(pem.as_bytes()) {
-        let cert = cert.map_err(|e| TlsError::Pem(format!("invalid PEM: {e}")))?;
+        let cert = cert
+            .map_err(|e| TlsError::Pem(format!("invalid PEM: {}", crate::pem::read_fault(&e))))?;
         if found.is_some() {
             return Err(TlsError::Pem(
                 "the PEM contains multiple certificates — an announcement carries exactly one"
@@ -256,7 +257,8 @@ impl Announcement {
         let message = self.canonical().map_err(TlsError::params_as_proof)?;
 
         // 3. The current signature is ALWAYS required.
-        verify_p256(curr_cert_der, &message, &self.sig_curr)?;
+        verify_p256(curr_cert_der, &message, &self.sig_curr)
+            .map_err(|e| signature_field("sig_curr", e))?;
 
         // 4. The previous signature: required as soon as the receiver HAS a previous.
         match (prev_cert_der, &self.prev_fp, &self.sig_prev) {
@@ -267,7 +269,7 @@ impl Announcement {
                         "the announcement states {fp} as previous, we have {actual_prev}"
                     )));
                 }
-                verify_p256(der, &message, sig)
+                verify_p256(der, &message, sig).map_err(|e| signature_field("sig_prev", e))
             }
             // The receiver HAS a previous, but the announcement is single-signed.
             // This is the attempt to ask one's way through with fewer signatures.
@@ -412,6 +414,16 @@ fn receiver_fingerprint(field: &str, der: &[u8]) -> Result<String, TlsError> {
     })
 }
 
+/// A [`TlsError::ProofInvalid`] from [`verify_p256`] for the signature
+/// `field` of an announcement, with `field` in front of its text; any other
+/// class as it is *(0.12.0)*.
+fn signature_field(field: &str, e: TlsError) -> TlsError {
+    match e {
+        TlsError::ProofInvalid(s) => TlsError::ProofInvalid(format!("{field}: {s}")),
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,6 +509,52 @@ mod tests {
         )
         .unwrap();
         assert!(k.verify("gateway", Some(&c0.der), &c1.der).is_err());
+    }
+
+    #[test]
+    fn a_signature_that_does_not_hold_names_its_field() {
+        // 0.12.0
+        let c0 = generation("c0");
+        let c1 = generation("c1");
+        let c2 = generation("c2");
+        let k = Announcement::new(
+            "gateway",
+            Some((&c0.fp, &c0.pkcs8)),
+            (&c1.fp, &c1.pkcs8),
+            &c2.pem,
+            100,
+        )
+        .unwrap();
+        // The last hex digit of a signature, changed to another.
+        let damage = |sig: &mut String| {
+            let last = if sig.ends_with('0') { "1" } else { "0" };
+            sig.pop();
+            sig.push_str(last);
+        };
+
+        let mut j = k.to_json().unwrap();
+        damage(&mut j.sig_curr);
+        let err = Announcement::from_json(&j)
+            .unwrap()
+            .verify("gateway", Some(&c0.der), &c1.der)
+            .unwrap_err();
+        assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+        assert!(
+            err.to_string().contains("does not hold: sig_curr: "),
+            "{err}"
+        );
+
+        let mut j = k.to_json().unwrap();
+        damage(j.sig_prev.as_mut().unwrap());
+        let err = Announcement::from_json(&j)
+            .unwrap()
+            .verify("gateway", Some(&c0.der), &c1.der)
+            .unwrap_err();
+        assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+        assert!(
+            err.to_string().contains("does not hold: sig_prev: "),
+            "{err}"
+        );
     }
 
     // --- the fingerprint is checked before the signatures --------------------- //
@@ -2183,8 +2241,7 @@ mod identity_tests {
             assert!(!err.to_string().contains("marker"), "{err}");
             // 0.12.0: a value that was read is not called a parameter.
             assert!(
-                err.to_string()
-                    .starts_with("a signed value could not be parsed: "),
+                err.to_string().starts_with("a value could not be parsed: "),
                 "{err}"
             );
         }

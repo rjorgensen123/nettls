@@ -344,6 +344,11 @@ The same value given by the program still gives `Params`.
 A `fingerprint` of the wrong form and a `pkcs8` that is not a usable key gave `Io`. They give
 `Proof`, as the other faults in the content of that file do, with the file's path in the text.
 
+### ⚠ Fixed — no error text quotes a key file or a previous-key file *(2026-12-04)*
+
+An error for a PEM or a previous-key file that cannot be read quoted the input, which could be a
+private key. It now gives the kind of fault. Two error texts also changed their wording.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

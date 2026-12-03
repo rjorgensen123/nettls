@@ -292,8 +292,9 @@ whole directory back from an older backup: the start takes it as it is, and the 
 certificate the peers no longer trust. Otherwise, start over, as above: an empty directory for the
 announcer and a new anchor, which an operator approves anew with the peers.
 
-**A damaged previous-key file** *(0.12.0)*. A previous-key file whose fingerprint or key cannot be
-used fails the start with `TlsError::Proof`, naming the file and the field, before anything is written.
+**A damaged previous-key file** *(0.12.0)*. A previous-key file whose fingerprint, `current` field
+or key cannot be used fails the start with `TlsError::Proof`, naming the file and the field, before
+anything is written.
 The ways out are the same two: a good copy of the file back, or starting over.
 
 **The promise file is not protected.** `pending-rotation.json`, which remembers an announced

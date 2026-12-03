@@ -115,7 +115,7 @@ impl fmt::Display for TlsError {
             TlsError::Rustls(s) => write!(f, "rustls rejected the configuration: {s}"),
             TlsError::Params(s) => write!(f, "invalid parameters: {s}"),
             TlsError::Fingerprint(s) => write!(f, "invalid SHA-256 fingerprint: {s}"),
-            TlsError::Proof(s) => write!(f, "a signed value could not be parsed: {s}"),
+            TlsError::Proof(s) => write!(f, "a value could not be parsed: {s}"),
             TlsError::ProofInvalid(s) => {
                 write!(f, "a signature or sealed value does not hold: {s}")
             }
