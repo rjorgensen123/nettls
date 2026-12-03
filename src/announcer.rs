@@ -611,8 +611,9 @@ impl Announcer {
     /// characters, by
     /// [`canonical::require_fingerprint`](crate::canonical::require_fingerprint),
     /// and its `pkcs8` an ECDSA P-256 private key krypto can sign with. Either
-    /// fault is [`TlsError::Io`] for the file, refused before the material in
-    /// the directory is loaded or anything is written *(0.12.0)*.
+    /// fault is [`TlsError::Proof`], with the file's path in the text, refused
+    /// before the material in the directory is loaded or anything is written
+    /// *(0.12.0)*.
     fn restore_material(&self) -> Result<bool, TlsError> {
         let Some(mut read_back) = self.read_previous()? else {
             return Ok(false);
@@ -1007,18 +1008,16 @@ fn require_p256_key(pkcs8: &krypto::SecretBuf, field: &str) -> Result<(), String
         .map_err(|e| format!("{field}: not a usable ECDSA P-256 private key ({e})"))
 }
 
-/// The [`TlsError::Io`] for the previous-key file at `path` when a field in it
-/// cannot be used; `reason` names the field and what is wrong with it
-/// *(0.12.0)*.
+/// The [`TlsError::Proof`] for the previous-key file at `path` when a field in
+/// it cannot be used, with `path` in the text; `reason` names the field and
+/// what is wrong with it *(0.12.0)*.
 fn previous_unusable(path: &std::path::Path, reason: &str) -> TlsError {
-    TlsError::Io {
-        path: Some(path.to_path_buf()),
-        detail: format!(
-            "the previous-key file cannot be used: {reason}. Nothing was changed. An operator \
-             must put a good copy of the file back, or start the announcer over with an empty \
-             directory and a new anchor"
-        ),
-    }
+    TlsError::Proof(format!(
+        "the previous-key file {} cannot be used: {reason}. Nothing was changed. An operator \
+         must put a good copy of the file back, or start the announcer over with an empty \
+         directory and a new anchor",
+        path.display()
+    ))
 }
 
 /// Refuses to install `material`, the certificate read from `dir`, unless
@@ -1932,8 +1931,8 @@ impl Announcer {
     /// 2. A chain exists but cannot be opened or parsed → **error** (N-2): a
     ///    chain that exists but cannot be read is a fault, not an absence. A
     ///    previous-key file whose fingerprint or key cannot be used is refused
-    ///    too, with [`TlsError::Io`] for the file, before the material in
-    ///    `dir` is loaded or anything is written *(0.12.0)*.
+    ///    too, with [`TlsError::Proof`] naming the file, before the material
+    ///    in `dir` is loaded or anything is written *(0.12.0)*.
     /// 3. The previous-key file is missing, and `dir` holds the material of
     ///    another certificate than the anchor → that certificate becomes
     ///    current, with no previous, and is put into the resolver; material

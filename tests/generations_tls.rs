@@ -1770,6 +1770,20 @@ fn refused_for_previous_key_file(name: &str, err: nettls::TlsError, text: &str) 
     assert!(err.to_string().contains(text), "{err}");
 }
 
+/// Requires `err` to be `Proof` with a text that names the previous-key file
+/// that `restart_after_editing_previous_key` edited for `name`, and holds
+/// `text`.
+fn proof_for_previous_key_file(name: &str, err: nettls::TlsError, text: &str) {
+    let file = std::env::temp_dir()
+        .join(format!("nettls-{name}-{}", std::process::id()))
+        .join("previous-key.json");
+    assert!(matches!(err, nettls::TlsError::Proof(_)), "{err:?}");
+    let shown = err.to_string();
+    let named = format!("the previous-key file {} cannot be used", file.display());
+    assert!(shown.contains(&named), "{err}");
+    assert!(shown.contains(text), "{err}");
+}
+
 #[test]
 fn a_previous_key_whose_fingerprint_is_not_lowercase_hex_is_refused_at_start() {
     // 0.12.0
@@ -1780,7 +1794,7 @@ fn a_previous_key_whose_fingerprint_is_not_lowercase_hex_is_refused_at_start() {
     })
     .err()
     .expect("a fingerprint in upper case is refused");
-    refused_for_previous_key_file(
+    proof_for_previous_key_file(
         name,
         err,
         "`fingerprint`: fingerprints are written in lowercase",
@@ -1797,7 +1811,7 @@ fn a_previous_key_that_is_not_a_usable_p256_key_is_refused_at_start() {
     })
     .err()
     .expect("a changed key is refused");
-    refused_for_previous_key_file(name, err, "`pkcs8`: not a usable ECDSA P-256 private key");
+    proof_for_previous_key_file(name, err, "`pkcs8`: not a usable ECDSA P-256 private key");
 }
 
 #[test]

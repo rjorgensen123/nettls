@@ -339,6 +339,11 @@ A field of an announcement, receipt, handled message, approval or support statem
 `from_json` or `verify`, and `new_cert_pem` in the pending file, give `Proof` with the same text.
 The same value given by the program still gives `Params`.
 
+### ⚠ Changed — a previous-key file with a field that cannot be used gives `Proof` *(2026-12-03)*
+
+A `fingerprint` of the wrong form and a `pkcs8` that is not a usable key gave `Io`. They give
+`Proof`, as the other faults in the content of that file do, with the file's path in the text.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python
