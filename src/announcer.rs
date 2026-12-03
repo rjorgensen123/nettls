@@ -562,7 +562,7 @@ impl Announcer {
         // and the buffer zeroizes itself when it goes out of scope. It contains
         // a private key, and must not be left lying around in memory.
         let secret = krypto::SecretBuf::from_vec(json)
-            .map_err(|e| TlsError::Chain(format!("could not lock the previous key: {e}")))?;
+            .map_err(|e| TlsError::not_held("the previous key", e))?;
 
         match &self.password {
             Some(pw) => {

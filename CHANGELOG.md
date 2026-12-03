@@ -322,6 +322,11 @@ ECDSA P-256.
 `docs/Usage.md` said the peers fetch the announcement. nettls carries nothing: the program sends it
 to the peers, or serves it where they ask for it.
 
+### ⚠ Changed — two errors that are not about a peer's certificate no longer give `Chain` *(2026-12-03)*
+
+A previous key that cannot be held in locked memory at a switch gives `LockedMemory`, and an
+announcement verified without a current generation gives `Params`. Both gave `Chain` before.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

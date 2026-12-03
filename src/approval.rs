@@ -237,12 +237,15 @@ impl Recognition {
     /// so a recognition about another peer is refused *(0.12.0)*. Both check
     /// it by [`canonical::require_component_name`] before they compare it
     /// *(0.12.0)*.
+    ///
+    /// An announcement is verified against `k.current_der`; without it the
+    /// call is [`TlsError::Params`] *(0.12.0)*.
     pub fn verify(&self, k: &Context<'_>) -> Result<(), TlsError> {
         match self {
             Recognition::Operator(g) => g.verify(k.peer, k.keys),
             Recognition::Schedule(r) => {
                 let Some(current) = k.current_der else {
-                    return Err(TlsError::Chain(
+                    return Err(TlsError::Params(
                         "an announcement cannot be verified without a current generation to \
                          verify it against"
                             .into(),
@@ -482,14 +485,20 @@ mod tests {
             Announcement::new("gateway", None, (&fp0, &pkcs8), &pem1, 2).unwrap(),
         ));
         let r = register();
-        assert!(
-            a.verify(&Context {
+        // The caller gave too little in, so it is `Params` (0.12.0).
+        let err = a
+            .verify(&Context {
                 peer: "gateway",
                 keys: &r,
                 previous_der: None,
                 current_der: None,
             })
-            .is_err()
+            .unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "invalid parameters: an announcement cannot be verified without a current generation \
+             to verify it against"
         );
     }
 }
