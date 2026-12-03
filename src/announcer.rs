@@ -2870,7 +2870,7 @@ impl Announcer {
     /// A file over [`MAX_STATE_FILE_LEN`] is [`TlsError::Io`], refused before
     /// it is read, and a `new_cert_pem` in it over
     /// [`MAX_CERT_PEM_LEN`](crate::announcement::MAX_CERT_PEM_LEN) bytes is
-    /// [`TlsError::Params`] *(0.12.0)*. A pair in `new/` that cannot be loaded
+    /// [`TlsError::Proof`] *(0.12.0)*. A pair in `new/` that cannot be loaded
     /// is [`TlsError::Io`] for `new/`, with the load's error in the text, and
     /// locked memory that cannot be had while it is loaded is
     /// [`TlsError::LockedMemory`] *(0.12.0)*.
@@ -2947,7 +2947,8 @@ impl Announcer {
         crate::announcement::check_cert_pem_len(
             "new_cert_pem in the pending file",
             &on_disk.new_cert_pem,
-        )?;
+        )
+        .map_err(TlsError::params_as_proof)?;
 
         let k = Announcement::from_json(&on_disk.announcement)?;
         Ok(Some((on_disk, k)))
@@ -3370,7 +3371,7 @@ mod bound_tests {
         std::fs::write(&path, on_disk.to_string()).unwrap();
 
         let err = refused(announcer(&d, &anchor, None));
-        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
         assert!(
             err.to_string().contains(
                 "new_cert_pem in the pending file is 16385 bytes, over the bound of 16384 bytes"

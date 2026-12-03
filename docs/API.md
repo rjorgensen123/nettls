@@ -1022,7 +1022,7 @@ its bound while it is read is refused the same way. The pair in `new/` read whil
 rotation is restored at start is the exception: the caller gets `Io` naming `new/`, carrying the
 `Envelope` text of `new/material.locked` or the `Io` text of `new/cert.pem` or `new/key.pem`
 *(0.12.0)*. A `new_cert_pem` in `pending-rotation.json`
-over `MAX_CERT_PEM_LEN` is `Params`. The locked and JSON files are written through a temp file beside each (`material.tmp`,
+over `MAX_CERT_PEM_LEN` is `Proof` *(0.12.0)*. The locked and JSON files are written through a temp file beside each (`material.tmp`,
 `previous-key.tmp`, `pending-rotation.tmp`, `new/material.tmp`), created 0600; a leftover one is
 removed before the next write. `cert.pem` and `key.pem` go through `cert.tmp` and `key.tmp`, as
 under `save_pem`. A directory a save creates is made 0700. After a switch, `pending-rotation.json`
@@ -1103,10 +1103,10 @@ impl SupportStatement {
         // an empty list, an algorithm twice or a component name that breaks the rule → Params; the order is normalised
     pub fn verify(&self, expected_component: &str, signer_cert_der: &[u8]) -> Result<Vec<Alg>, TlsError>;
         // expected_component (0.12.0)
-        // first: expected_component and component by the component-name rule → Params, not shown (0.12.0)
+        // first: expected_component by the component-name rule → Params, then component → Proof, not shown (0.12.0)
         // then the comparison → ProofInvalid; then supported over 3 entries, or an entry over 9 bytes
-        // → Params, not shown (0.12.0)
-        // then: a token list or component that breaks the rules → Params, a signature that is empty or not lowercase hex,
+        // → Proof, not shown (0.12.0)
+        // then: a token list or component that breaks the rules → Proof (0.12.0), a signature that is empty or not lowercase hex,
         // or over 144 hex characters, refused before it is decoded (0.12.0) → Proof,
         // anything from the signature check, the certificate included → ProofInvalid
 }
@@ -1257,7 +1257,7 @@ pub fn require_name(v: &str, field: &str, max: usize) -> Result<(), TlsError>; /
 > Use these if you verify outside the crate. Building the string yourself is a fine way to get a
 > signature that looks right and is not.
 
-| Rule (each refusal is `Params`) | Fields |
+| Rule (each refusal is `Params` when the program gives the value, `Proof` when it is read with `from_json` or `verify` *(0.12.0)*) | Fields |
 |---|---|
 | component name, `require_component_name`: `[a-z0-9-]{1,32}` | `peer` (`approve_v1`), `announcer`, `acker`, `a`, `b`, `component` (`algsupport_v1`) |
 | fingerprint, `require_fingerprint`: exactly 64 lowercase hex characters, no prefix | `fingerprint`, `prev_fp` (when given), `curr_fp`, `new_fp`, `sealed_a_sha256`, `sealed_b_sha256` |
@@ -1267,7 +1267,8 @@ pub fn require_name(v: &str, field: &str, max: usize) -> Result<(), TlsError>; /
 `algsupport_v1` an empty token list.
 
 `from_json` of `Announcement`, `Receipt`, `Handled` and `Approval` checks the fields by these rules
-(`Params`), and `new_cert_pem` against `MAX_CERT_PEM_LEN` (`Params`). It refuses with `Proof` a
+(`Proof`, with the rule's text *(0.12.0)*), and `new_cert_pem` against `MAX_CERT_PEM_LEN` (`Proof`
+*(0.12.0)*). It refuses with `Proof` a
 `v` that is not exactly the form's first line (a `v` over 64 bytes by its length, without showing
 it; a shorter one is shown escaped, as Rust's `{:?}` shows it *(0.12.0)*), a `prev_fingerprint`
 without `sig_prev` or the
@@ -1275,8 +1276,8 @@ reverse, and a signature that is empty or not lowercase hex, or longer than 144 
 72 bytes of the longest DER-encoded ECDSA P-256 signature, refused before it is decoded
 *(0.12.0)*. `Announcement::from_json` does not
 check that the fingerprints differ, that `new_cert_pem` is a certificate, or that
-`new_fingerprint` is its hash; `verify` does, and gives `Params` for an announcement that names one
-certificate twice.
+`new_fingerprint` is its hash; `verify` does, and gives `Proof` for an announcement that names one
+certificate twice *(0.12.0)*.
 
 **Time.** nettls does not judge the age of a message. `timestamp` and `sent_at` are the sender's own
 clock, signed with the message, and are there for logs and for the caller. No `verify` compares them
@@ -1295,9 +1296,10 @@ another. The names are compared exactly as they are, and the refusal is `TlsErro
 naming both. Before it is compared, the expected name must be a component name, by
 `require_component_name`; one outside the rule is `Params`, and the name is not shown (the text
 names the one character outside `[a-z0-9-]` when that is what broke the rule).
-`SupportStatement::verify` holds the statement's `component` to the same rule before it compares
-or shows it. `Generations::receive` and `Trust::receive` take the name after the announcement and
-pass it on. An operator key, a `key_id` of the form `op:<name>`, may sign only approvals that name
+`SupportStatement::verify` holds the statement's `component`, a name it reads, to the same rule
+before it compares or shows it; one outside the rule is `Proof`. `Generations::receive` and
+`Trust::receive` take the name after the announcement and pass it on.
+An operator key, a `key_id` of the form `op:<name>`, may sign only approvals that name
 `<name>` as approver (`approved_by`); other key ids, such as `portal`, are not affected.
 
 ## `envelope` — seal to one recipient
@@ -1362,7 +1364,7 @@ pub enum TlsError {
     Rustls(String),
     Params(String),          // invalid consumer input (empty SAN list, valid_days out of range, …); over krypto's size limit (0.12.0)
     Fingerprint(String),
-    Proof(String),           // could not be PARSED — fail-closed; also a previous-key file that cannot be parsed or lacks a field (0.12.0)
+    Proof(String),           // could not be PARSED — fail-closed; a value read that breaks its rule (0.12.0); also a previous-key file that cannot be parsed or lacks a field (0.12.0)
     ProofInvalid(String),    // parses fine but does NOT hold (signature, wrong identity, replay)
     Chain(String),           // the chain does not connect — see the table; the system's best-explained error
     Sign(String),
@@ -1383,9 +1385,9 @@ pub enum TlsError {
 | `Certificate` | the certificate could not be parsed; also, at a switch or at a start that finishes one, a certificate in `new/` whose validity dates cannot be read *(0.12.0)* |
 | `Generate` | generation failed |
 | `Rustls` | rustls rejected the config |
-| `Params` | invalid parameters in; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; also an announcement to verify without a current generation *(0.12.0)*; except that any error loading the pair in `new/` to restore a promised rotation at start is `Io` naming `new/` *(0.12.0)* |
+| `Params` | invalid parameters the program gives in; the same check on a value read with `from_json` or `verify` is `Proof` *(0.12.0)*; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; also an announcement to verify without a current generation *(0.12.0)*; except that any error loading the pair in `new/` to restore a promised rotation at start is `Io` naming `new/` *(0.12.0)* |
 | `Fingerprint` | the fingerprint has the wrong shape |
-| `Proof` | the proof/message could not be parsed; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both *(0.12.0)* |
+| `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json`, an announcement `verify` finds naming one certificate twice, the statement's `component` and `supported` in `SupportStatement::verify`, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both *(0.12.0)* |
 | `ProofInvalid` | parsed fine but does not hold |
 | `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous), or an approval signed with a key not in the registry |
 | `Sign` | signing failed; also `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is not a usable ECDSA P-256 key *(0.12.0)* |

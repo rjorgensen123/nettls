@@ -118,7 +118,7 @@ fn statement_is_fail_closed_on_form() {
         let mut s = signed.clone();
         s.supported = supported.iter().map(|t| t.to_string()).collect();
         let err = s.verify("service", &cert).unwrap_err();
-        assert!(matches!(err, TlsError::Params(_)), "{supported:?}: {err:?}");
+        assert!(matches!(err, TlsError::Proof(_)), "{supported:?}: {err:?}");
     }
     // Tokens are the cli's — one vocabulary.
     assert!(alg_from_token("aegis256").is_ok());
@@ -145,7 +145,7 @@ fn a_component_outside_the_name_rule_is_refused_before_it_is_compared_or_shown()
         let mut wrong = s.clone();
         wrong.component = component;
         let err = wrong.verify("service", &cert).unwrap_err();
-        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
         assert!(err.to_string().contains(text), "{err}");
         assert!(!err.to_string().contains("marker"), "{err}");
     }
@@ -179,14 +179,14 @@ fn a_supported_list_over_3_entries_or_an_entry_over_9_bytes_is_refused_without_b
         let mut wrong = s.clone();
         wrong.supported = supported.iter().map(|t| t.to_string()).collect();
         let err = wrong.verify("service", &cert).unwrap_err();
-        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
         assert!(err.to_string().contains(text), "{err}");
         assert!(!err.to_string().contains("marker"), "{err}");
     }
     let mut at_bound = s.clone();
     at_bound.supported = vec!["rot13rot1".to_string()];
     let err = at_bound.verify("service", &cert).unwrap_err();
-    assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+    assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
     assert!(
         err.to_string().contains("unknown token \"rot13rot1\""),
         "{err}"

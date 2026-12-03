@@ -333,6 +333,12 @@ A previous-key file, a pair in `new/` or a read-back that cannot be used gives `
 or directory; a previous-key file that cannot be parsed or lacks a field gives `Proof`. `Chain` is
 now given only for a peer's announcement or approval that does not fit what the receiver holds.
 
+### ⚠ Changed — a value that is read and breaks its rule gives `Proof`, not `Params` *(2026-12-03)*
+
+A field of an announcement, receipt, handled message, approval or support statement read with
+`from_json` or `verify`, and `new_cert_pem` in the pending file, give `Proof` with the same text.
+The same value given by the program still gives `Params`.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

@@ -165,6 +165,18 @@ impl TlsError {
     pub(crate) fn poisoned(lock: &str) -> Self {
         TlsError::LockPoisoned(lock.to_string())
     }
+
+    /// A [`TlsError::Params`] from a check on a value that was read, not given
+    /// by the program, as [`TlsError::Proof`] with the same text; any other
+    /// class as it is *(0.12.0)*. The checks, such as those in
+    /// [`crate::canonical`], are shared with the paths where the program gives
+    /// the value, and give `Params` there.
+    pub(crate) fn params_as_proof(self) -> Self {
+        match self {
+            TlsError::Params(s) => TlsError::Proof(s),
+            other => other,
+        }
+    }
 }
 
 /// `bytes` as krypto's canonical lowercase hex. `what` names the value, with

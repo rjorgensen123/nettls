@@ -187,13 +187,16 @@ impl Approval {
     }
 
     /// From serialized form. Fail-closed. `v` is checked as
-    /// [`Announcement::from_json`] checks it *(0.12.0)*.
+    /// [`Announcement::from_json`] checks it *(0.12.0)*, and a field outside
+    /// its rule is [`TlsError::Proof`] as there *(0.12.0)*.
     pub fn from_json(j: &ApprovalJson) -> Result<Self, TlsError> {
         canonical::require_version(&j.v, canonical::APPROVE_V1)?;
-        canonical::require_component_name(&j.peer, "peer")?;
-        canonical::require_fingerprint(&j.fingerprint, "fingerprint")?;
-        canonical::require_name(&j.approved_by, "approved_by", 64)?;
-        canonical::require_name(&j.key_id, "key_id", 64)?;
+        canonical::require_component_name(&j.peer, "peer").map_err(TlsError::params_as_proof)?;
+        canonical::require_fingerprint(&j.fingerprint, "fingerprint")
+            .map_err(TlsError::params_as_proof)?;
+        canonical::require_name(&j.approved_by, "approved_by", 64)
+            .map_err(TlsError::params_as_proof)?;
+        canonical::require_name(&j.key_id, "key_id", 64).map_err(TlsError::params_as_proof)?;
         Ok(Self {
             peer: j.peer.clone(),
             fingerprint: j.fingerprint.clone(),

@@ -198,6 +198,11 @@ impl Announcement {
     /// the bound is [`TlsError::Params`] naming it, refused at the step that
     /// first hashes it, before it is hashed; within the bound it is read with
     /// [`verify_p256`] *(0.12.0)*.
+    ///
+    /// An announcement that names one certificate twice among its
+    /// fingerprints is refused by its canonical form with [`TlsError::Proof`];
+    /// [`Announcement::new`] refuses the same with [`TlsError::Params`]
+    /// *(0.12.0)*.
     pub fn verify(
         &self,
         expected_announcer: &str,
@@ -246,7 +251,9 @@ impl Announcement {
             )));
         }
 
-        let message = self.canonical()?;
+        // The announcement was received, so a field its canonical form refuses
+        // was read, not given by the program.
+        let message = self.canonical().map_err(TlsError::params_as_proof)?;
 
         // 3. The current signature is ALWAYS required.
         verify_p256(curr_cert_der, &message, &self.sig_curr)?;
@@ -319,25 +326,33 @@ impl Announcement {
     /// A `v` over 64 bytes is [`TlsError::Proof`] whose text gives its length
     /// and not its content; a shorter wrong one is shown with its control
     /// characters escaped *(0.12.0)*.
+    ///
+    /// A field outside its rule in [`canonical`] and a `new_cert_pem` over
+    /// [`MAX_CERT_PEM_LEN`] bytes are each [`TlsError::Proof`] with the text
+    /// the check gives: the value was read, not given by the program *(0.12.0)*.
     pub fn from_json(j: &AnnouncementJson) -> Result<Self, TlsError> {
         canonical::require_version(&j.v, canonical::ROTATE_V2)?;
         // The fields are validated here, not at use: a value that cannot be part
         // of a canonical string must never get further than this.
-        canonical::require_component_name(&j.announcer, "announcer")?;
+        canonical::require_component_name(&j.announcer, "announcer")
+            .map_err(TlsError::params_as_proof)?;
         // DoS surface (D-item, 2026-08-11 review): the PEM comes straight off
         // the network. A P-256 leaf is ~1 KiB; 16 KiB is generous headroom,
         // and anything beyond it is not a certificate.
         if j.new_cert_pem.len() > MAX_CERT_PEM_LEN {
-            return Err(TlsError::Params(format!(
+            return Err(TlsError::Proof(format!(
                 "new_cert_pem is {} bytes — above the cap of {MAX_CERT_PEM_LEN}; \
                  that is not a certificate",
                 j.new_cert_pem.len()
             )));
         }
-        canonical::require_fingerprint(&j.curr_fingerprint, "curr_fingerprint")?;
-        canonical::require_fingerprint(&j.new_fingerprint, "new_fingerprint")?;
+        canonical::require_fingerprint(&j.curr_fingerprint, "curr_fingerprint")
+            .map_err(TlsError::params_as_proof)?;
+        canonical::require_fingerprint(&j.new_fingerprint, "new_fingerprint")
+            .map_err(TlsError::params_as_proof)?;
         if let Some(p) = &j.prev_fingerprint {
-            canonical::require_fingerprint(p, "prev_fingerprint")?;
+            canonical::require_fingerprint(p, "prev_fingerprint")
+                .map_err(TlsError::params_as_proof)?;
         }
         // `prev_fingerprint` and `sig_prev` belong together: one without the other
         // is half an announcement, and we do not guess at what was meant.
@@ -509,9 +524,25 @@ mod tests {
         let err = received
             .verify("gateway", Some(&c0.der), &c1.der)
             .unwrap_err();
+        assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
         assert!(
             format!("{err}").contains("new_fp and curr_fp are the same fingerprint"),
             "unexpected error: {err}"
+        );
+
+        // 0.12.0: the program that makes such an announcement gave the values.
+        let made = Announcement::new(
+            "gateway",
+            Some((&c0.fp, &c0.pkcs8)),
+            (&c1.fp, &c1.pkcs8),
+            &c1.pem,
+            100,
+        )
+        .unwrap_err();
+        assert!(matches!(made, TlsError::Params(_)), "{made:?}");
+        assert!(
+            format!("{made}").contains("new_fp and curr_fp are the same fingerprint"),
+            "unexpected error: {made}"
         );
     }
 
@@ -687,6 +718,7 @@ mod tests {
         read["cert_pem"] = over.into();
         let err = serde_json::from_value::<IdentityJson>(read).unwrap_err();
         assert!(err.to_string().contains(text), "{err}");
+        assert!(!err.to_string().contains("invalid parameters"), "{err}");
     }
 
     #[test]
@@ -786,6 +818,57 @@ mod tests {
             assert!(text.contains(&shown), "{text}");
             assert!(text.contains(&format!("expected \"{expected}\"")), "{text}");
             assert!(!text.contains('\n'), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_read_outside_its_rule_is_proof_and_given_by_the_program_params() {
+        // 0.12.0: the same check and text for the four messages, the class
+        // by where the value came from.
+        use crate::approval::Approval;
+        let c0 = generation("c0");
+        let c1 = generation("c1");
+        let seed = krypto::SecretBuf::from_vec(vec![3u8; 32]).unwrap();
+        let text = "the character 'G' is outside [a-z0-9-]";
+
+        let mut a = Announcement::new("gateway", None, (&c0.fp, &c0.pkcs8), &c1.pem, 100)
+            .unwrap()
+            .to_json()
+            .unwrap();
+        let mut r = Receipt::new("service", "gateway", &c1.fp, 100, &seed)
+            .unwrap()
+            .to_json()
+            .unwrap();
+        let mut h = Handled::new("service", "gateway", &c1.fp, 100, &seed)
+            .unwrap()
+            .to_json()
+            .unwrap();
+        let mut p = Approval::new("gateway", &c1.fp, "operator", 100, "portal", &seed)
+            .unwrap()
+            .to_json()
+            .unwrap();
+        a.announcer = "Gateway".into();
+        r.announcer = "Gateway".into();
+        h.announcer = "Gateway".into();
+        p.peer = "Gateway".into();
+        for err in [
+            Announcement::from_json(&a).unwrap_err(),
+            Receipt::from_json(&r).unwrap_err(),
+            Handled::from_json(&h).unwrap_err(),
+            Approval::from_json(&p).unwrap_err(),
+        ] {
+            assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
+            assert!(err.to_string().contains(text), "{err}");
+        }
+
+        for err in [
+            Announcement::new("Gateway", None, (&c0.fp, &c0.pkcs8), &c1.pem, 100).unwrap_err(),
+            Receipt::new("service", "Gateway", &c1.fp, 100, &seed).unwrap_err(),
+            Handled::new("service", "Gateway", &c1.fp, 100, &seed).unwrap_err(),
+            Approval::new("Gateway", &c1.fp, "operator", 100, "portal", &seed).unwrap_err(),
+        ] {
+            assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+            assert!(err.to_string().contains(text), "{err}");
         }
     }
 
@@ -951,12 +1034,15 @@ impl Receipt {
     }
 
     /// From serialized form. Fail-closed. `v` is checked as
-    /// [`Announcement::from_json`] checks it *(0.12.0)*.
+    /// [`Announcement::from_json`] checks it *(0.12.0)*, and a field outside
+    /// its rule is [`TlsError::Proof`] as there *(0.12.0)*.
     pub fn from_json(j: &ReceiptJson) -> Result<Self, TlsError> {
         canonical::require_version(&j.v, canonical::ROTATE_ACK_V2)?;
-        canonical::require_component_name(&j.acker, "acker")?;
-        canonical::require_component_name(&j.announcer, "announcer")?;
-        canonical::require_fingerprint(&j.new_fingerprint, "new_fingerprint")?;
+        canonical::require_component_name(&j.acker, "acker").map_err(TlsError::params_as_proof)?;
+        canonical::require_component_name(&j.announcer, "announcer")
+            .map_err(TlsError::params_as_proof)?;
+        canonical::require_fingerprint(&j.new_fingerprint, "new_fingerprint")
+            .map_err(TlsError::params_as_proof)?;
         Ok(Self {
             acker: j.acker.clone(),
             announcer: j.announcer.clone(),
@@ -1199,12 +1285,15 @@ impl Handled {
     }
 
     /// From serialized form. Fail-closed. `v` is checked as
-    /// [`Announcement::from_json`] checks it *(0.12.0)*.
+    /// [`Announcement::from_json`] checks it *(0.12.0)*, and a field outside
+    /// its rule is [`TlsError::Proof`] as there *(0.12.0)*.
     pub fn from_json(j: &HandledJson) -> Result<Self, TlsError> {
         canonical::require_version(&j.v, canonical::ROTATE_HANDLED_V1)?;
-        canonical::require_component_name(&j.acker, "acker")?;
-        canonical::require_component_name(&j.announcer, "announcer")?;
-        canonical::require_fingerprint(&j.new_fingerprint, "new_fingerprint")?;
+        canonical::require_component_name(&j.acker, "acker").map_err(TlsError::params_as_proof)?;
+        canonical::require_component_name(&j.announcer, "announcer")
+            .map_err(TlsError::params_as_proof)?;
+        canonical::require_fingerprint(&j.new_fingerprint, "new_fingerprint")
+            .map_err(TlsError::params_as_proof)?;
         Ok(Self {
             acker: j.acker.clone(),
             announcer: j.announcer.clone(),
@@ -1743,7 +1832,8 @@ impl<'de> Deserialize<'de> for IdentityJson {
         let w = IdentityJsonWire::deserialize(deserializer)?;
         require_served_fingerprint(&w.fingerprint, &w.cert_pem)
             .map_err(serde::de::Error::custom)?;
-        check_not_after(w.not_after.as_deref()).map_err(serde::de::Error::custom)?;
+        check_not_after(w.not_after.as_deref())
+            .map_err(|e| serde::de::Error::custom(e.params_as_proof()))?;
         if let Some(announcement) = &w.announcement {
             Announcement::from_json(announcement)
                 .map_err(|e| serde::de::Error::custom(format_args!("announcement: {e}")))?;
@@ -1818,7 +1908,12 @@ fn require_served_fingerprint(fingerprint: &str, cert_pem: &str) -> Result<(), S
             fingerprint.len()
         ));
     }
-    let not_one = |e: TlsError| format!("cert_pem is not exactly one X.509 certificate: {e}");
+    let not_one = |e: TlsError| {
+        format!(
+            "cert_pem is not exactly one X.509 certificate: {}",
+            e.params_as_proof()
+        )
+    };
     let der = der_from_pem(cert_pem).map_err(not_one)?;
     crate::material::read_certificate(&der).map_err(not_one)?;
     let actual = to_hex("the certificate fingerprint", &sha256(&der)).map_err(|e| e.to_string())?;
@@ -2086,6 +2181,12 @@ mod identity_tests {
             let err = serde_json::from_value::<IdentityJson>(wire.clone()).unwrap_err();
             assert!(err.to_string().contains(text), "{err}");
             assert!(!err.to_string().contains("marker"), "{err}");
+            // 0.12.0: a value that was read is not called a parameter.
+            assert!(
+                err.to_string()
+                    .starts_with("a signed value could not be parsed: "),
+                "{err}"
+            );
         }
     }
 }

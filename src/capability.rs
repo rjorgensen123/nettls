@@ -123,17 +123,20 @@ impl SupportStatement {
     ///
     /// The component is checked first *(0.12.0)*: `expected_component` and the
     /// statement's `component` must each be a component name, by
-    /// [`canonical::require_component_name`] ([`TlsError::Params`], the value
-    /// not shown), and a statement from another component is then refused
-    /// before anything else ([`TlsError::ProofInvalid`]). The `supported`
-    /// list may hold at most 3 entries of at most 9 bytes each; over either
-    /// bound it is [`TlsError::Params`], refused before the list is joined and
-    /// without showing an entry *(0.12.0)*.
+    /// [`canonical::require_component_name`], the value not shown;
+    /// `expected_component` outside the rule is [`TlsError::Params`], and the
+    /// statement's `component` [`TlsError::Proof`]. A statement from another
+    /// component is then refused before anything else
+    /// ([`TlsError::ProofInvalid`]). The `supported` list may hold at most 3
+    /// entries of at most 9 bytes each; over either bound it is
+    /// [`TlsError::Proof`], refused before the list is joined and without
+    /// showing an entry *(0.12.0)*.
     /// Fail-closed the whole way, and an unverifiable statement authorizes
     /// nothing: an unknown token, a token twice, an empty list or a
-    /// non-canonical order is [`TlsError::Params`], from [`algsupport_v1`]; a
-    /// signature that is empty, not lowercase hex, or over 144 hex characters
-    /// *(0.12.0)* is [`TlsError::Proof`]; anything from the signature check,
+    /// non-canonical order is [`TlsError::Proof`] with the text
+    /// [`algsupport_v1`] gives *(0.12.0)*; a signature that is empty, not
+    /// lowercase hex, or over 144 hex characters *(0.12.0)* is
+    /// [`TlsError::Proof`]; anything from the signature check,
     /// the signer's certificate included, is [`TlsError::ProofInvalid`]. A
     /// signer's certificate over 1 MiB of DER is refused before it is parsed,
     /// as such a [`TlsError::ProofInvalid`] whose text names the bound
@@ -144,7 +147,8 @@ impl SupportStatement {
         signer_cert_der: &[u8],
     ) -> Result<Vec<Alg>, TlsError> {
         canonical::require_component_name(expected_component, "expected_component")?;
-        canonical::require_component_name(&self.component, "component")?;
+        canonical::require_component_name(&self.component, "component")
+            .map_err(TlsError::params_as_proof)?;
         if self.component != expected_component {
             return Err(TlsError::ProofInvalid(format!(
                 "support statement: it is from the component {:?}, but {expected_component:?} \
@@ -153,7 +157,7 @@ impl SupportStatement {
             )));
         }
         if self.supported.len() > MAX_ALG_TOKENS {
-            return Err(TlsError::Params(format!(
+            return Err(TlsError::Proof(format!(
                 "support statement: supported has {} entries, over the bound of {MAX_ALG_TOKENS}",
                 self.supported.len()
             )));
@@ -164,14 +168,15 @@ impl SupportStatement {
             .enumerate()
             .find(|(_, t)| t.len() > MAX_ALG_TOKEN_LEN)
         {
-            return Err(TlsError::Params(format!(
+            return Err(TlsError::Proof(format!(
                 "support statement: supported entry {i} is {} bytes, over the bound of \
                  {MAX_ALG_TOKEN_LEN} bytes for a token",
                 token.len()
             )));
         }
         let csv = self.supported.join(",");
-        let bytes = algsupport_v1(&self.component, &csv, self.timestamp)?;
+        let bytes = algsupport_v1(&self.component, &csv, self.timestamp)
+            .map_err(TlsError::params_as_proof)?;
         let sig = canonical_hex(&self.signature)?;
         verify_p256(signer_cert_der, &bytes, &sig)
             .map_err(|e| TlsError::ProofInvalid(format!("support statement: {e}")))?;
