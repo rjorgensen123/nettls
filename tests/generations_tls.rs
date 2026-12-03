@@ -1023,6 +1023,12 @@ fn the_switch_refuses_material_that_is_not_what_was_announced() {
     other.material.save_pem(&dir.join("new")).unwrap();
 
     let err = a.roll_if_ready(200).unwrap_err();
+    match &err {
+        nettls::TlsError::Io { path, .. } => {
+            assert_eq!(path.as_deref(), Some(dir.join("new").as_path()))
+        }
+        other => panic!("expected Io, got {other:?}"),
+    }
     assert!(format!("{err}").contains("was announced"), "{err}");
     assert_eq!(resolver.fingerprint_sha256().unwrap(), c0.fp_bar());
     let trio = a.own_trio().unwrap();
@@ -1697,7 +1703,7 @@ fn a_previous_key_without_current_is_refused_at_start() {
     })
     .err()
     .expect("a previous key without `current` is refused");
-    assert!(matches!(err, nettls::TlsError::Chain(_)), "{err:?}");
+    assert!(matches!(err, nettls::TlsError::Proof(_)), "{err:?}");
     assert!(
         err.to_string().contains("which certificate it belongs to"),
         "{err}"
@@ -1712,7 +1718,7 @@ fn a_previous_key_without_rolled_at_is_refused_at_start() {
     })
     .err()
     .expect("a previous key without `rolled_at` is refused");
-    assert!(matches!(err, nettls::TlsError::Chain(_)), "{err:?}");
+    assert!(matches!(err, nettls::TlsError::Proof(_)), "{err:?}");
     assert!(
         err.to_string()
             .contains("does not say when the pair came about"),
@@ -1723,13 +1729,13 @@ fn a_previous_key_without_rolled_at_is_refused_at_start() {
 
 #[test]
 fn a_previous_key_for_another_certificate_is_refused_at_start() {
-    let err = restart_after_editing_previous_key("prev-other-current", |m| {
+    let name = "prev-other-current";
+    let err = restart_after_editing_previous_key(name, |m| {
         m.insert("current".into(), serde_json::Value::String("ab".repeat(32)));
     })
     .err()
     .expect("a previous key that belongs to another certificate is refused");
-    assert!(matches!(err, nettls::TlsError::Chain(_)), "{err:?}");
-    assert!(err.to_string().contains("but the material in"), "{err}");
+    refused_for_previous_key_file(name, err, "but the material in");
 }
 
 #[test]
@@ -1739,8 +1745,15 @@ fn a_previous_key_file_with_an_unknown_key_is_refused_at_start() {
     })
     .err()
     .expect("a previous key file with an unknown key is refused");
-    assert!(matches!(err, nettls::TlsError::Chain(_)), "{err:?}");
+    assert!(matches!(err, nettls::TlsError::Proof(_)), "{err:?}");
     assert!(err.to_string().contains("unknown field `extra`"), "{err}");
+    assert!(
+        err.to_string().contains(
+            "It cannot be used. An operator must put a good copy of the file back, or start the \
+             announcer over with an empty directory and a new anchor"
+        ),
+        "{err}"
+    );
 }
 
 /// Requires `err` to be `Io` for the previous-key file that
@@ -1875,4 +1888,49 @@ fn a_pending_file_with_an_unknown_key_is_refused_at_start() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(matches!(err, nettls::TlsError::Proof(_)), "{err:?}");
     assert!(err.to_string().contains("unknown field `extra`"), "{err}");
+}
+
+#[test]
+fn a_pending_rotation_whose_pair_in_new_is_missing_is_io_for_new_at_start() {
+    use nettls::announcer::{Announcer, OwnMaterial, Schedule};
+
+    nettls::install_crypto_provider();
+    let c0 = generation();
+    let dir = dir_with("pending-new-missing", &c0);
+    let resolver = Arc::new(nettls::RotatingResolver::new(&c0.material).unwrap());
+    announcer_in(&dir, &c0, &resolver).prepare(100).unwrap();
+    let new_dir = dir.join("new");
+    std::fs::remove_file(new_dir.join(nettls::KEY_FILE)).unwrap();
+
+    let err = Announcer::new(
+        "gateway",
+        &dir,
+        SelfSignedParams::new("localhost", ["localhost"]),
+        resolver,
+        OwnMaterial {
+            previous: None,
+            current: (c0.fp_bar(), c0.key()),
+        },
+        Schedule::new(vec!["service".to_string()], 0).unwrap(),
+        None,
+    )
+    .err()
+    .expect("a pending rotation whose pair in `new/` is missing is refused");
+    let _ = std::fs::remove_dir_all(&dir);
+    match &err {
+        nettls::TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(new_dir.as_path())),
+        other => panic!("expected Io, got {other:?}"),
+    }
+    assert!(
+        err.to_string().contains(
+            "the pending file promises a rotation, but the key material in «new/» is missing or \
+             damaged ("
+        ),
+        "{err}"
+    );
+    assert!(
+        err.to_string()
+            .contains("The promise cannot be kept — this must be cleaned up by an operator."),
+        "{err}"
+    );
 }

@@ -15,7 +15,7 @@ pyo3::create_exception!(
     nettls_py,
     IoError,
     TlsError,
-    "`TlsError::Io`: file I/O failed."
+    "`TlsError::Io`: file I/O failed; also a file or directory of the announcer's whose content it cannot use as it stands (0.12.0)."
 );
 pyo3::create_exception!(
     nettls_py,
@@ -118,7 +118,7 @@ pyo3::create_exception!(
     nettls_py,
     EncodeError,
     TlsError,
-    "`TlsError::Encode`: a value could not be encoded as hex, base64 or PEM (0.12.0)."
+    "`TlsError::Encode`: a value could not be encoded as hex, base64 or PEM (0.12.0), or the announcer's previous key as JSON (0.12.0)."
 );
 
 /// `nettls::TlsError` as the Python exception for its variant. The text is

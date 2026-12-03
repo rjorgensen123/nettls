@@ -18,6 +18,8 @@ use std::path::PathBuf;
 #[non_exhaustive]
 pub enum TlsError {
     /// File I/O failed. `path` is included when we know which file it concerned.
+    /// Also a file or directory of the announcer's whose content it cannot use
+    /// as it stands, named by `path` *(0.12.0)*.
     Io {
         /// The file the operation concerned, if known.
         path: Option<PathBuf>,
@@ -89,6 +91,8 @@ pub enum TlsError {
     LockPoisoned(String),
     /// A value could not be encoded as hex, base64 or PEM: it is over krypto's
     /// size limit, or the memory for the text could not be reserved *(0.12.0)*.
+    /// Also the announcer's previous key, which could not be serialized as JSON
+    /// *(0.12.0)*.
     Encode(String),
 }
 

@@ -47,7 +47,7 @@ pub enum Level {
 ///
 /// [`PeerReport::from_generations`] derives what the generation pair can
 /// tell; `Broken` and `Unreachable` are the consumer's to set — only it sees
-/// the `Chain` error from a failed restore/receive, and only it tries to
+/// the `Chain` error from a failed receive or verify, and only it tries to
 /// connect.
 ///
 /// **`#[non_exhaustive]` since 0.11.0**, when `Unreachable` was added: a

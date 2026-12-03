@@ -327,6 +327,12 @@ to the peers, or serves it where they ask for it.
 A previous key that cannot be held in locked memory at a switch gives `LockedMemory`, and an
 announcement verified without a current generation gives `Params`. Both gave `Chain` before.
 
+### ⚠ Changed — faults in the announcer's own files and certificate no longer give `Chain` *(2026-12-03)*
+
+A previous-key file, a pair in `new/` or a read-back that cannot be used gives `Io` naming the file
+or directory; a previous-key file that cannot be parsed or lacks a field gives `Proof`. `Chain` is
+now given only for a peer's announcement or approval that does not fit what the receiver holds.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

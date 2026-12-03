@@ -556,7 +556,7 @@ impl Announcer {
             };
             serde_json::to_vec(&on_disk)
         }
-        .map_err(|e| TlsError::Chain(format!("could not serialize the previous key: {e}")))?;
+        .map_err(|e| TlsError::Encode(format!("the previous key as JSON: {e}")))?;
 
         // The cleartext goes into a SecretBuf: `from_vec` zeroizes the source,
         // and the buffer zeroizes itself when it goes out of scope. It contains
@@ -624,7 +624,7 @@ impl Announcer {
                 (true, false) => "does not say when the pair came about",
                 _ => "says neither which certificate it belongs to nor when the pair came about",
             };
-            return Err(TlsError::Chain(format!(
+            return Err(TlsError::Proof(format!(
                 "the previous key in {} {missing}. Both are required; files written before \
                  0.10.0 have neither. The chain cannot be checked, and it cannot be used",
                 path.display()
@@ -680,19 +680,25 @@ impl Announcer {
         let current_pkcs8 = crate::pkcs8::pkcs8_p256(material.key_der(), &der)?;
 
         if same_fingerprint(&read_back.fingerprint, &current_fp) {
-            return Err(TlsError::Chain(format!(
-                "previous and current have the same fingerprint ({current_fp}). The state on \
-                 disk is inconsistent, and the chain cannot be used"
-            )));
+            return Err(TlsError::Io {
+                path: Some(path.clone()),
+                detail: format!(
+                    "previous and current have the same fingerprint ({current_fp}). The state on \
+                     disk is inconsistent, and the chain cannot be used"
+                ),
+            });
         }
         // §6.11 N-4. The previous key must belong to the `current` on disk.
         if !same_fingerprint(c, &current_fp) {
-            return Err(TlsError::Chain(format!(
-                "the previous key in {} belongs to {c}, but the material in {} is {current_fp}. \
-                 The two do not match, and the chain cannot be used",
-                path.display(),
-                self.dir.display()
-            )));
+            return Err(TlsError::Io {
+                path: Some(path.clone()),
+                detail: format!(
+                    "the previous key in {} belongs to {c}, but the material in {} is \
+                     {current_fp}. The two do not match, and the chain cannot be used",
+                    path.display(),
+                    self.dir.display()
+                ),
+            });
         }
         // The server must present what the chain says is current. At a
         // rotation the switch does this; after a restart the resolver holds
@@ -791,17 +797,22 @@ impl Announcer {
                     Self::PREVIOUS_LOCKED_FILE
                 });
                 if other_form.exists() {
-                    return Err(TlsError::Chain(format!(
-                        "the previous key is stored as {} but the announcer is configured {}. \
-                         The password setup has changed since the chain was saved; it cannot be \
-                         read, and the pair must be approved anew by an operator",
-                        other_form.display(),
-                        if self.password.is_some() {
-                            "WITH a password"
-                        } else {
-                            "WITHOUT a password"
-                        }
-                    )));
+                    return Err(TlsError::Io {
+                        path: Some(other_form.clone()),
+                        detail: format!(
+                            "the previous key is stored as {} but the announcer is configured \
+                             {}. The password setup has changed since it was saved, and it cannot \
+                             be read. An operator must set the password setup back to what it \
+                             was, or start the announcer over with an empty directory and a new \
+                             anchor",
+                            other_form.display(),
+                            if self.password.is_some() {
+                                "WITH a password"
+                            } else {
+                                "WITHOUT a password"
+                            }
+                        ),
+                    });
                 }
                 return Ok(None);
             }
@@ -822,15 +833,17 @@ impl Announcer {
                 },
             )?,
         };
-        let read_back: PreviousOnDisk = cleartext.expose(|b| serde_json::from_slice(b)).map_err(
-            |e| {
-                TlsError::Chain(format!(
-                    "the previous key in {} could not be parsed: {e}. The chain is broken, and the \
-                     pair must be approved anew by an operator",
-                    path.display()
-                ))
-            },
-        )?;
+        let read_back: PreviousOnDisk =
+            cleartext
+                .expose(|b| serde_json::from_slice(b))
+                .map_err(|e| {
+                    TlsError::Proof(format!(
+                        "the previous key in {} could not be parsed: {e}. It cannot be used. An \
+                         operator must put a good copy of the file back, or start the announcer \
+                         over with an empty directory and a new anchor",
+                        path.display()
+                    ))
+                })?;
         Ok(Some(read_back))
     }
 
@@ -851,11 +864,14 @@ impl Announcer {
         // second `prepare`, another process on the same directory or a changed
         // file puts something else there.
         if !same_fingerprint(&new_fp, announced_fp) {
-            return Err(TlsError::Chain(format!(
-                "the certificate in {} is {new_fp}, but {announced_fp} was announced. The \
-                 switch is refused, and the current certificate stays",
-                new_dir.display()
-            )));
+            return Err(TlsError::Io {
+                path: Some(new_dir.clone()),
+                detail: format!(
+                    "the certificate in {} is {new_fp}, but {announced_fp} was announced. The \
+                     switch is refused, and the current certificate stays",
+                    new_dir.display()
+                ),
+            });
         }
         // Peers check the dates against their own clocks, so a certificate
         // outside them is refused here, before anything is written. The system
@@ -927,10 +943,13 @@ impl Announcer {
         if same_fingerprint(&on_disk, current) && chain_ok {
             return Ok(());
         }
-        Err(TlsError::Chain(format!(
-            "what was written to {} does not read back as written; nothing has been switched",
-            self.dir.display()
-        )))
+        Err(TlsError::Io {
+            path: Some(self.dir.clone()),
+            detail: format!(
+                "what was written to {} does not read back as written; nothing has been switched",
+                self.dir.display()
+            ),
+        })
     }
 
     /// Removes the promise and `new/` once the switch to `current` is done.
@@ -1004,10 +1023,10 @@ fn previous_unusable(path: &std::path::Path, reason: &str) -> TlsError {
 
 /// Refuses to install `material`, the certificate read from `dir`, unless
 /// `not_before <= clock <= not_after`. A certificate not valid yet and one that
-/// has expired are each [`TlsError::Chain`], with its own text, and so are
-/// dates that cannot be read *(0.12.0)*. A switch gives the system clock, the
-/// clock the certificate's dates come from. The dates and the clock are given
-/// by [`readable_time`].
+/// has expired are each [`TlsError::Io`] for `dir`, with its own text, and
+/// dates that cannot be read are [`TlsError::Certificate`] *(0.12.0)*. A
+/// switch gives the system clock, the clock the certificate's dates come from.
+/// The dates and the clock are given by [`readable_time`].
 fn require_valid_at(
     material: &TlsMaterial,
     dir: &std::path::Path,
@@ -1019,30 +1038,36 @@ fn require_valid_at(
     const START_OVER: &str = "start over with a new generation 0 and have an operator approve \
                               the identity anew with the peers";
     let (Some(not_before), Some(not_after)) = (material.not_before(), material.not_after()) else {
-        return Err(TlsError::Chain(format!(
+        return Err(TlsError::Certificate(format!(
             "the validity dates of the certificate in {} cannot be read. The switch is refused, \
              and the current certificate stays",
             dir.display()
         )));
     };
     if clock < not_before {
-        return Err(TlsError::Chain(format!(
-            "the certificate in {} is not valid yet: it is valid from {}, and the system clock \
-             says {}. {CAUSE}; the next call checks again. If it will not become valid in time, \
-             {START_OVER}",
-            dir.display(),
-            readable_time(not_before),
-            readable_time(clock)
-        )));
+        return Err(TlsError::Io {
+            path: Some(dir.to_path_buf()),
+            detail: format!(
+                "the certificate in {} is not valid yet: it is valid from {}, and the system \
+                 clock says {}. {CAUSE}; the next call checks again. If it will not become valid \
+                 in time, {START_OVER}",
+                dir.display(),
+                readable_time(not_before),
+                readable_time(clock)
+            ),
+        });
     }
     if clock > not_after {
-        return Err(TlsError::Chain(format!(
-            "the certificate in {} has expired: it was valid until {}, and the system clock says \
-             {}. {CAUSE}. To go on, {START_OVER}",
-            dir.display(),
-            readable_time(not_after),
-            readable_time(clock)
-        )));
+        return Err(TlsError::Io {
+            path: Some(dir.to_path_buf()),
+            detail: format!(
+                "the certificate in {} has expired: it was valid until {}, and the system clock \
+                 says {}. {CAUSE}. To go on, {START_OVER}",
+                dir.display(),
+                readable_time(not_after),
+                readable_time(clock)
+            ),
+        });
     }
     Ok(())
 }
@@ -2315,14 +2340,14 @@ impl Announcer {
     ///
     /// What is read back from `new/` must be the certificate that was
     /// announced. If it is not, the switch is refused with
-    /// [`TlsError::Chain`] and nothing moves *(0.12.0)*.
+    /// [`TlsError::Io`] for `new/` and nothing moves *(0.12.0)*.
     ///
     /// That certificate must also be valid by the system clock, the clock
     /// [`TlsMaterial::is_valid_now`] reads, and not by `now`. One that is not
-    /// valid yet, or has expired, is refused with [`TlsError::Chain`] before
-    /// anything is written: nothing moves, and the pending announcement and
-    /// `new/` stay, so the next call checks again. The error gives each date
-    /// in UTC with its Unix seconds *(0.12.0)*.
+    /// valid yet, or has expired, is refused with [`TlsError::Io`] for `new/`
+    /// before anything is written: nothing moves, and the pending announcement
+    /// and `new/` stay, so the next call checks again. The error gives each
+    /// date in UTC with its Unix seconds *(0.12.0)*.
     pub fn roll_if_ready_gated(
         &self,
         now: i64,
@@ -2845,7 +2870,10 @@ impl Announcer {
     /// A file over [`MAX_STATE_FILE_LEN`] is [`TlsError::Io`], refused before
     /// it is read, and a `new_cert_pem` in it over
     /// [`MAX_CERT_PEM_LEN`](crate::announcement::MAX_CERT_PEM_LEN) bytes is
-    /// [`TlsError::Params`] *(0.12.0)*.
+    /// [`TlsError::Params`] *(0.12.0)*. A pair in `new/` that cannot be loaded
+    /// is [`TlsError::Io`] for `new/`, with the load's error in the text, and
+    /// locked memory that cannot be had while it is loaded is
+    /// [`TlsError::LockedMemory`] *(0.12.0)*.
     fn restore_pending(&self) -> Result<bool, TlsError> {
         let Some((on_disk, k)) = self.read_promise()? else {
             return Ok(false);
@@ -2862,12 +2890,17 @@ impl Announcer {
             return Ok(false);
         }
         let new_dir = self.dir.join("new");
-        let m = self.load(&new_dir).map_err(|e| {
-            TlsError::Chain(format!(
-                "the pending file promises a rotation, but the key material in «new/» is missing \
-                 or damaged ({e}). The promise cannot be kept — this must be cleaned up by an \
-                 operator."
-            ))
+        let m = self.load(&new_dir).map_err(|e| match e {
+            // Locked memory that cannot be had says nothing about the files.
+            TlsError::LockedMemory(_) => e,
+            _ => TlsError::Io {
+                path: Some(new_dir.clone()),
+                detail: format!(
+                    "the pending file promises a rotation, but the key material in «new/» is \
+                     missing or damaged ({e}). The promise cannot be kept — this must be cleaned \
+                     up by an operator."
+                ),
+            },
         })?;
         let der = m.cert_chain()[0].as_ref().to_vec();
         let new_pkcs8 = crate::pkcs8::pkcs8_p256(m.key_der(), &der)?;
@@ -3274,6 +3307,10 @@ mod bound_tests {
             .unwrap();
         set_len(&d.join("new").join(Announcer::LOCKED_FILE), max + 1);
         let err = refused(announcer(&d, &anchor, Some("secret")));
+        match &err {
+            TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(d.join("new").as_path())),
+            other => panic!("expected Io, got {other:?}"),
+        }
         assert!(err.to_string().contains(&text), "{err}");
         assert!(err.to_string().contains("it was not read"), "{err}");
         let _ = std::fs::remove_dir_all(&d);
@@ -3293,7 +3330,7 @@ mod bound_tests {
         set_len(&previous, MAX_STATE_FILE_LEN);
         let err = refused(announcer(&d, &anchor, None));
         assert!(
-            matches!(err, TlsError::Chain(_) | TlsError::LockedMemory(_)),
+            matches!(err, TlsError::Proof(_) | TlsError::LockedMemory(_)),
             "{err:?}"
         );
         set_len(&previous, over);
@@ -3534,7 +3571,10 @@ mod bound_tests {
             ),
         ] {
             let err = require_valid_at(&m, dir, clock).unwrap_err();
-            assert!(matches!(err, TlsError::Chain(_)), "{err:?}");
+            match &err {
+                TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(dir)),
+                other => panic!("expected Io, got {other:?}"),
+            }
             let text = err.to_string();
             for part in [
                 what.as_str(),
@@ -3611,7 +3651,10 @@ mod bound_tests {
         );
 
         let err = a.roll_if_ready(200).unwrap_err();
-        assert!(matches!(err, TlsError::Chain(_)), "{err:?}");
+        match &err {
+            TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(d.join("new").as_path())),
+            other => panic!("expected Io, got {other:?}"),
+        }
         assert!(err.to_string().contains("is not valid yet"), "{err}");
         assert_eq!(files(&d), before, "something on disk changed");
         assert_eq!(a.own_trio().unwrap(), trio);
@@ -3702,12 +3745,44 @@ mod bound_tests {
         std::fs::remove_file(d.join(PENDING_FILE)).unwrap();
 
         let err = refused(announcer(&d, &anchor, None));
-        assert!(matches!(err, TlsError::Chain(_)), "{err:?}");
+        match &err {
+            TlsError::Io { path, .. } => assert_eq!(
+                path.as_deref(),
+                Some(d.join(Announcer::PREVIOUS_CLEARTEXT_FILE).as_path())
+            ),
+            other => panic!("expected Io, got {other:?}"),
+        }
         assert!(
             err.to_string()
                 .contains("previous and current have the same fingerprint"),
             "{err}"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_previous_key_in_the_other_form_is_io_for_it_and_read_with_the_setup_set_back() {
+        let d = scratch("other-form");
+        let anchor = anchor();
+        let new_fp = stop_switch_after_previous_key(&d, &anchor, Some("secret"));
+        let locked = d.join(Announcer::PREVIOUS_LOCKED_FILE);
+
+        let err = refused(announcer(&d, &anchor, None));
+        match &err {
+            TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(locked.as_path())),
+            other => panic!("expected Io, got {other:?}"),
+        }
+        assert!(
+            err.to_string().contains(
+                "The password setup has changed since it was saved, and it cannot be read. An \
+                 operator must set the password setup back to what it was, or start the \
+                 announcer over with an empty directory and a new anchor"
+            ),
+            "{err}"
+        );
+        // With the password setup set back, the file is read and the start goes on.
+        let b = announcer(&d, &anchor, Some("secret")).unwrap();
+        assert_switched(&b, &d, &anchor, &new_fp);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -257,7 +257,7 @@ we cannot verify is one more chance for whoever stands in the middle.
 **A certificate outside its dates** *(0.12.0)*. Before the switch installs the new certificate, it
 checks the certificate's dates against the system clock, not against the `now` you pass, which may
 be simulated. One that is not valid yet, as when it was made while the clock ran ahead, or one that
-expired while it waited, is refused with `TlsError::Chain`. The text says which, gives the date and
+expired while it waited, is refused with `TlsError::Io`, naming `new/`. The text says which, gives the date and
 what the system clock says, each in UTC with its Unix seconds, and names a clock that was set wrong
 as a possible cause; nothing is switched, and the current certificate stays. A certificate that is
 not valid yet stays announced and is checked again at the next call, so the switch goes through once
