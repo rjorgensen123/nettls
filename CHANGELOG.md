@@ -10,6 +10,14 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ## [0.12.0] — not yet released
 
+### Added — `spec/THREAT-MODEL.md`: the beginning of nettls' own threat model, post-quantum focus *(2026-12-04)*
+
+Actors N1–N6 including the passive network recorder and the CRQC holder; what fingerprint
+pinning promises (full handshake-signature verification, no CA chain); what is not promised
+against quantum today (X25519-only key exchange with the ring provider, ECDSA P-256
+certificates, the X25519-based sealed envelope); and the migration paths (X25519MLKEM768 hybrid
+key exchange, HPKE envelope).
+
 ### Changed — both security audits named with the skill they used *(2026-11-22)*
 
 `docs/Reviews.md` said that the MiMo security audit used Cloudflare's
