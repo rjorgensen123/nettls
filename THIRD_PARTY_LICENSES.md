@@ -31,6 +31,8 @@ binding is built on the library, so what the library uses, the binding uses too)
 | asn1-rs-derive | MIT OR Apache-2.0 | nettls and nettls-py |
 | asn1-rs-impl | MIT/Apache-2.0 | nettls and nettls-py |
 | autocfg | Apache-2.0 OR MIT | tests and build only |
+| aws-lc-rs | ISC AND (Apache-2.0 OR ISC) | nettls and nettls-py |
+| aws-lc-sys | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | nettls and nettls-py |
 | base16ct | Apache-2.0 OR MIT | nettls and nettls-py |
 | base64 | MIT OR Apache-2.0 | nettls and nettls-py |
 | base64ct | Apache-2.0 OR MIT | nettls and nettls-py |
@@ -43,6 +45,7 @@ binding is built on the library, so what the library uses, the binding uses too)
 | chacha20 | MIT OR Apache-2.0 | nettls and nettls-py |
 | chacha20poly1305 | Apache-2.0 OR MIT | nettls and nettls-py |
 | cipher | MIT OR Apache-2.0 | nettls and nettls-py |
+| cmake | MIT OR Apache-2.0 | tests and build only |
 | cmov | Apache-2.0 OR MIT | nettls and nettls-py |
 | const-oid | Apache-2.0 OR MIT | nettls and nettls-py |
 | cpubits | MIT OR Apache-2.0 | nettls and nettls-py |
@@ -59,6 +62,7 @@ binding is built on the library, so what the library uses, the binding uses too)
 | deranged | MIT OR Apache-2.0 | nettls and nettls-py |
 | digest | MIT OR Apache-2.0 | nettls and nettls-py |
 | displaydoc | MIT OR Apache-2.0 | nettls and nettls-py |
+| dunce | CC0-1.0 OR MIT-0 OR Apache-2.0 | tests and build only |
 | ecdsa | Apache-2.0 OR MIT | nettls and nettls-py |
 | ed25519 | Apache-2.0 OR MIT | nettls and nettls-py |
 | ed25519-dalek | BSD-3-Clause | nettls and nettls-py |
@@ -66,6 +70,7 @@ binding is built on the library, so what the library uses, the binding uses too)
 | ff | MIT/Apache-2.0 | nettls and nettls-py |
 | fiat-crypto | MIT OR Apache-2.0 OR BSD-1-Clause | nettls and nettls-py |
 | find-msvc-tools | MIT OR Apache-2.0 | tests and build only |
+| fs_extra | MIT | tests and build only |
 | getrandom | MIT OR Apache-2.0 | nettls and nettls-py |
 | ghash | Apache-2.0 OR MIT | nettls and nettls-py |
 | group | MIT/Apache-2.0 | nettls and nettls-py |
@@ -75,6 +80,7 @@ binding is built on the library, so what the library uses, the binding uses too)
 | hybrid-array | MIT OR Apache-2.0 | nettls and nettls-py |
 | inout | MIT OR Apache-2.0 | nettls and nettls-py |
 | itoa | MIT OR Apache-2.0 | nettls and nettls-py |
+| jobserver | MIT OR Apache-2.0 | tests and build only |
 | krypto | MIT OR Apache-2.0 | nettls and nettls-py |
 | lazy_static | MIT OR Apache-2.0 | nettls and nettls-py |
 | libc | MIT OR Apache-2.0 | nettls and nettls-py |
@@ -95,6 +101,7 @@ binding is built on the library, so what the library uses, the binding uses too)
 | pem-rfc7468 | Apache-2.0 OR MIT | nettls and nettls-py |
 | phc | Apache-2.0 OR MIT | nettls and nettls-py |
 | pin-project-lite | Apache-2.0 OR MIT | tests and build only |
+| pkg-config | MIT OR Apache-2.0 | tests and build only |
 | pkcs8 | Apache-2.0 OR MIT | nettls and nettls-py |
 | poly1305 | Apache-2.0 OR MIT | nettls and nettls-py |
 | polyval | Apache-2.0 OR MIT | nettls and nettls-py |
@@ -113,7 +120,7 @@ binding is built on the library, so what the library uses, the binding uses too)
 | rand_core | MIT OR Apache-2.0 | nettls and nettls-py |
 | rcgen | MIT OR Apache-2.0 | nettls and nettls-py |
 | rfc6979 | Apache-2.0 OR MIT | nettls and nettls-py |
-| ring | Apache-2.0 AND ISC | nettls and nettls-py |
+| ring | Apache-2.0 AND ISC | not built |
 | rustc_version | MIT OR Apache-2.0 | tests and build only |
 | rusticata-macros | MIT/Apache-2.0 | nettls and nettls-py |
 | rustls | Apache-2.0 OR ISC OR MIT | nettls and nettls-py |

@@ -731,7 +731,7 @@ fn cfg_with_foreign_key(cert: &Gen, key: &Gen) -> Arc<rustls::ServerConfig> {
             Some(self.0.clone())
         }
     }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let key_der = key
         .pkcs8
         .expose(|k| rustls::pki_types::PrivateKeyDer::Pkcs8(k.to_vec().into()));

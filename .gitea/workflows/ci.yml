@@ -10,9 +10,9 @@
 #
 #   1. THE PROVIDER TRAP. rustls fail-CLOSES if zero or more than one crypto provider is
 #      compiled in, and cargo features are additive — so one new dependency without
-#      `default-features = false` can pull in aws-lc-rs through the back door. The
+#      `default-features = false` can pull in ring through the back door. The
 #      symptom appears only at the FIRST HANDSHAKE, i.e. typically after rollout. The
-#      fence lives as a test (`tests/provider.rs::no_other_crypto_provider_in_cargo_lock`)
+#      fence lives as a test (`tests/provider.rs::our_provider_is_in_cargo_lock`)
 #      and not as a grep step here — deliberately, so it follows the crate to everyone
 #      who builds it instead of living in one CI file someone can forget to copy. CI's
 #      job is to make sure the tests actually RUN.
@@ -169,7 +169,7 @@ jobs:
             cargo +"$v" check --workspace --all-targets --locked
 
   # Dependency audit (module round 0.8.2): RustSec advisories, license
-  # allowlist, the aws-lc/rsa bans (the provider trap is this crate's whole
+  # allowlist, the ring/rsa bans (the provider trap is this crate's whole
   # job) and source control — config in deny.toml.
   deny:
     runs-on: ubuntu-latest

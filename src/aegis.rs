@@ -28,7 +28,7 @@
 //! |---|---|---|---|
 //! | **Nonce** | the 12-byte TLS 1.3 nonce (`iv XOR seq`), left-aligned, zero-padded to 32 bytes | derives a 32-byte IV | AEGIS-256 needs a nonce that is *unique per key*; the TLS nonce already is. Padding preserves uniqueness. |
 //! | **Code point** | `0xFF06` — TLS private use (`0xFF,0x00`–`0xFF,0xFF`), echoing `0x1306` | `0x1306` | see "Why the private code point stays" below |
-//! | **Hash pairing** | SHA-384 HKDF, reusing ring's `TLS13_AES_256_GCM_SHA384` providers | SHA-512 | ring's hash/HMAC types are private to rustls, and we add no primitive glue of our own. SHA-384 is what the transcript and key schedule of our other suites already use |
+//! | **Hash pairing** | SHA-384 HKDF, reusing the provider's `TLS13_AES_256_GCM_SHA384` suite | SHA-512 | the provider's hash/HMAC types are private to rustls, and we add no primitive glue of our own. SHA-384 is what the transcript and key schedule of our other suites already use |
 //!
 //! Everything else is the same as in the public suite: the AEGIS-256 primitive
 //! (the `aegis` crate, by a co-author of the draft, verified against its
@@ -72,12 +72,12 @@ use std::sync::OnceLock;
 
 use aegis::aegis256::Aegis256;
 use rustls::crypto::CipherSuiteCommon;
+use rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384;
 use rustls::crypto::cipher::{
     AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter, MessageEncrypter,
     NONCE_LEN, Nonce, OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload,
     Tls13AeadAlgorithm, UnsupportedOperationError, make_tls13_aad,
 };
-use rustls::crypto::ring::cipher_suite::TLS13_AES_256_GCM_SHA384;
 use rustls::{
     CipherSuite, ConnectionTrafficSecrets, ContentType, Error, ProtocolVersion,
     SupportedCipherSuite, Tls13CipherSuite,
@@ -108,7 +108,7 @@ pub fn suite() -> SupportedCipherSuite {
         let s: &'static Tls13CipherSuite = Box::leak(Box::new(Tls13CipherSuite {
             common: CipherSuiteCommon {
                 suite: CipherSuite::Unknown(CODEPOINT),
-                // SHA-384, borrowed from ring's AES-256-GCM suite — deviation
+                // SHA-384, borrowed from the provider's AES-256-GCM suite — deviation
                 // no. 3 in the module docs.
                 hash_provider: base.common.hash_provider,
                 // Well under any bound the draft states for AEGIS-256; rustls
@@ -233,7 +233,7 @@ impl MessageEncrypter for Encrypter {
         Ok(OutboundOpaqueMessage::new(
             ContentType::ApplicationData,
             // All TLS 1.3 application data records carry the legacy version
-            // 0x0303 (RFC 8446 §5.1) — same as ring's suites.
+            // 0x0303 (RFC 8446 §5.1) — same as the provider's suites.
             ProtocolVersion::TLSv1_2,
             payload,
         ))

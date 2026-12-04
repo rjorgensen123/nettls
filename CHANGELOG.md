@@ -14,9 +14,23 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 Actors N1–N6 including the passive network recorder and the CRQC holder; what fingerprint
 pinning promises (full handshake-signature verification, no CA chain); what is not promised
-against quantum today (X25519-only key exchange with the ring provider, ECDSA P-256
-certificates, the X25519-based sealed envelope); and the migration paths (X25519MLKEM768 hybrid
-key exchange, HPKE envelope).
+against quantum in v0.1 of the spec (X25519-only key exchange with the ring provider, ECDSA P-256
+certificates, the X25519-based sealed envelope); v0.2, in the same release, adopts the
+X25519MLKEM768 hybrid key exchange — see Changed below. The HPKE envelope remains the migration
+path for the sealed envelope.
+
+### Changed — the crypto provider is aws-lc-rs; TLS 1.3 negotiates the X25519MLKEM768 hybrid first *(2026-12-04)*
+
+rustls is built with `aws_lc_rs` + `prefer-post-quantum` (still `default-features = false`), so
+TLS 1.3 offers the X25519MLKEM768 hybrid key exchange (classical X25519 + ML-KEM-768 — secure
+while either part holds) before the classical groups, which remain for peers without the
+hybrid. rcgen and the dev-only tokio-rustls use the same provider, so `ring` leaves the
+dependency tree entirely. The provider-trap rules now run the other way: `ring` must never
+arrive — banned in `deny.toml`, and the lockfile test (`our_provider_is_in_cargo_lock`) asserts
+aws-lc-rs is present. `spec/THREAT-MODEL.md` is at v0.2. No API or data-format change: pinned
+fingerprints and existing certificates keep working; the behaviour change is the negotiated
+key-exchange group on TLS 1.3. Build cost: aws-lc-sys compiles C (prebuilt assembly on standard
+targets; cmake only where prebuilt bindings are unavailable).
 
 ### Changed — both security audits named with the skill they used *(2026-11-22)*
 

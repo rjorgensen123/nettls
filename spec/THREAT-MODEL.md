@@ -1,8 +1,12 @@
 # THREAT-MODEL (nettls) — post-quantum focus
 
-**Spec version:** 0.1 (2026-12-04) · **Applies from:** nettls 0.12.0
+**Spec version:** 0.2 (2026-12-04) · **Applies from:** nettls 0.12.0
 **Status:** the beginning of nettls' own specification, written with the post-quantum question
 as the focus. Everything else the full specification will cover is left for later, deliberately.
+
+Changes in 0.2: the post-quantum hybrid key exchange is adopted (§4) — the aws-lc-rs provider
+with rustls' `prefer-post-quantum` feature is now the crate's provider, so TLS 1.3 negotiates
+X25519MLKEM768 first.
 
 This document says what nettls is meant to withstand, so the design can be judged and not only
 the code. It stands on nettls alone and on public sources (References).
@@ -39,20 +43,25 @@ crate's; nettls owns the X.509/TLS domain and the rotation formats.
   certificate fingerprint, and the handshake *signature* is verified in full (SSH host-key
   model, no CA chain, no name check). A CA compromise does not help N2; only the pinned key
   itself does, and rotation with two signatures limits how long a stolen key works.
-- **Against N1/N3, today there is no promise — this is the post-quantum gap.** The TLS 1.3 key
-  exchange is X25519 with the ring provider: no MLKEM, no hybrid — the provider's own test
-  asserts exactly that. Shor's algorithm on a CRQC breaks X25519 and the ECDSA P-256
-  certificates completely, so traffic recorded now is decryptable later, and certificates
-  signed now are forgeable later. rustls supports the X25519MLKEM768 hybrid only with the
-  aws-lc-rs provider, which is viable in this crate's build environment; switching to it —
-  including the deliberate changes to the provider rules, the lock-file fence and the
-  dependency-audit bans — is the planned change.
-- **The rotation protocol's signatures are Ed25519/P-256**, so they too do not outlive a CRQC;
-  post-quantum signatures are a separate decision in the primitive crate. The two-signature
-  continuity rule is unchanged by that — it is about key compromise, not quantum.
+- **Against N1/N3 on the channel, the promise since 0.12.0 is the hybrid.** The provider is
+  aws-lc-rs built with rustls' `prefer-post-quantum` feature, so TLS 1.3 offers the
+  **X25519MLKEM768** group first: classical X25519 and ML-KEM-768 combined, secure as long as
+  *either* part holds. A CRQC running Shor breaks the X25519 half, not the ML-KEM-768 half, so
+  recorded traffic stays confidential. A peer that does not speak the hybrid falls back to the
+  classical groups (X25519, P-256, P-384) — that is TLS negotiation of the best *common* group,
+  not a downgrade this crate chooses; both ends of a nettls channel speak the hybrid.
+- **What remains open against N3:** the ECDSA P-256 certificates and the Ed25519/P-256 rotation
+  signatures. Shor breaks those completely — certificates signed now are forgeable later, and
+  the pinning model inherits that. Post-quantum signatures (ML-DSA/SLH-DSA) are a separate
+  decision in the primitive crate; until then the exposure is bounded by certificate lifetime
+  and rotation cadence, and it is a signature issue, not a confidentiality one.
+- **The rotation protocol's signatures are Ed25519/P-256** (counted above). The two-signature
+  continuity rule is unchanged by quantum — it is about key compromise, not quantum.
 - **The sealed envelope is ephemeral X25519 + HKDF + AEAD assembled in this crate today.** Its
   post-quantum path is HPKE in the primitive crate, which nettls adopts once that crate carries
-  it. Until then it has the same X25519 exposure as the channel.
+  it. Until then it has the same X25519 exposure the channel used to have. For data at rest the
+  rule is the primitive crate's: write the newest algorithm, read whatever the identifier in
+  the data says, and an unknown identifier is a hard failure — never a guess.
 - **At rest, the lockbox is argon2id plus the primitive crate's AEAD** — AES-256-GCM/AEGIS-256
   at about 128 bits of quantum security (Grover), not the urgent exposure.
 - **Known open item, tracked separately:** the pending-rotation file is plaintext and
@@ -65,13 +74,14 @@ crate's; nettls owns the X.509/TLS domain and the rotation formats.
   second provider cannot enter the build unnoticed.
 - Choosing and checking the transport policy — no common suite is a hard failure, never a
   fallback.
-- Deciding when to adopt the post-quantum hybrid key exchange and the HPKE envelope, and
-  accepting the build-time cost of the alternative provider if it changes.
+- Accepting the build-time cost of the C-based provider (aws-lc-sys), which is the price of
+  the hybrid key exchange. (Adopting the HPKE envelope once the primitive crate carries it is
+  a maintainer decision — see §4.)
 - Alarms and operator approval (the anchor), the rotation cadence, and the storage of keys.
 
 ## References
 
-- rustls 0.23 provider model and the hybrid post-quantum key exchange (X25519MLKEM768) in
-  rustls with the aws-lc-rs provider; `draft-ietf-tls-hybrid-design`
+- rustls 0.23 provider model and the hybrid post-quantum key exchange in rustls with the
+  aws-lc-rs provider; the X25519MLKEM768 group as specified in `draft-ietf-tls-ecdhe-mlkem`
 - NIST FIPS 203/204/205 (ML-KEM, ML-DSA, SLH-DSA, 2024)
 - the primitive crate's `spec/THREAT-MODEL.md` (quantum adversary) and its HPKE specification

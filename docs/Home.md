@@ -100,7 +100,7 @@ Just as important as what it can:
 
 | Purpose | Choice |
 |---|---|
-| TLS | [rustls](https://github.com/rustls/rustls) with **ring** as the crypto engine |
+| TLS | [rustls](https://github.com/rustls/rustls) with **aws-lc-rs** as the crypto engine, `prefer-post-quantum` (X25519MLKEM768 hybrid on TLS 1.3) |
 | Protocol versions | TLS 1.3 **and** 1.2 — 1.2 is there for compatibility, not out of habit |
 | Key type on own certificates | **ECDSA P-256** |
 | Signatures when identity changes | ECDSA P-256 and **Ed25519** — via krypto |

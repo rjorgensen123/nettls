@@ -252,13 +252,13 @@ wipe, no lock. What nettls does not wipe:
   written and the key vector grows as it is read, and the buffers they outgrow are freed without
   being wiped. Without a password the cleartext JSON is written to `previous-key.json` from a
   `SecretBuf`, and the file is read back into one *(0.12.0)*.
-- The copies of the key `TlsMaterial` hands to rustls (`clone_key()`); rustls' ring provider
-  loads them under `Zeroizing`.
+- The copies of the key `TlsMaterial` hands to rustls (`clone_key()`); rustls' provider
+  (aws-lc-rs) loads them under `Zeroizing`.
 - The base64 buffer inside the PEM reader of `rustls-pki-types`.
 
 **The honest limit:** `TlsMaterial` keeps the
-key as rustls' `PrivateKeyDer` (wrapped in `Zeroizing`, ordinary heap), and rustls/ring hold
-their own parsed copy for as long as a `ServerConfig` lives; rcgen holds the fresh key pair
+key as rustls' `PrivateKeyDer` (wrapped in `Zeroizing`, ordinary heap), and rustls holds
+its own parsed copy for as long as a `ServerConfig` lives; rcgen holds the fresh key pair
 during generation. Neither can be locked from here. `SecretBuf::from_vec` failing (`mlock`,
 `RLIMIT_MEMLOCK`, or *(0.12.0)* content over krypto's size limit, `krypto::MAX_DATA_BYTES`) is a
 hard error — never a silent fallback to ordinary memory.
@@ -377,7 +377,7 @@ impl TransportPolicy {
   with the same AEAD — so keeping TLS 1.2 for older browsers does not reopen a weaker AEAD.
 - AEGIS-256 in the transport is the third choice, built as a deliberate deviation — see
   `aegis` below. The process-global provider (`install_crypto_provider`, for *other*
-  libraries in the process) is ring's full default and is not touched by a policy.
+  libraries in the process) is the aws-lc-rs full default and is not touched by a policy.
 
 ### `aegis` — AEGIS-256 in the channel: a deliberate deviation, built to be replaced *(0.8.3)*
 
@@ -400,7 +400,7 @@ IV (`NONCE_LEN`), its development line allows at most 16 (`Iv::MAX_LEN`), and AE
 |---|---|
 | nonce | rustls' 12-byte TLS 1.3 nonce (`iv XOR seq`), left-aligned, zero-padded to 32 — unique per key because the TLS nonce is |
 | code point | `0xFF06` (private use), echoing `0x1306` — a non-standard suite does not squat on the IANA point |
-| hash pairing | SHA-384 HKDF, reusing ring's `TLS13_AES_256_GCM_SHA384` providers; the standard pairs SHA-512, but ring's hash types are private to rustls and we add no primitive glue |
+| hash pairing | SHA-384 HKDF, reusing the provider's `TLS13_AES_256_GCM_SHA384` suite; the standard pairs SHA-512, but the provider's hash types are private to rustls and we add no primitive glue |
 
 The AEAD is the `aegis` crate (the primitive krypto uses at rest, vector-verified), 256-bit key,
 128-bit tag, record AAD exactly as rustls computes it. TLS 1.3 only. Nothing cryptographic is
@@ -1472,7 +1472,7 @@ on anyone's behalf.
 - ~~Guaranteed zeroing of PEM buffers belongs in `krypto::SecretBuf`; `pem::wipe` is a
   documented, bounded compromise under `forbid(unsafe_code)`.~~ **Done in 0.8.3:** private keys
   the crate holds are `SecretBuf`; `pem::wipe` is gone (`zeroize` covers part of the short-lived
-  rest). What remains outside the fence is rustls'/ring's own copy and the short-lived buffers
+  rest). What remains outside the fence is rustls' own copy and the short-lived buffers
   that are not wiped — see *Private keys in memory* under `TlsMaterial`.
 
 **Breaking 0.x shifts that have happened** *(precedent)*: 0.3.0 deprecated the §5 model; 0.6.x

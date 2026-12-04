@@ -18,7 +18,7 @@ continuity, signed receipts, generation pairs and an operator anchor.
 - **Lifetime:** Long-lived — semver from day one, and every entry in the API contract carries
   the version it applies from, so the crate can change without a reader having to guess
 - **License:** MIT/Apache-2.0 dual
-- **Dependencies:** rustls 0.23 (ring provider), rcgen 0.14, rustls-pki-types, x509-parser,
+- **Dependencies:** rustls 0.23 (aws-lc-rs provider, `prefer-post-quantum`), rcgen 0.14, rustls-pki-types, x509-parser,
   serde/serde_json, time, aegis, zeroize, krypto 0.9. **No `axum`, no async runtime, no logging** —
   the crate returns `ServerConfig`/`ClientConfig` and facts; the consumer binds and logs.
   **No direct `ring` or `x25519-dalek`** since 0.8.0 — every primitive is krypto's, except in the
@@ -64,8 +64,9 @@ derivation, signatures, key exchange, constant-time comparison — lives in
 directly. That was a decision, not an accident of layering: writing the same handful of primitives
 a second time, in a crate whose subject is transport, is how two implementations of the same thing
 end up disagreeing about it. What stays here is the TLS end — X.509, PEM, fingerprints, and the
-rotation protocol. TLS itself is rustls with the ring provider, and certificates are generated
-with rcgen. The one exception to the rule about primitives is the AEGIS-256 TLS suite: it calls
+rotation protocol. TLS itself is rustls with the aws-lc-rs provider (built with
+`prefer-post-quantum`, so TLS 1.3 key exchange defaults to the X25519MLKEM768 hybrid), and
+certificates are generated with rcgen. The one exception to the rule about primitives is the AEGIS-256 TLS suite: it calls
 the `aegis` crate, the same crate krypto uses for AEGIS at rest, because rustls needs the bare
 record cipher and krypto offers AEGIS only as sealing.
 
@@ -75,10 +76,11 @@ record cipher and krypto offers AEGIS only as sealing.
 *"no process-level CryptoProvider available"*. Cargo features are additive, so
 `rustls = { version = "0.23", features = ["ring"] }` gives you ring **in addition to**
 aws-lc-rs, not instead of it — rustls' own defaults pull in aws-lc-rs via `aws_lc_rs` +
-`prefer-post-quantum`. Several crates do the same through the back door; `axum-server`'s
-`tls-rustls` is defined as `["tls-rustls-no-provider", "rustls/aws-lc-rs"]`. **The failure
-only shows up at the first handshake** — that is, potentially not until production. This is
-what stranded the July 2026 attempt.
+`prefer-post-quantum`. This crate picks **aws-lc-rs** deliberately, so here the back door to
+watch is any crate that enables a *different* provider — `ring`. Frameworks that pick a
+provider for you (`axum-server`'s `tls-rustls` enables rustls features itself) are exactly the
+kind to check against *your* provider. **The failure only shows up at the first handshake** —
+that is, potentially not until production. This is what stranded the July 2026 attempt.
 
 The crate solves it three ways at once:
 
@@ -88,8 +90,12 @@ The crate solves it three ways at once:
 3. Every config is built with `builder_with_provider(...)`, **never** `builder()`. That keeps
    the crate's own code correct even if the dependency tree one day pulls in a second provider.
 
-The fence also exists as a **test**: `no_other_crypto_provider_in_cargo_lock` fails if
-`aws-lc-sys`/`aws-lc-rs` appears in `Cargo.lock`.
+The fence also exists as a **test**: `our_provider_is_in_cargo_lock` fails if
+`aws-lc-sys`/`aws-lc-rs` is missing (the provider this crate deliberately uses). The ring side
+of the fence cannot be a lockfile-text check — `Cargo.lock` also records a package's *optional*
+dependencies, and rustls-webpki declares `ring` optional even with the feature off — so it lives
+in `deny.toml`, which bans the `ring` crate: cargo-deny sees enabled edges only, and a real
+second provider fails `cargo deny check bans` in CI.
 
 **Consuming services must follow the same rules in their own manifests** — the crate cannot
 force it through for them. Use `axum-server` with `tls-rustls-no-provider`, never `tls-rustls`,
@@ -159,8 +165,8 @@ clock drift, as a warning; it is never a panic or a silent wrong answer *(0.12.0
 
 | Choice | Why |
 |---|---|
-| **ring**, not aws-lc-rs | Build time (~2.5 min saved) and fewer C dependencies. aws-lc-rs is verified viable if we ever need FIPS or post-quantum hybrid. |
-| **ECDSA P-256** on self-generated certs | rcgen with ring **cannot** make RSA. And ECDSA gives *better* backwards compatibility: Win7/IE11 has ECDHE_ECDSA+GCM, not ECDHE_RSA+GCM. Ed25519 is supported by no mainstream browser. |
+| **aws-lc-rs**, not ring | Post-quantum readiness: with rustls' `prefer-post-quantum` feature the provider negotiates the X25519MLKEM768 hybrid (classical X25519 + ML-KEM-768) first on TLS 1.3 — secure as long as either part holds. Classical groups stay available for older peers. The cost is the C build of aws-lc-sys (prebuilt assembly on standard targets; cmake only where prebuilt bindings are unavailable), accepted deliberately. |
+| **ECDSA P-256** on self-generated certs | rcgen with aws-lc-rs **cannot** make RSA. And ECDSA gives *better* backwards compatibility: Win7/IE11 has ECDHE_ECDSA+GCM, not ECDHE_RSA+GCM. Ed25519 is supported by no mainstream browser. |
 | **TLS 1.3 + TLS 1.2** | Without `tls12`, everything that is not TLS 1.3 is locked out. Looks like cleanup, is a compatibility regression. |
 | **`auto` reuses the stored cert** | A new cert per boot = a new fingerprint = a new browser warning every time. Warnings the operator learns to click away don't work the day there is a real MITM. Expired stored certs are reused too (`ReusedExpired`) — regeneration must be deliberate, or every pinned pairing breaks silently. A stored pair that cannot be loaded is an error, never replaced *(0.10.0)*. |
 | **Max 397 days lifetime** | Safari and Chrome reject longer, self-signed included. |

@@ -8,6 +8,7 @@ yanked = "deny"
 [licenses]
 allow = [
     "MIT",
+    "MIT-0",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "BSD-3-Clause",
@@ -18,9 +19,11 @@ confidence-threshold = 0.9
 
 [bans]
 multiple-versions = "warn"
-# The provider trap is this crate's most important job: aws-lc must never arrive
-# through the back door.
-deny = [{ name = "aws-lc-rs" }, { name = "aws-lc-sys" }, { name = "rsa" }]
+# The provider trap is this crate's most important job. aws-lc-rs is the
+# provider this crate deliberately uses (post-quantum hybrid key exchange);
+# ring must never arrive through the back door — two providers and rustls
+# fail-closes at the first handshake. rsa stays banned: no RSA anywhere.
+deny = [{ name = "ring" }, { name = "rsa" }]
 
 [sources]
 unknown-registry = "deny"

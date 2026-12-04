@@ -15,8 +15,9 @@
 //!    ever used; a peer that shares no suite gets a hard handshake failure
 //!    (`NoCipherSuitesInCommon` on the server side, an alert on the client).
 //!    There is no silent fallback and no renegotiation on the peer's word.
-//! 3. **Minimal.** The policy is a filter over the ring provider's suites:
-//!    a few dozen lines, and the default path costs one `Vec` per config.
+//! 3. **Minimal.** The policy is a filter over the aws-lc-rs provider's
+//!    suites: a few dozen lines, and the default path costs one `Vec` per
+//!    config.
 //!
 //! One choice per cipher covers both protocol versions: TLS 1.3's suite and
 //! the TLS 1.2 ECDHE suites with the same AEAD, so keeping TLS 1.2 for older
@@ -26,7 +27,7 @@ use std::sync::Arc;
 
 use rustls::SupportedCipherSuite;
 use rustls::crypto::CryptoProvider;
-use rustls::crypto::ring::cipher_suite as ring;
+use rustls::crypto::aws_lc_rs::cipher_suite as provider_suites;
 
 use crate::error::TlsError;
 
@@ -67,14 +68,14 @@ impl TransportCipher {
     fn suites(self) -> Vec<SupportedCipherSuite> {
         match self {
             Self::Aes256Gcm => vec![
-                ring::TLS13_AES_256_GCM_SHA384,
-                ring::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-                ring::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+                provider_suites::TLS13_AES_256_GCM_SHA384,
+                provider_suites::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+                provider_suites::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
             ],
             Self::ChaCha20Poly1305 => vec![
-                ring::TLS13_CHACHA20_POLY1305_SHA256,
-                ring::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
-                ring::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+                provider_suites::TLS13_CHACHA20_POLY1305_SHA256,
+                provider_suites::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+                provider_suites::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
             ],
             Self::Aegis256 => vec![crate::aegis::suite()],
         }
@@ -140,9 +141,10 @@ impl TransportPolicy {
         &self.ciphers
     }
 
-    /// The ring provider narrowed to this policy's suites, in this order.
-    /// Everything else in the provider (key exchange, signature verification,
-    /// randomness, key loading) is ring's unchanged.
+    /// The aws-lc-rs provider narrowed to this policy's suites, in this order.
+    /// Everything else in the provider (key exchange — including the
+    /// X25519MLKEM768 hybrid the `prefer-post-quantum` feature puts first —
+    /// signature verification, randomness, key loading) is unchanged.
     pub(crate) fn provider(&self) -> Arc<CryptoProvider> {
         let base = crate::provider::provider();
         let cipher_suites = self

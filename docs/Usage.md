@@ -29,8 +29,9 @@ the **first connection** — not at build time. This call makes the choice expli
 > ⚠ **The crate cannot fix this for you alone.** It cleans up its own dependency tree; yours you
 > must clean up yourself. In practice that means `default-features = false` on everything that
 > pulls in TLS, and picking the variant *without* a built-in engine when a framework offers both.
-> Add a test that fails if a second engine sneaks into the lockfile — that is how the crate does
-> it itself (`no_other_crypto_provider_in_cargo_lock`).
+> Add a check that fails if a second engine sneaks into the dependency graph — that is how the
+> crate does it itself: a lockfile test for the chosen provider plus a `cargo deny` ban on the
+> other one (`our_provider_is_in_cargo_lock`, `deny.toml`).
 
 ## Step 2 — turn on HTTPS
 

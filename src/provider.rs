@@ -16,22 +16,28 @@ use rustls::crypto::CryptoProvider;
 
 static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
 
-/// The provider this crate uses: **ring**.
+/// The provider this crate uses: **aws-lc-rs**, built with rustls'
+/// `prefer-post-quantum` feature.
 ///
-/// The choice is ring and not aws-lc-rs for build-time reasons (aws-lc-sys
-/// takes ~2.5 minutes extra) and for fewer C dependencies — not because
-/// aws-lc-rs is impossible. Should we one day need FIPS or post-quantum hybrid
-/// (X25519MLKEM768), aws-lc-rs is the way, and it is verified viable in our
-/// build environment.
+/// The reason is post-quantum readiness: with `prefer-post-quantum`, the
+/// provider offers the **X25519MLKEM768** hybrid key-exchange group first, so
+/// TLS 1.3 handshakes negotiate classical X25519 + ML-KEM-768 combined. The
+/// hybrid is secure as long as *either* part holds, which covers both
+/// "classical broken by a large quantum computer" and "ML-KEM broken
+/// cryptanalytically". Classical-only groups (X25519, P-256, P-384) remain
+/// available for peers that do not speak the hybrid. The cost is the C build
+/// of aws-lc-sys (prebuilt assembly on standard targets, so no extra host
+/// tools there; cmake where prebuilt bindings are unavailable) — accepted
+/// deliberately.
 ///
 /// The same `Arc` is returned every time, so repeated calls are free.
 pub fn provider() -> Arc<CryptoProvider> {
     PROVIDER
-        .get_or_init(|| Arc::new(rustls::crypto::ring::default_provider()))
+        .get_or_init(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .clone()
 }
 
-/// Installs ring as the process-global default provider. **Idempotent.**
+/// Installs the aws-lc-rs provider as the process-global default. **Idempotent.**
 ///
 /// Call it first in `main()`. It can safely be called multiple times and from
 /// multiple threads: `CryptoProvider::install_default` can only succeed once
@@ -54,5 +60,5 @@ pub fn install_crypto_provider() -> bool {
     if CryptoProvider::get_default().is_some() {
         return false;
     }
-    CryptoProvider::install_default(rustls::crypto::ring::default_provider()).is_ok()
+    CryptoProvider::install_default(rustls::crypto::aws_lc_rs::default_provider()).is_ok()
 }

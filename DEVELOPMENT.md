@@ -20,13 +20,15 @@ the [README](README.md) and under [`docs/`](docs/Home.md).
 ## Fixed design constraints
 
 - **No cryptographic primitive of its own.** Signatures, key agreement, key derivation, hashing,
-  encryption at rest and random numbers are krypto's; TLS is rustls with the ring provider, and
-  certificates are made by rcgen on the same ring backend. One deliberate exception, stated in
-  `src/aegis.rs`: the AEGIS-256 TLS suite takes its primitive from the `aegis` crate.
-- **One crypto provider, chosen explicitly.** `install_crypto_provider()` makes ring the process
-  default when none is installed, and every configuration the crate builds names its provider. A
-  second provider must not enter the lock file. Guard: `no_other_crypto_provider_in_cargo_lock` in
-  `tests/provider.rs`, which fails when `aws-lc-rs` or `aws-lc-sys` is in `Cargo.lock`.
+  encryption at rest and random numbers are krypto's; TLS is rustls with the aws-lc-rs provider
+  (`prefer-post-quantum`), and certificates are made by rcgen on the same aws-lc-rs backend. One
+  deliberate exception, stated in `src/aegis.rs`: the AEGIS-256 TLS suite takes its primitive from
+  the `aegis` crate.
+- **One crypto provider, chosen explicitly.** `install_crypto_provider()` makes aws-lc-rs the
+  process default when none is installed, and every configuration the crate builds names its
+  provider. A second provider (ring) must not enter the build. Guards: `our_provider_is_in_cargo_lock`
+  in `tests/provider.rs` (fails when `aws-lc-rs`/`aws-lc-sys` is missing from `Cargo.lock`) and
+  the `ring` ban in `deny.toml` (cargo-deny sees enabled edges only, the lockfile text cannot).
 - **No async runtime and no web framework in the library.** It returns configurations and facts;
   the consumer binds, schedules and logs. nettls's own code does not log and writes nothing to
   stdout or stderr. rustls is built with its `logging` feature, so it writes `log` records when
@@ -172,14 +174,15 @@ reason. Guard: `the_python_api_is_the_rust_api` in `nettls-py/tests/surface.rs`.
 
 `Cargo.lock` is committed, and CI builds with `--locked`. `cargo deny --workspace check` runs in CI
 against `deny.toml`: advisories (yanked crates refused), a license allow list, banned crates
-(`aws-lc-rs`, `aws-lc-sys`, `rsa`) and sources (crates.io only). The Python packages CI needs are
+(`ring`, `rsa` — ring must never become a second provider) and sources (crates.io only). The Python packages CI needs are
 pinned in `nettls-py/requirements-ci.txt`. A new crate or Python package gets a row in
 `THIRD_PARTY_LICENSES.md`. Guard: the tests in `tests/third_party.rs`.
 
 `rustls`, `rcgen` and `tokio-rustls` (the last for the tests only) are taken with
-`default-features = false`: the default features of rustls and tokio-rustls bring in aws-lc-rs, a
-second provider. The comment at the top of the dependencies in `Cargo.toml` gives the rules.
-krypto comes from crates.io as published.
+`default-features = false`: their default features turn on a provider on their own, and the
+provider choice belongs to this crate (aws-lc-rs) — any dependency that enables a *different*
+provider (ring) would be a second provider. The comment at the top of the dependencies in
+`Cargo.toml` gives the rules. krypto comes from crates.io as published.
 
 ## Language, changelog and commits
 
