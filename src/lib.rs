@@ -19,17 +19,18 @@
 //! ## The provider trap — this crate's most important job
 //!
 //! `rustls` fails closed if **zero or more than one** crypto provider is
-//! compiled in: "no process-level CryptoProvider available". Cargo features
+//! compiled in: "Could not automatically determine the process-level
+//! CryptoProvider from Rustls crate features." Cargo features
 //! are additive, so `rustls = { version = "0.23", features = ["ring"] }` gives
 //! you ring *in addition to* aws-lc-rs, not instead of it. This crate picks
 //! **aws-lc-rs** deliberately (rustls' `prefer-post-quantum` feature puts the
 //! X25519MLKEM768 post-quantum hybrid key-exchange group first on TLS 1.3), so
-//! here the trap runs the other way: a dependency that enables `ring` pulls in
-//! a second provider through the back door — any crate that turns on rustls'
-//! `ring` feature without `default-features = false` does it, and frameworks
-//! that pick a provider for you (`axum-server`'s `tls-rustls`) are exactly the
-//! kind of crate to check. The failure only shows up at the **first handshake**
-//! — that is, potentially not until production.
+//! the provider that must stay out is `ring`: a dependency that turns on
+//! rustls' `ring` feature pulls in a second provider through the back door, and
+//! frameworks that pick a provider for you (`axum-server`'s `tls-rustls`) are
+//! exactly the kind of crate to check. The failure only shows up the
+//! **first time a TLS config is built without an explicit provider** — that
+//! is, potentially not until production.
 //!
 //! The crate solves this in two ways at once: [`install_crypto_provider`] sets
 //! the process default explicitly and idempotently, and all configs are built

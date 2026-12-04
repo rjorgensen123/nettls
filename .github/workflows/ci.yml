@@ -16,9 +16,13 @@
 #   1. THE PROVIDER TRAP. rustls fails CLOSED when zero or more than one crypto
 #      provider is compiled in, and cargo features are additive — so a single new
 #      dependency without `default-features = false` can pull a second provider in
-#      through the back door. The symptom appears at the first handshake, which is
-#      to say after rollout. The fence is a test in the crate, not a grep step
-#      here, so it travels to everyone who builds it.
+#      through the back door. The symptom appears the first time a TLS config is
+#      built without an explicit provider, which can be after rollout. When ring,
+#      the second provider, enters the build, the
+#      `deny` job below fails: deny.toml bans the `ring` crate. A test in the
+#      crate, `our_provider_is_in_cargo_lock`, asserts that our provider,
+#      aws-lc-rs (with aws-lc-sys), is in Cargo.lock; it is a test, not a grep
+#      step here, so it runs wherever the crate's tests run.
 #
 #   2. THE PYTHON SIDE (0.11.0). Python runs this same Rust code, through the binding
 #      in `nettls-py`. There is one implementation, and CI checks that Python gets
@@ -59,8 +63,9 @@ jobs:
       - name: Clippy (warnings are errors)
         run: cargo clippy --all-targets --locked -- -D warnings
 
-      # Includes the provider fence and a real TLS handshake over a real TCP
-      # socket — the right fingerprint gets through, the wrong one is stopped.
+      # Includes the lockfile test for our provider and a real TLS handshake over
+      # a real TCP socket — the right fingerprint gets through, the wrong one is
+      # stopped.
       - name: Test
         run: cargo test --locked --all-targets
 

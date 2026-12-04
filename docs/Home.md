@@ -34,10 +34,11 @@ the channel rests on that alone. That is why this crate looks the way it does �
 certificates rather than a CA chain, a fingerprint as the identity, and a way for that identity
 to change without the recognition breaking.
 
-The cryptography itself is not here: every primitive comes from the `krypto` crate, on purpose,
-so the same algorithms are not written twice in two places that then have to agree about them.
-The one exception is the AEGIS-256 TLS suite, which calls the `aegis` crate directly, the same
-crate krypto uses for AEGIS at rest.
+The cryptography itself is not here: every primitive outside TLS and certificate generation
+comes from the `krypto` crate, on purpose, so the same algorithms are not written twice in two
+places that then have to agree about them. TLS and certificate generation are rustls and rcgen
+on the aws-lc-rs provider, and the AEGIS-256 TLS suite calls the `aegis` crate directly, the
+same crate krypto uses for AEGIS at rest.
 
 ## What can you use it for?
 
@@ -109,10 +110,11 @@ Just as important as what it can:
 | Max lifetime of an own certificate | 397 days — browsers reject longer |
 | Python | **PyO3** — `nettls-py` runs this same Rust code *(0.11.0)* |
 
-Since 0.8.0 **every cryptographic primitive is krypto's**
+Since 0.8.0 **every cryptographic primitive outside TLS and certificate generation is krypto's**
 (signatures, key agreement, hashing, hex, randomness) — nettls implements none of its own and no
-longer depends directly on `ring` or `x25519-dalek`. The one exception is the AEGIS-256 TLS
-suite, which calls the `aegis` crate directly. What nettls owns is the TLS domain and its
+longer depends directly on `ring` or `x25519-dalek`. TLS and certificate generation are rustls
+and rcgen on the aws-lc-rs provider, and the AEGIS-256 TLS suite calls the `aegis` crate
+directly. What nettls owns is the TLS domain and its
 **formats**: the envelope, the locked state file and the §6 messages — and, since 0.8.3, the
 seam that puts AEGIS-256 into the TLS record layer (`aegis`).
 

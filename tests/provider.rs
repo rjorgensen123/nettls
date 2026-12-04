@@ -49,13 +49,12 @@ fn provider_gives_aws_lc_rs_suites_and_same_arc_every_time() {
         .iter()
         .map(|g| format!("{:?}", g.name()))
         .collect();
-    assert!(
-        groups.first().is_some_and(|g| g.contains("X25519MLKEM768")),
-        "the first kx-group must be the X25519MLKEM768 hybrid: {groups:?}"
-    );
-    assert!(
-        groups.iter().any(|g| g == "X25519"),
-        "classical X25519 must stay available for peers without the hybrid: {groups:?}"
+    assert_eq!(
+        groups,
+        ["X25519MLKEM768", "X25519", "secp256r1", "secp384r1"],
+        "the kx-groups must be X25519MLKEM768, X25519, secp256r1, secp384r1 in this order: \
+         the post-quantum hybrid first, because the first group is the most preferred one; \
+         the classical groups after it for peers without the hybrid"
     );
 }
 
@@ -65,19 +64,10 @@ fn provider_gives_aws_lc_rs_suites_and_same_arc_every_time() {
 /// fenced in `deny.toml` (ring is banned there) — see the note in the body.
 ///
 /// This could have been a CI check. It lives here as a
-/// **test** instead, so it follows the crate and runs for everyone who builds
-/// it — not just in one CI configuration someone can forget to copy.
+/// **test** instead, so it follows the crate and runs wherever the crate's
+/// tests run — not just in one CI configuration someone can forget to copy.
 ///
-/// If it fires: our provider left the lockfile — a version line or feature list
-/// edited without the `default-features = false` discipline above. (If the
-/// `aws_lc_rs` feature were lost while the package stayed, this text check
-/// could not see it — aws-lc-rs is an optional dependency, exactly like ring;
-/// that case is caught earlier, by the compile error in `src/provider.rs`, which
-/// names `rustls::crypto::aws_lc_rs`. The production symptom of a *second*
-/// provider sneaking in would have been a panic at the **first handshake** —
-/// "no process-level CryptoProvider available" — i.e. possibly only after
-/// rollout. The ring side of that fence is in `deny.toml` (see the note in the
-/// test body).)
+/// If it fires: aws-lc-rs or aws-lc-sys is gone from the lockfile.
 #[test]
 fn our_provider_is_in_cargo_lock() {
     let lock = include_str!("../Cargo.lock");
@@ -86,8 +76,7 @@ fn our_provider_is_in_cargo_lock() {
     for required in ["aws-lc-sys", "aws-lc-rs"] {
         assert!(
             lock.contains(&format!("name = \"{required}\"")),
-            "{required} missing from Cargo.lock — the rustls aws_lc_rs feature is off; \
-             see the comment at the top of Cargo.toml."
+            "{required} missing from Cargo.lock; see the comment at the top of Cargo.toml."
         );
     }
     // Positive control: the test must not be able to go green because the file was empty.
@@ -95,13 +84,13 @@ fn our_provider_is_in_cargo_lock() {
         lock.contains("name = \"rustls\""),
         "Cargo.lock does not look as expected"
     );
-    // NOTE: the lockfile cannot fence ring out by text — Cargo.lock also
-    // records a package's *optional* dependencies, and rustls-webpki declares
-    // ring optional even when the feature is off (verified: `cargo tree -i
-    // ring` is empty while Cargo.lock still lists the ring package). The ring
+    // NOTE: the lockfile cannot fence ring out by text: Cargo.lock lists the
+    // ring package under rustls-webpki, whose `alloc` feature names it,
+    // although ring is not built (`cargo tree -i ring` prints nothing). The ring
     // fence therefore lives where it can see ENABLED edges only: `deny.toml`
     // bans the ring crate, so a real second provider fails `cargo deny check
     // bans` in CI. (A second provider compiled in would otherwise fail-close
-    // only at the first handshake with no default installed — the kx-group
-    // test above is what proves the active provider is aws-lc-rs.)
+    // only the first time a TLS config is built without an explicit provider
+    // and with no default installed — the kx-group test above is what proves
+    // the active provider is aws-lc-rs.)
 }

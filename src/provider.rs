@@ -3,10 +3,11 @@
 //!
 //! See the long comment in `Cargo.toml` for why this is the crate's reason to
 //! exist. In short: rustls fails closed if zero or more than one provider is
-//! compiled in, and the failure only surfaces at the **first handshake** —
-//! that is, potentially not until production. By installing the provider
-//! explicitly and building all configs with [`builder_with_provider`], the
-//! code is correct no matter what the dependency tree gets up to.
+//! compiled in, and the failure only surfaces the **first time a TLS config
+//! is built without an explicit provider** — that is, potentially not until
+//! production. By installing the provider explicitly and building all configs
+//! with [`builder_with_provider`], the code is correct no matter what the
+//! dependency tree gets up to.
 //!
 //! [`builder_with_provider`]: rustls::ServerConfig::builder_with_provider
 
@@ -20,15 +21,18 @@ static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
 /// `prefer-post-quantum` feature.
 ///
 /// The reason is post-quantum readiness: with `prefer-post-quantum`, the
-/// provider offers the **X25519MLKEM768** hybrid key-exchange group first, so
-/// TLS 1.3 handshakes negotiate classical X25519 + ML-KEM-768 combined. The
+/// provider offers the **X25519MLKEM768** hybrid key-exchange group
+/// (classical X25519 + ML-KEM-768 combined) first on TLS 1.3. The
 /// hybrid is secure as long as *either* part holds, which covers both
 /// "classical broken by a large quantum computer" and "ML-KEM broken
-/// cryptanalytically". Classical-only groups (X25519, P-256, P-384) remain
-/// available for peers that do not speak the hybrid. The cost is the C build
-/// of aws-lc-sys (prebuilt assembly on standard targets, so no extra host
-/// tools there; cmake where prebuilt bindings are unavailable) — accepted
-/// deliberately.
+/// cryptanalytically". Classical-only groups (X25519, secp256r1, secp384r1)
+/// remain available for peers that do not speak the hybrid. The cost is the C
+/// build of aws-lc-sys, accepted deliberately: it needs a C compiler, and CMake
+/// only for special builds such as FIPS or bindings generated at build time.
+/// When aws-lc-sys finds a suitable AWS-LC already installed on the build host
+/// (through the `OPENSSL_*` variables or pkg-config; new enough, with Rust
+/// bindings), it links that one instead; `AWS_LC_SYS_USE_SYSTEM=0` turns this
+/// off.
 ///
 /// The same `Arc` is returned every time, so repeated calls are free.
 pub fn provider() -> Arc<CryptoProvider> {

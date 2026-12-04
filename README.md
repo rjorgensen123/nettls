@@ -21,8 +21,9 @@ continuity, signed receipts, generation pairs and an operator anchor.
 - **Dependencies:** rustls 0.23 (aws-lc-rs provider, `prefer-post-quantum`), rcgen 0.14, rustls-pki-types, x509-parser,
   serde/serde_json, time, aegis, zeroize, krypto 0.9. **No `axum`, no async runtime, no logging** —
   the crate returns `ServerConfig`/`ClientConfig` and facts; the consumer binds and logs.
-  **No direct `ring` or `x25519-dalek`** since 0.8.0 — every primitive is krypto's, except in the
-  AEGIS-256 TLS suite, which calls the `aegis` crate directly.
+  **No direct `ring` or `x25519-dalek`** since 0.8.0 — every primitive outside TLS and certificate
+  generation is krypto's; TLS is rustls on the aws-lc-rs provider, certificates are made by rcgen
+  on the same provider, and the AEGIS-256 TLS suite calls the `aegis` crate directly.
 - **In use:** already carrying traffic in more than one application.
 - **Platform:** Linux. CI builds and tests on Linux, and the Python package declares Linux.
 - **Python:** the same crate, run from Python through PyO3: [`nettls-py`](nettls-py/) (module
@@ -65,7 +66,7 @@ directly. That was a decision, not an accident of layering: writing the same han
 a second time, in a crate whose subject is transport, is how two implementations of the same thing
 end up disagreeing about it. What stays here is the TLS end — X.509, PEM, fingerprints, and the
 rotation protocol. TLS itself is rustls with the aws-lc-rs provider (built with
-`prefer-post-quantum`, so TLS 1.3 key exchange defaults to the X25519MLKEM768 hybrid), and
+`prefer-post-quantum`, so TLS 1.3 key exchange offers the X25519MLKEM768 hybrid first), and
 certificates are generated with rcgen. The one exception to the rule about primitives is the AEGIS-256 TLS suite: it calls
 the `aegis` crate, the same crate krypto uses for AEGIS at rest, because rustls needs the bare
 record cipher and krypto offers AEGIS only as sealing.
@@ -73,14 +74,16 @@ record cipher and krypto offers AEGIS only as sealing.
 ## The provider trap — the crate's most important job
 
 `rustls` fails closed if **zero or more than one** crypto provider is compiled in:
-*"no process-level CryptoProvider available"*. Cargo features are additive, so
+*"Could not automatically determine the process-level CryptoProvider from Rustls crate
+features."* Cargo features are additive, so
 `rustls = { version = "0.23", features = ["ring"] }` gives you ring **in addition to**
 aws-lc-rs, not instead of it — rustls' own defaults pull in aws-lc-rs via `aws_lc_rs` +
 `prefer-post-quantum`. This crate picks **aws-lc-rs** deliberately, so here the back door to
 watch is any crate that enables a *different* provider — `ring`. Frameworks that pick a
 provider for you (`axum-server`'s `tls-rustls` enables rustls features itself) are exactly the
-kind to check against *your* provider. **The failure only shows up at the first handshake** —
-that is, potentially not until production. This is what stranded the July 2026 attempt.
+kind to check against *your* provider. **The failure only shows up the first time a TLS config
+is built without an explicit provider** — that is, potentially not until production. This is
+what stranded the July 2026 attempt.
 
 The crate solves it three ways at once:
 
@@ -92,10 +95,10 @@ The crate solves it three ways at once:
 
 The fence also exists as a **test**: `our_provider_is_in_cargo_lock` fails if
 `aws-lc-sys`/`aws-lc-rs` is missing (the provider this crate deliberately uses). The ring side
-of the fence cannot be a lockfile-text check — `Cargo.lock` also records a package's *optional*
-dependencies, and rustls-webpki declares `ring` optional even with the feature off — so it lives
-in `deny.toml`, which bans the `ring` crate: cargo-deny sees enabled edges only, and a real
-second provider fails `cargo deny check bans` in CI.
+of the fence cannot be a lockfile-text check — `Cargo.lock` lists `ring` under rustls-webpki,
+whose `alloc` feature names it, although ring is not built — so it lives in `deny.toml`, which
+bans the `ring` crate: cargo-deny sees enabled edges only, and a real second provider fails
+`cargo deny check bans` in CI.
 
 **Consuming services must follow the same rules in their own manifests** — the crate cannot
 force it through for them. Use `axum-server` with `tls-rustls-no-provider`, never `tls-rustls`,
@@ -165,15 +168,15 @@ clock drift, as a warning; it is never a panic or a silent wrong answer *(0.12.0
 
 | Choice | Why |
 |---|---|
-| **aws-lc-rs**, not ring | Post-quantum readiness: with rustls' `prefer-post-quantum` feature the provider negotiates the X25519MLKEM768 hybrid (classical X25519 + ML-KEM-768) first on TLS 1.3 — secure as long as either part holds. Classical groups stay available for older peers. The cost is the C build of aws-lc-sys (prebuilt assembly on standard targets; cmake only where prebuilt bindings are unavailable), accepted deliberately. |
-| **ECDSA P-256** on self-generated certs | rcgen with aws-lc-rs **cannot** make RSA. And ECDSA gives *better* backwards compatibility: Win7/IE11 has ECDHE_ECDSA+GCM, not ECDHE_RSA+GCM. Ed25519 is supported by no mainstream browser. |
+| **aws-lc-rs**, not ring | Post-quantum readiness: with rustls' `prefer-post-quantum` feature the provider offers the X25519MLKEM768 hybrid (classical X25519 + ML-KEM-768) first on TLS 1.3 — secure as long as either part holds. Classical groups stay available for older peers. The cost is the C build of aws-lc-sys, accepted deliberately: it needs a C compiler, and CMake only for special builds such as FIPS or bindings generated at build time. When aws-lc-sys finds a suitable AWS-LC already installed on the build host (through the `OPENSSL_*` variables or pkg-config; new enough, with Rust bindings), it links that one instead; `AWS_LC_SYS_USE_SYSTEM=0` turns this off. |
+| **ECDSA P-256** on self-generated certs | ECDSA gives *better* backwards compatibility than RSA: Win7/IE11 has ECDHE_ECDSA+GCM, not ECDHE_RSA+GCM. Ed25519 is supported by no mainstream browser. |
 | **TLS 1.3 + TLS 1.2** | Without `tls12`, everything that is not TLS 1.3 is locked out. Looks like cleanup, is a compatibility regression. |
 | **`auto` reuses the stored cert** | A new cert per boot = a new fingerprint = a new browser warning every time. Warnings the operator learns to click away don't work the day there is a real MITM. Expired stored certs are reused too (`ReusedExpired`) — regeneration must be deliberate, or every pinned pairing breaks silently. A stored pair that cannot be loaded is an error, never replaced *(0.10.0)*. |
 | **Max 397 days lifetime** | Safari and Chrome reject longer, self-signed included. |
 | **No HSTS helpers** | `Strict-Transport-Security` set once while running self-signed locks the operator out of the app in that browser permanently. Do not add it here. |
 | **Pinning without a CA chain and without a name check** | Deliberate — the same model as SSH host-key pinning. The handshake **signature** is verified in full; that is what makes pinning safe. |
 | **A window of exactly two generations** | A rotation is not atomic across two services; with one fingerprint the connection would break mid-transition. With three or more, the trust surface would grow with every rotation, and an old leaked key would keep its value. |
-| **Two signatures on the announcement** | Forging it requires two *consecutive* private keys. The §5 model's single signature let one stolen key sign itself forward indefinitely — that is why §5 is deprecated. |
+| **Two signatures on the announcement** | Forging it requires two *consecutive* private keys. Generation 0 is the deliberate start of that sequence: the operator, in control of the system, checks the identity and approves it, and that approval is the second signature for the first rotation, which carries one of its own. If it goes wrong, generation 0 is simply started again. The §5 model's single signature let one stolen key sign itself forward indefinitely — that is why §5 is deprecated. |
 | **The receipt gates the switch** | If A rolls before B has stored the new cert, B's handshake breaks at that instant. No receipt, no roll — unless the consumer chooses to switch 14 days after the announcement anyway; a peer that did not store the new cert must then be approved anew *(0.12.0)*. |
 | **Mode is announced, never negotiated** | A party that can *ask* for a mode can ask for the weakest one. `check_mode` compares; it never converges. |
 | **Rotation cadence (7 d) vs. lifetime (30 d)** | Two numbers on purpose: if rotation fails there are 23 days to fix it — the app does not fall over. When the consumer has chosen to switch 14 days after the announcement anyway, the switch comes then, also without every receipt *(0.12.0)*. |

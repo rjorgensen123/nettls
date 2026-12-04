@@ -22,7 +22,8 @@ multiple-versions = "warn"
 # The provider trap is this crate's most important job. aws-lc-rs is the
 # provider this crate deliberately uses (post-quantum hybrid key exchange);
 # ring must never arrive through the back door — two providers and rustls
-# fail-closes at the first handshake. rsa stays banned: no RSA anywhere.
+# fail-closes the first time a TLS config is built without an explicit
+# provider and with no default installed. The `rsa` crate is banned as well.
 deny = [{ name = "ring" }, { name = "rsa" }]
 
 [sources]

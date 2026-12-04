@@ -23,8 +23,9 @@ fn main() {
 ```
 
 The reason is the most important trap the library exists to avoid. The crypto engine under TLS
-refuses to start if it finds two engines compiled in at once, and the failure only shows up at
-the **first connection** — not at build time. This call makes the choice explicit.
+refuses to start if it finds two engines compiled in at once, and the failure only shows up the
+**first time a TLS configuration is created** without naming an engine — not at build time. This
+call makes the choice explicit.
 
 > ⚠ **The crate cannot fix this for you alone.** It cleans up its own dependency tree; yours you
 > must clean up yourself. In practice that means `default-features = false` on everything that
@@ -126,10 +127,11 @@ This is the part that asks the most of you, so here is the whole flow in broad s
 
 1. **You announce.** When the time approaches, you create an announcement: *"here is my next
    certificate"*, signed with the identities the peer already trusts (previous + current key —
-   forging it takes two consecutive private keys). How it reaches the peers is yours: you can
-   send it to each peer, or serve it where the peers ask for it. nettls carries nothing either
-   way. If you send it, telling the peers is in your hands; if they fetch it, you know they have
-   it only when the receipt comes.
+   forging it takes two consecutive private keys; the first rotation, from generation 0, has
+   only the current key to sign with). How it reaches the peers is yours: you can send it to
+   each peer, or serve it where the peers ask for it. nettls carries nothing either way. If you
+   send it, telling the peers is in your hands; if they fetch it, you know they have it only
+   when the receipt comes.
 2. **The peers verify.** Each checks the signatures of the announcement it got against what it
    has stored.
    If they hold, they store the new certificate as accepted — *next to* the old one.

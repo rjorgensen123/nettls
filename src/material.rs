@@ -1035,11 +1035,10 @@ fn generate(
     p.not_before = now - time::Duration::hours(1);
     p.not_after = now + time::Duration::days(i64::from(params.valid_days));
 
-    // ECDSA P-256 and not RSA — partly because rcgen with the aws-lc-rs backend
-    // *cannot* make RSA (`KeyGenerationUnavailable`), partly because ECDSA
-    // gives BETTER backwards compatibility: Win7/IE11 has ECDHE_ECDSA+GCM,
-    // but not ECDHE_RSA+GCM. Ed25519 would have been tempting, but is not
-    // supported by any mainstream browser.
+    // ECDSA P-256 and not RSA, because ECDSA gives BETTER backwards
+    // compatibility: Win7/IE11 has ECDHE_ECDSA+GCM, but not ECDHE_RSA+GCM.
+    // Ed25519 would have been tempting, but is not supported by any mainstream
+    // browser.
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
         .map_err(|e| TlsError::Generate(e.to_string()))?;
     let cert = p

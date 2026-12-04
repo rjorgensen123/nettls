@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The TLS channel's cipher is the consumer's choice (SPEC-nettls §6.0b) —
-//! proven with real handshakes over loopback. One test,
-//! `the_server_config_carries_only_the_policy_suites`, reads cipher lists
-//! instead: the default server config's, and the list of `nettls::provider()`.
+//! proven with real handshakes over loopback. Two tests read lists instead:
+//! `the_server_config_carries_only_the_policy_suites` the cipher lists of the
+//! default server config and of `nettls::provider()`, and
+//! `every_config_carries_the_providers_kx_groups_unchanged` the key-exchange
+//! groups of every config the crate builds.
 //!
 //! - the default is AES-256-GCM only, on both sides;
 //! - a peer outside the policy is refused — hard, no fallback;
@@ -10,9 +12,12 @@
 
 use std::sync::Arc;
 
+use nettls::generations::{Generation, Trust};
+use nettls::rustls::crypto::CryptoProvider;
 use nettls::{
-    CertSource, Expiry, SelfSignedParams, TlsMaterial, TransportCipher, TransportPolicy,
-    install_crypto_provider, pinned_client_config_with,
+    CertSource, Expiry, RotatingResolver, SelfSignedParams, TlsMaterial, TransportCipher,
+    TransportPolicy, install_crypto_provider, pinned_client_config_with,
+    unverified_client_config_with,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -160,4 +165,41 @@ fn the_server_config_carries_only_the_policy_suites() {
     // And the process-global provider (for OTHER libraries) is untouched.
     let _ = Arc::clone(&nettls::provider());
     assert!(nettls::provider().cipher_suites.len() > 3);
+}
+
+#[test]
+fn every_config_carries_the_providers_kx_groups_unchanged() {
+    install_crypto_provider();
+    let m = material();
+    let fp = m.fingerprint_sha256();
+    let resolver = RotatingResolver::new(&m).unwrap();
+    let trust = Trust::from_approval(Generation::from_der(m.cert_chain()[0].as_ref()).unwrap());
+    let aegis = TransportPolicy::only(TransportCipher::Aegis256);
+    for (label, policy) in [("default", TransportPolicy::default()), ("aegis", aegis)] {
+        let servers = [
+            m.server_config_with(&[], &policy).unwrap(),
+            resolver.server_config_with(&[], &policy).unwrap(),
+        ];
+        let clients = [
+            trust.client_config_with(&[], &policy, Expiry::Enforce),
+            pinned_client_config_with(&fp, &[], &policy, Expiry::Enforce),
+            unverified_client_config_with(&[], &policy),
+        ]
+        .map(Result::unwrap);
+        let providers: Vec<&CryptoProvider> = (servers.iter().map(|c| &**c.crypto_provider()))
+            .chain(clients.iter().map(|c| &**c.crypto_provider()))
+            .collect();
+        for (i, provider) in providers.into_iter().enumerate() {
+            let groups: Vec<String> = provider
+                .kx_groups
+                .iter()
+                .map(|g| format!("{:?}", g.name()))
+                .collect();
+            assert_eq!(
+                groups,
+                ["X25519MLKEM768", "X25519", "secp256r1", "secp384r1"],
+                "config {i} (servers first, then trust, pinned, unverified), {label} policy"
+            );
+        }
+    }
 }

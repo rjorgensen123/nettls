@@ -5,8 +5,8 @@
 //! This is the test that proves the thing actually works. The unit tests prove
 //! that we compute the right fingerprint; this one proves that rustls actually
 //! lets the pinned server through and actually shuts out another — including
-//! that the handshake signature is validated, that protocol versions are
-//! negotiated, and that
+//! that the handshake signature is validated, that the protocol version and
+//! the key-exchange group are negotiated, and that
 //! there is only one crypto provider in the process.
 
 use std::sync::Arc;
@@ -144,9 +144,10 @@ async fn handshake_uses_tls13_and_alpn_negotiates() {
         let version = conn.protocol_version();
         let suite = conn.negotiated_cipher_suite().map(|s| s.suite());
         let alpn = conn.alpn_protocol().map(|p| p.to_vec());
+        let group = conn.negotiated_key_exchange_group().map(|g| g.name());
         let _ = tls.write_all(GREETING).await;
         let _ = tls.shutdown().await;
-        (version, suite, alpn)
+        (version, suite, alpn, group)
     });
 
     let config =
@@ -156,11 +157,14 @@ async fn handshake_uses_tls13_and_alpn_negotiates() {
     let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let name = nettls::rustls::pki_types::ServerName::try_from("localhost").unwrap();
     let mut tls = connector.connect(name, tcp).await.unwrap();
+    let (_, conn) = tls.get_ref();
+    let client_version = conn.protocol_version();
+    let client_group = conn.negotiated_key_exchange_group().map(|g| g.name());
     let mut buf = Vec::new();
     tls.read_to_end(&mut buf).await.unwrap();
     assert_eq!(buf, GREETING);
 
-    let (version, suite, alpn) = server.await.unwrap();
+    let (version, suite, alpn, group) = server.await.unwrap();
     eprintln!("negotiated: {version:?} / {suite:?} / ALPN {alpn:?}");
     assert_eq!(
         version,
@@ -172,6 +176,16 @@ async fn handshake_uses_tls13_and_alpn_negotiates() {
         Some(&b"h2"[..]),
         "ALPN must negotiate to h2"
     );
+
+    // Both ends offer the X25519MLKEM768 hybrid first, so they agree on it.
+    let hybrid = Some(nettls::rustls::NamedGroup::X25519MLKEM768);
+    assert_eq!(group, hybrid, "server side");
+    assert_eq!(
+        client_version,
+        Some(nettls::rustls::ProtocolVersion::TLSv1_3),
+        "client side"
+    );
+    assert_eq!(client_group, hybrid, "client side");
 }
 
 /// A server showing `shown`'s certificate while signing the handshake with

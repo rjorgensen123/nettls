@@ -100,9 +100,10 @@ you ask not to be.
 
 ## Scope
 
-This crate builds on established libraries — rustls, rcgen, x509-parser, and `krypto`
-for every cryptographic primitive except the cipher of the AEGIS-256 TLS suite, which is the
-`aegis` crate.
+This crate builds on established libraries — rustls with the aws-lc-rs provider for TLS,
+rcgen on the same provider for certificate generation, x509-parser, `krypto` for every
+cryptographic primitive outside TLS and certificate generation, and the `aegis` crate for the
+cipher of the AEGIS-256 TLS suite.
 
 **A flaw in one of those is not this crate's to fix.** Report it to that project —
 that is where a fix can be made, and where every other user of it is waiting.

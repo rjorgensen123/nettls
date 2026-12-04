@@ -11,11 +11,14 @@
 #   1. THE PROVIDER TRAP. rustls fail-CLOSES if zero or more than one crypto provider is
 #      compiled in, and cargo features are additive — so one new dependency without
 #      `default-features = false` can pull in ring through the back door. The
-#      symptom appears only at the FIRST HANDSHAKE, i.e. typically after rollout. The
-#      fence lives as a test (`tests/provider.rs::our_provider_is_in_cargo_lock`)
-#      and not as a grep step here — deliberately, so it follows the crate to everyone
-#      who builds it instead of living in one CI file someone can forget to copy. CI's
-#      job is to make sure the tests actually RUN.
+#      symptom appears only the FIRST time a TLS config is built without an explicit
+#      provider, possibly after rollout. When
+#      ring enters the build, the `deny` job below fails: deny.toml bans the `ring`
+#      crate. The test `tests/provider.rs::our_provider_is_in_cargo_lock` asserts
+#      that our provider, aws-lc-rs (with aws-lc-sys), is in Cargo.lock; it is a test
+#      and not a grep step here — deliberately, so it follows the crate and runs
+#      wherever the crate's tests run, instead of living in one CI file someone can
+#      forget to copy. CI's job is to make sure the tests actually RUN.
 #   2. THE PYTHON SIDE (0.11.0). Python runs this same Rust code, through the binding in
 #      `nettls-py`. Up to 0.10.0 it was a second implementation, `python/nettls.py`,
 #      held to the first by cross-tests; now there is one implementation, and CI
@@ -82,8 +85,8 @@ jobs:
       - name: Clippy (warnings = errors)
         run: cargo clippy --all-targets --locked -- -D warnings
 
-      # Includes the provider fence and the real TLS handshake smoke test
-      # (pin accept / pin reject over an actual TCP socket).
+      # Includes the lockfile test for our provider and the real TLS handshake
+      # smoke test (pin accept / pin reject over an actual TCP socket).
       - name: Test
         run: cargo test --locked --all-targets
 

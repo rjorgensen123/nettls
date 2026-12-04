@@ -10,6 +10,16 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ## [0.12.0] — not yet released
 
+### Changed — the texts around the provider say what holds with aws-lc-rs *(2026-12-05)*
+
+A program that copied the earlier lock-file check, or turned on rustls' `ring`
+feature in its own manifest, must turn that around: `ring` is the provider to
+keep out, and `deny.toml` is the fence, since `Cargo.lock` still lists the
+unbuilt `ring` package. The provider also accepts ECDSA P-521 and ML-DSA keys;
+as before, nothing with SHA-1 and no RSA key under 2048 bits. The rustls
+failure text and when it appears are corrected, and the README says what
+generation 0 is.
+
 ### Added — `spec/THREAT-MODEL.md`: the beginning of nettls' own threat model, post-quantum focus *(2026-12-04)*
 
 Actors N1–N6 including the passive network recorder and the CRQC holder; what fingerprint
