@@ -10,37 +10,6 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ## [0.12.0] — not yet released
 
-### Changed — the texts around the provider say what holds with aws-lc-rs *(2026-12-05)*
-
-A program that copied the earlier lock-file check, or turned on rustls' `ring`
-feature in its own manifest, must turn that around: `ring` is the provider to
-keep out, and `deny.toml` is the fence, since `Cargo.lock` still lists the
-unbuilt `ring` package. The provider also accepts ECDSA P-521 and ML-DSA keys;
-as before, nothing with SHA-1 and no RSA key under 2048 bits. The rustls
-failure text and when it appears are corrected, and the README says what
-generation 0 is.
-
-### Added — `spec/THREAT-MODEL.md`: the beginning of nettls' own threat model, post-quantum focus *(2026-12-04)*
-
-Actors N1–N6 including the passive network recorder and the CRQC holder; what fingerprint
-pinning promises (full handshake-signature verification, no CA chain); what is not promised
-against quantum today (X25519-only key exchange with the ring provider, ECDSA P-256
-certificates, the X25519-based sealed envelope); and the migration paths (X25519MLKEM768 hybrid
-key exchange, HPKE envelope).
-
-### Changed — the crypto provider is aws-lc-rs; TLS 1.3 negotiates the X25519MLKEM768 hybrid first *(2026-12-04)*
-
-rustls is built with `aws_lc_rs` + `prefer-post-quantum` (still `default-features = false`), so
-TLS 1.3 offers the X25519MLKEM768 hybrid key exchange (classical X25519 + ML-KEM-768 — secure
-while either part holds) before the classical groups, which remain for peers without the
-hybrid. rcgen and the dev-only tokio-rustls use the same provider, so `ring` leaves the
-dependency tree entirely. The provider-trap rules now run the other way: `ring` must never
-arrive — banned in `deny.toml`, and the lockfile test (`our_provider_is_in_cargo_lock`) asserts
-aws-lc-rs is present. `spec/THREAT-MODEL.md` is at v0.2. No API or data-format change: pinned
-fingerprints and existing certificates keep working; the behaviour change is the negotiated
-key-exchange group on TLS 1.3. Build cost: aws-lc-sys compiles C (prebuilt assembly on standard
-targets; cmake only where prebuilt bindings are unavailable).
-
 ### Changed — both security audits named with the skill they used *(2026-11-22)*
 
 `docs/Reviews.md` said that the MiMo security audit used Cloudflare's
@@ -380,10 +349,41 @@ A `fingerprint` of the wrong form and a `pkcs8` that is not a usable key gave `I
 An error for a PEM or a previous-key file that cannot be read quoted the input, which could be a
 private key. It now gives the kind of fault. Two error texts also changed their wording.
 
+### Added — `spec/THREAT-MODEL.md`: the beginning of nettls' own threat model, post-quantum focus *(2026-12-04)*
+
+Actors N1–N6 including the passive network recorder and the CRQC holder; what fingerprint
+pinning promises (full handshake-signature verification, no CA chain); what is not promised
+against quantum today (X25519-only key exchange with the ring provider, ECDSA P-256
+certificates, the X25519-based sealed envelope); and the migration paths (X25519MLKEM768 hybrid
+key exchange, HPKE envelope).
+
 ### Fixed — `spec/THREAT-MODEL.md` agrees with the code *(2026-12-04)*
 
 The key exchange with the ring provider is X25519, secp256r1 and secp384r1, not X25519 only. The
 text also says correctly which keys nettls holds and what one stolen key allows.
+
+### Changed — the crypto provider is aws-lc-rs; TLS 1.3 negotiates the X25519MLKEM768 hybrid first *(2026-12-04)*
+
+rustls is built with `aws_lc_rs` + `prefer-post-quantum` (still `default-features = false`), so
+TLS 1.3 offers the X25519MLKEM768 hybrid key exchange (classical X25519 + ML-KEM-768 — secure
+while either part holds) before the classical groups, which remain for peers without the
+hybrid. rcgen and the dev-only tokio-rustls use the same provider, so `ring` leaves the
+dependency tree entirely. The provider-trap rules now run the other way: `ring` must never
+arrive — banned in `deny.toml`, and the lockfile test (`our_provider_is_in_cargo_lock`) asserts
+aws-lc-rs is present. `spec/THREAT-MODEL.md` is at v0.2. No API or data-format change: pinned
+fingerprints and existing certificates keep working; the behaviour change is the negotiated
+key-exchange group on TLS 1.3. Build cost: aws-lc-sys compiles C (prebuilt assembly on standard
+targets; cmake only where prebuilt bindings are unavailable).
+
+### Changed — the texts around the provider say what holds with aws-lc-rs *(2026-12-05)*
+
+A program that copied the earlier lock-file check, or turned on rustls' `ring`
+feature in its own manifest, must turn that around: `ring` is the provider to
+keep out, and `deny.toml` is the fence, since `Cargo.lock` still lists the
+unbuilt `ring` package. The provider also accepts ECDSA P-521 and ML-DSA keys;
+as before, nothing with SHA-1 and no RSA key under 2048 bits. The rustls
+failure text and when it appears are corrected, and the README says what
+generation 0 is.
 
 ## [0.12.0-rc1] — 2026-11-21
 
