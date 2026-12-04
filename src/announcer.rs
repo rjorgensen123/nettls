@@ -607,12 +607,13 @@ impl Announcer {
     /// corrupt or tampered file exactly the silent state this call exists to
     /// prevent.
     ///
-    /// The `fingerprint` in the previous-key file must be 64 lowercase hex
-    /// characters, by
+    /// The `fingerprint` and `current` in the previous-key file must each be
+    /// 64 lowercase hex characters, by
     /// [`canonical::require_fingerprint`](crate::canonical::require_fingerprint),
-    /// and its `pkcs8` an ECDSA P-256 private key krypto can sign with. Either
-    /// fault is [`TlsError::Io`] for the file, refused before the material in
-    /// the directory is loaded or anything is written *(0.12.0)*.
+    /// and its `pkcs8` an ECDSA P-256 private key krypto can sign with. Any of
+    /// these faults is [`TlsError::Proof`], with the file's path in the text,
+    /// refused before the material in the directory is loaded or anything is
+    /// written *(0.12.0)*.
     fn restore_material(&self) -> Result<bool, TlsError> {
         let Some(mut read_back) = self.read_previous()? else {
             return Ok(false);
@@ -632,13 +633,18 @@ impl Announcer {
         };
         // The previous key signs the next announcement, so its fingerprint
         // and its key are checked here, before the material in the directory
-        // is loaded or anything is written *(0.12.0)*.
+        // is loaded or anything is written *(0.12.0)*. So is `current`, which
+        // the errors below show *(0.12.0)*.
         crate::canonical::require_fingerprint(&read_back.fingerprint, "`fingerprint`").map_err(
             |e| match e {
                 TlsError::Params(reason) => previous_unusable(&path, &reason),
                 other => other,
             },
         )?;
+        crate::canonical::require_fingerprint(c, "`current`").map_err(|e| match e {
+            TlsError::Params(reason) => previous_unusable(&path, &reason),
+            other => other,
+        })?;
         // `hold` zeroizes the deserialized Vec as it moves it into the lock.
         let previous_key = crate::secret::hold(std::mem::take(&mut read_back.pkcs8))?;
         require_p256_key(&previous_key, "`pkcs8`").map_err(|r| previous_unusable(&path, &r))?;
@@ -838,10 +844,11 @@ impl Announcer {
                 .expose(|b| serde_json::from_slice(b))
                 .map_err(|e| {
                     TlsError::Proof(format!(
-                        "the previous key in {} could not be parsed: {e}. It cannot be used. An \
+                        "the previous key in {} could not be parsed: {}. It cannot be used. An \
                          operator must put a good copy of the file back, or start the announcer \
                          over with an empty directory and a new anchor",
-                        path.display()
+                        path.display(),
+                        json_fault(&e)
                     ))
                 })?;
         Ok(Some(read_back))
@@ -1007,18 +1014,34 @@ fn require_p256_key(pkcs8: &krypto::SecretBuf, field: &str) -> Result<(), String
         .map_err(|e| format!("{field}: not a usable ECDSA P-256 private key ({e})"))
 }
 
-/// The [`TlsError::Io`] for the previous-key file at `path` when a field in it
-/// cannot be used; `reason` names the field and what is wrong with it
-/// *(0.12.0)*.
-fn previous_unusable(path: &std::path::Path, reason: &str) -> TlsError {
-    TlsError::Io {
-        path: Some(path.to_path_buf()),
-        detail: format!(
-            "the previous-key file cannot be used: {reason}. Nothing was changed. An operator \
-             must put a good copy of the file back, or start the announcer over with an empty \
-             directory and a new anchor"
-        ),
+/// The kind of fault in `e`, an error from reading JSON, and where it was
+/// found, in fixed words *(0.12.0)*. The reader's own text quotes the value it
+/// could not read, and in the previous-key file that can be key material, so
+/// it is never used.
+fn json_fault(e: &serde_json::Error) -> String {
+    use serde_json::error::Category;
+    let kind = match e.classify() {
+        Category::Syntax => "a syntax error",
+        Category::Data => "a value of the wrong type, or an unknown or missing field",
+        Category::Eof => "the content ends too early",
+        Category::Io => "an I/O fault",
+    };
+    match (e.line(), e.column()) {
+        (0, _) => kind.to_string(),
+        (line, column) => format!("{kind}, at line {line} column {column}"),
     }
+}
+
+/// The [`TlsError::Proof`] for the previous-key file at `path` when a field in
+/// it cannot be used, with `path` in the text; `reason` names the field and
+/// what is wrong with it *(0.12.0)*.
+fn previous_unusable(path: &std::path::Path, reason: &str) -> TlsError {
+    TlsError::Proof(format!(
+        "the previous-key file {} cannot be used: {reason}. Nothing was changed. An operator \
+         must put a good copy of the file back, or start the announcer over with an empty \
+         directory and a new anchor",
+        path.display()
+    ))
 }
 
 /// Refuses to install `material`, the certificate read from `dir`, unless
@@ -1931,9 +1954,10 @@ impl Announcer {
     ///    resolver can be built from the anchor at every start.
     /// 2. A chain exists but cannot be opened or parsed → **error** (N-2): a
     ///    chain that exists but cannot be read is a fault, not an absence. A
-    ///    previous-key file whose fingerprint or key cannot be used is refused
-    ///    too, with [`TlsError::Io`] for the file, before the material in
-    ///    `dir` is loaded or anything is written *(0.12.0)*.
+    ///    previous-key file whose fingerprint, `current` field or key cannot
+    ///    be used is refused too, with [`TlsError::Proof`] naming the file,
+    ///    before the material in `dir` is loaded or anything is written
+    ///    *(0.12.0)*.
     /// 3. The previous-key file is missing, and `dir` holds the material of
     ///    another certificate than the anchor → that certificate becomes
     ///    current, with no previous, and is put into the resolver; material

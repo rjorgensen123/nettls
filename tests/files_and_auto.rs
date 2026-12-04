@@ -346,6 +346,50 @@ fn files_gives_understandable_error_on_missing_file_and_empty_pem() {
 }
 
 #[test]
+fn a_damaged_pem_is_refused_without_its_content() {
+    // 0.12.0
+    let dir = TempDir::new("damaged-pem");
+    TlsMaterial::load(&CertSource::self_signed(params()))
+        .unwrap()
+        .save_pem(dir.path())
+        .unwrap();
+    let (cert_path, key_path) = (dir.path().join(CERT_FILE), dir.path().join(KEY_FILE));
+    let key = fs::read_to_string(&key_path).unwrap();
+    let base64: String = key.lines().filter(|l| !l.starts_with("-----")).collect();
+    // A piece of the key's first base64 line, as text and as the decimal byte
+    // values the PEM reader's own text lists.
+    let piece = &base64[8..40];
+    let numbers = format!("{:?}", &base64.as_bytes()[8..16]);
+    let numbers = &numbers[1..numbers.len() - 1];
+    let shows_key = |e: &nettls::TlsError| {
+        let text = e.to_string();
+        text.contains(piece) || text.contains(numbers)
+    };
+
+    // The key with its line breaks removed.
+    let one_line = key.replace('\n', "") + "\n";
+    fs::write(&key_path, &one_line).unwrap();
+    let e = TlsMaterial::load(&CertSource::files(&cert_path, &key_path)).unwrap_err();
+    assert!(matches!(e, nettls::TlsError::Pem(_)), "{e}");
+    assert!(!shows_key(&e), "{e}");
+    let cert = fs::read(&cert_path).unwrap();
+    let e = TlsMaterial::load(&CertSource::pem(cert, one_line)).unwrap_err();
+    assert!(matches!(e, nettls::TlsError::Pem(_)), "{e}");
+    assert!(!shows_key(&e), "{e}");
+
+    // The key in the certificate file, its first base64 line on the BEGIN line.
+    let mut lines = key.lines();
+    let begin = lines.next().unwrap();
+    let rest: Vec<&str> = lines.collect();
+    let damaged = format!("{begin}{}\n{}\n", rest[0], rest[1..].join("\n"));
+    fs::write(&cert_path, damaged).unwrap();
+    fs::write(&key_path, &key).unwrap();
+    let e = TlsMaterial::load(&CertSource::files(&cert_path, &key_path)).unwrap_err();
+    assert!(matches!(e, nettls::TlsError::Pem(_)), "{e}");
+    assert!(!shows_key(&e), "{e}");
+}
+
+#[test]
 fn auto_without_writable_dir_gives_ephemeral_but_works() {
     // /proc is mounted such that create_dir_all fails; should a platform
     // allow it anyway, we skip instead of failing falsely.

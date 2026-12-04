@@ -14,10 +14,9 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 Actors N1–N6 including the passive network recorder and the CRQC holder; what fingerprint
 pinning promises (full handshake-signature verification, no CA chain); what is not promised
-against quantum in v0.1 of the spec (X25519-only key exchange with the ring provider, ECDSA P-256
-certificates, the X25519-based sealed envelope); v0.2, in the same release, adopts the
-X25519MLKEM768 hybrid key exchange — see Changed below. The HPKE envelope remains the migration
-path for the sealed envelope.
+against quantum today (X25519-only key exchange with the ring provider, ECDSA P-256
+certificates, the X25519-based sealed envelope); and the migration paths (X25519MLKEM768 hybrid
+key exchange, HPKE envelope).
 
 ### Changed — the crypto provider is aws-lc-rs; TLS 1.3 negotiates the X25519MLKEM768 hybrid first *(2026-12-04)*
 
@@ -360,6 +359,21 @@ now given only for a peer's announcement or approval that does not fit what the 
 A field of an announcement, receipt, handled message, approval or support statement read with
 `from_json` or `verify`, and `new_cert_pem` in the pending file, give `Proof` with the same text.
 The same value given by the program still gives `Params`.
+
+### ⚠ Changed — a previous-key file with a field that cannot be used gives `Proof` *(2026-12-03)*
+
+A `fingerprint` of the wrong form and a `pkcs8` that is not a usable key gave `Io`. They give
+`Proof`, as the other faults in the content of that file do, with the file's path in the text.
+
+### ⚠ Fixed — no error text quotes a key file or a previous-key file *(2026-12-04)*
+
+An error for a PEM or a previous-key file that cannot be read quoted the input, which could be a
+private key. It now gives the kind of fault. Two error texts also changed their wording.
+
+### Fixed — `spec/THREAT-MODEL.md` agrees with the code *(2026-12-04)*
+
+The key exchange with the ring provider is X25519, secp256r1 and secp384r1, not X25519 only. The
+text also says correctly which keys nettls holds and what one stolen key allows.
 
 ## [0.12.0-rc1] — 2026-11-21
 

@@ -432,7 +432,12 @@ impl TlsMaterial {
         }
         let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem)
             .collect::<Result<_, _>>()
-            .map_err(|e| TlsError::Pem(format!("could not read CERTIFICATE blocks: {e}")))?;
+            .map_err(|e| {
+                TlsError::Pem(format!(
+                    "could not read CERTIFICATE blocks: {}",
+                    pem::read_fault(&e)
+                ))
+            })?;
         if chain.is_empty() {
             return Err(TlsError::Pem(
                 "found no CERTIFICATE block — is this a PEM file, and is the leaf certificate first?"
@@ -442,7 +447,8 @@ impl TlsMaterial {
 
         let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|e| {
             TlsError::Pem(format!(
-                "could not read private key (expected PRIVATE KEY, RSA PRIVATE KEY or EC PRIVATE KEY): {e}"
+                "could not read private key (expected PRIVATE KEY, RSA PRIVATE KEY or EC PRIVATE KEY): {}",
+                pem::read_fault(&e)
             ))
         })?;
 

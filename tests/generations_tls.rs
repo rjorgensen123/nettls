@@ -1735,6 +1735,8 @@ fn a_previous_key_for_another_certificate_is_refused_at_start() {
     })
     .err()
     .expect("a previous key that belongs to another certificate is refused");
+    // The file's `current`, a well-formed fingerprint, is shown.
+    assert!(err.to_string().contains(&"ab".repeat(32)), "{err}");
     refused_for_previous_key_file(name, err, "but the material in");
 }
 
@@ -1746,7 +1748,11 @@ fn a_previous_key_file_with_an_unknown_key_is_refused_at_start() {
     .err()
     .expect("a previous key file with an unknown key is refused");
     assert!(matches!(err, nettls::TlsError::Proof(_)), "{err:?}");
-    assert!(err.to_string().contains("unknown field `extra`"), "{err}");
+    assert!(
+        err.to_string()
+            .contains("a value of the wrong type, or an unknown or missing field, at line 1"),
+        "{err}"
+    );
     assert!(
         err.to_string().contains(
             "It cannot be used. An operator must put a good copy of the file back, or start the \
@@ -1754,6 +1760,19 @@ fn a_previous_key_file_with_an_unknown_key_is_refused_at_start() {
         ),
         "{err}"
     );
+}
+
+#[test]
+fn a_previous_key_file_that_cannot_be_parsed_is_refused_without_its_content() {
+    // 0.12.0
+    let err = restart_after_editing_previous_key("prev-pkcs8-text", |m| {
+        m.insert("pkcs8".into(), "EXAMPLE-KEY-AS-TEXT".into());
+    })
+    .err()
+    .expect("a previous key file whose pkcs8 is a string is refused");
+    assert!(matches!(err, nettls::TlsError::Proof(_)), "{err:?}");
+    assert!(!err.to_string().contains("EXAMPLE-KEY-AS-TEXT"), "{err}");
+    assert!(err.to_string().contains("at line 1 column "), "{err}");
 }
 
 /// Requires `err` to be `Io` for the previous-key file that
@@ -1770,6 +1789,20 @@ fn refused_for_previous_key_file(name: &str, err: nettls::TlsError, text: &str) 
     assert!(err.to_string().contains(text), "{err}");
 }
 
+/// Requires `err` to be `Proof` with a text that names the previous-key file
+/// that `restart_after_editing_previous_key` edited for `name`, and holds
+/// `text`.
+fn proof_for_previous_key_file(name: &str, err: nettls::TlsError, text: &str) {
+    let file = std::env::temp_dir()
+        .join(format!("nettls-{name}-{}", std::process::id()))
+        .join("previous-key.json");
+    assert!(matches!(err, nettls::TlsError::Proof(_)), "{err:?}");
+    let shown = err.to_string();
+    let named = format!("the previous-key file {} cannot be used", file.display());
+    assert!(shown.contains(&named), "{err}");
+    assert!(shown.contains(text), "{err}");
+}
+
 #[test]
 fn a_previous_key_whose_fingerprint_is_not_lowercase_hex_is_refused_at_start() {
     // 0.12.0
@@ -1780,11 +1813,27 @@ fn a_previous_key_whose_fingerprint_is_not_lowercase_hex_is_refused_at_start() {
     })
     .err()
     .expect("a fingerprint in upper case is refused");
-    refused_for_previous_key_file(
+    proof_for_previous_key_file(
         name,
         err,
         "`fingerprint`: fingerprints are written in lowercase",
     );
+}
+
+#[test]
+fn a_previous_key_whose_current_is_not_a_fingerprint_is_refused_at_start() {
+    // 0.12.0
+    let name = "prev-current-not-fingerprint";
+    let err = restart_after_editing_previous_key(name, |m| {
+        m.insert("current".into(), "EXAMPLE-NOT-A-FINGERPRINT".into());
+    })
+    .err()
+    .expect("a `current` that is not a fingerprint is refused");
+    assert!(
+        !err.to_string().contains("EXAMPLE-NOT-A-FINGERPRINT"),
+        "{err}"
+    );
+    proof_for_previous_key_file(name, err, "`current`: expected 64 hex characters");
 }
 
 #[test]
@@ -1797,7 +1846,7 @@ fn a_previous_key_that_is_not_a_usable_p256_key_is_refused_at_start() {
     })
     .err()
     .expect("a changed key is refused");
-    refused_for_previous_key_file(name, err, "`pkcs8`: not a usable ECDSA P-256 private key");
+    proof_for_previous_key_file(name, err, "`pkcs8`: not a usable ECDSA P-256 private key");
 }
 
 #[test]
