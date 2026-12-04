@@ -357,6 +357,11 @@ A `fingerprint` of the wrong form and a `pkcs8` that is not a usable key gave `I
 An error for a PEM or a previous-key file that cannot be read quoted the input, which could be a
 private key. It now gives the kind of fault. Two error texts also changed their wording.
 
+### Fixed — `spec/THREAT-MODEL.md` agrees with the code *(2026-12-04)*
+
+The key exchange with the ring provider is X25519, secp256r1 and secp384r1, not X25519 only. The
+text also says correctly which keys nettls holds and what one stolen key allows.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python
