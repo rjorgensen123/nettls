@@ -65,6 +65,25 @@ def free_port() -> int:
     return p
 
 
+_rust_node_built = False
+
+
+def _build_rust_node() -> None:
+    """Build the Rust node once per session, so a build never counts inside the reply timeout."""
+    global _rust_node_built
+    if _rust_node_built:
+        return
+    build = subprocess.run(
+        ["cargo", "build", "-q", "--example", "ringnode",
+         "--manifest-path", str(ROOT / "Cargo.toml")],
+        capture_output=True,
+        text=True,
+    )
+    if build.returncode != 0:
+        raise AssertionError(f"the Rust node did not build:\n{build.stderr[-3000:]}")
+    _rust_node_built = True
+
+
 class NodeProcess:
     """A node as a subprocess, controlled with JSON lines on stdin."""
 
@@ -86,6 +105,8 @@ class NodeProcess:
                 "--manifest-path", str(ROOT / "Cargo.toml"), "--",
             ]
         )
+        if lang != "python":
+            _build_rust_node()
         self.p = subprocess.Popen(
             args + [name, str(port), str(neighbour_port), seed.hex()],
             stdin=subprocess.PIPE,
@@ -94,9 +115,15 @@ class NodeProcess:
             text=True,
             bufsize=1,
         )
-        ready = json.loads(self._read())
-        assert ready.get("ready") == name, ready
-        self.start_fp = ready["fp"]
+        # A node that does not come up is stopped here: the caller never gets
+        # this object, so nobody else could stop it.
+        try:
+            ready = json.loads(self._read())
+            assert ready.get("ready") == name, ready
+            self.start_fp = ready["fp"]
+        except BaseException:
+            self.kill()
+            raise
 
     # No command may be left hanging. A node that does not answer must give a
     # READABLE error, not a test that hangs until someone kills it.
@@ -152,20 +179,27 @@ def _build_ring(lang: list[str]) -> list[NodeProcess]:
     count = len(lang)
     ports = [free_port() for _ in range(count)]
     nodes = []
-    for i, (s, name) in enumerate(zip(lang, "abcdefghij")):
-        nodes.append(
-            NodeProcess(s, name, ports[i], ports[(i + 1) % count], bytes([i + 1] * 32))
-        )
-    # Wait until all are listening.
-    for nd in nodes:
-        for _ in range(200):
-            try:
-                socket.create_connection(("127.0.0.1", nd.port), timeout=0.5).close()
-                break
-            except OSError:
-                time.sleep(0.05)
-        else:
-            raise AssertionError(f"{nd.name} is not listening on {nd.port}")
+    # A ring that cannot be built stops the nodes already started: the caller
+    # never gets the list, so nobody else could stop them.
+    try:
+        for i, (s, name) in enumerate(zip(lang, "abcdefghij")):
+            nodes.append(
+                NodeProcess(s, name, ports[i], ports[(i + 1) % count], bytes([i + 1] * 32))
+            )
+        # Wait until all are listening.
+        for nd in nodes:
+            for _ in range(200):
+                try:
+                    socket.create_connection(("127.0.0.1", nd.port), timeout=0.5).close()
+                    break
+                except OSError:
+                    time.sleep(0.05)
+            else:
+                raise AssertionError(f"{nd.name} is not listening on {nd.port}")
+    except BaseException:
+        for nd in nodes:
+            nd.kill()
+        raise
     return nodes
 
 
