@@ -1,6 +1,6 @@
 # THREAT-MODEL (nettls) — post-quantum focus
 
-**Spec version:** 0.3 (2026-12-05) · **Applies from:** nettls 0.12.0
+**Spec version:** 0.4 (2026-12-05) · **Applies from:** nettls 0.12.0
 **Status:** the beginning of nettls' own specification, written with the post-quantum question
 as the focus. Everything else the full specification will cover is left for later, deliberately.
 Changes in 0.2: the post-quantum hybrid key exchange is adopted (§4) — the aws-lc-rs provider
@@ -9,6 +9,8 @@ X25519MLKEM768 first.
 Changes in 0.3: nothing is negotiated between nettls ends — by default the configs nettls
 builds allow TLS 1.3 with X25519MLKEM768 alone, and TLS 1.2 or a classical group only where the
 program's transport policy allows it (§4, §5).
+Changes in 0.4: krypto now carries the hybrid signature and HPKE with a hybrid KEM; nettls has
+not adopted either yet (§4).
 
 This document says what nettls is meant to withstand, so the design can be judged and not only
 the code. It stands on nettls alone and on public sources (References).
@@ -70,12 +72,14 @@ the caller hands in.
   pin is the fingerprint of the whole certificate. The two-signature rule guards against a
   stolen key, not against a CRQC: both keys it rests on can then be computed from the
   certificates. This needs a CRQC while the certificate is still accepted, so it is an attack
-  on connections made then, not on traffic recorded earlier. Post-quantum signatures
-  (ML-DSA/SLH-DSA) for the rotation protocol are a separate decision in krypto.
+  on connections made then, not on traffic recorded earlier. krypto carries a hybrid
+  signature (ML-DSA-65 with Ed25519) from 0.10; the rotation protocol does not use it yet,
+  because moving to it changes the format of every signed message.
 - **The sealed envelope is assembled in this crate today**: an ephemeral X25519 key against the
   recipient's long-term X25519 key, HKDF and an AEAD. Its post-quantum path is HPKE with a
-  hybrid KEM in krypto, which nettls adopts once krypto carries it. Until then its exposure is
-  that of X25519, and one computed recipient key opens every envelope sealed to it.
+  hybrid KEM, which krypto carries from 0.10 and nettls has not adopted yet. Until it has, the
+  envelope's exposure is that of X25519, and one computed recipient key opens every envelope
+  sealed to it.
 - **At rest, a locked file is argon2id and krypto's AEAD**, AEGIS-256 unless another is chosen:
   about 128 bits against Grover for the cipher, and no stronger than the password the key is
   derived from. Not the urgent exposure. Data at rest follows krypto's rule: the data names its

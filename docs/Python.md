@@ -227,7 +227,8 @@ process that runs it *(0.12.0)*.
 The rhythm is yours, as in Rust: nothing happens unless you call it. `announcer.acked` verifies the
 receipt before it strikes the peer *(0.12.0)*: it must be to this announcer, from `"peer"`, which
 must be one of the peers, signed with that peer's pinned Ed25519 key, which comes from krypto, as
-in Rust — `krypto_py.sign` in Python — and for the fingerprint announced. A refused receipt raises
+in Rust — `krypto_py.sign` in Python, where each Ed25519 call gives a `DeprecationWarning` —
+and for the fingerprint announced. A refused receipt raises
 `ProofInvalidError` and changes nothing, while a `peer` that is not a component name, or a
 fingerprint given to `Schedule.acked` that is not 64 lowercase hex characters, raises `ParamsError`
 *(0.12.0)*. A `Handled` from the peer counts as a receipt:

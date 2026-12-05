@@ -71,6 +71,8 @@ const FP_B: &str = "bb00112233445566778899aabbccddeeff00112233445566778899aabbcc
 const FP_C: &str = "cc00112233445566778899aabbccddeeff00112233445566778899aabbccddee";
 
 /// All the vectors, built from the canonical module.
+// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+#[allow(deprecated)]
 fn build() -> BTreeMap<String, Vector> {
     let mut v = BTreeMap::new();
 

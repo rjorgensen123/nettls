@@ -1164,6 +1164,8 @@ const MAX_STATE_FILE_LEN: usize = 1024 * 1024;
 /// Checks that `pkcs8` is an ECDSA P-256 private key krypto can sign with.
 /// When it is not, the error names `field` and gives krypto's reason, for the
 /// caller to put in its own error *(0.12.0)*.
+// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+#[allow(deprecated)]
 fn require_p256_key(pkcs8: &krypto::SecretBuf, field: &str) -> Result<(), String> {
     krypto::sign::ecdsa_p256_public(pkcs8)
         .map(|_| ())
@@ -1423,6 +1425,8 @@ mod tests {
 
     /// A receipt from `peer` to "gateway" for [`FP`], and the key pinned for
     /// `peer` that it verifies against.
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     pub(super) fn receipt(peer: &str) -> (Receipt, Vec<u8>) {
         let seed = krypto::SecretBuf::from_vec(vec![3u8; 32]).unwrap();
         let key = krypto::sign::ed25519_public(&seed).unwrap().to_vec();
@@ -1520,6 +1524,8 @@ mod tests {
         assert!(r.waiting_for().is_empty());
     }
 
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     #[test]
     fn a_valid_receipt_strikes_the_name_and_an_invalid_one_does_not() {
         // 0.12.0: the state machine verifies the receipt before it strikes.
@@ -4123,6 +4129,8 @@ mod bound_tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     #[test]
     fn a_clean_up_stopped_between_new_and_the_promise_is_finished_by_the_next_start() {
         // 0.12.0: `new/` is removed first; a switch that stops before the
@@ -4204,6 +4212,8 @@ mod bound_tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     #[cfg(unix)]
     #[test]
     fn a_failed_removal_of_new_after_a_switch_keeps_the_promise_for_the_next_start() {
@@ -4319,6 +4329,8 @@ mod bound_tests {
     }
 
     /// Acknowledges `announced` for "service", the one peer of [`announcer`].
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     fn ack(a: &Announcer, announced: &Announcement) {
         let seed = krypto::SecretBuf::from_vec(vec![3u8; 32]).unwrap();
         let key = krypto::sign::ed25519_public(&seed).unwrap().to_vec();
@@ -4971,6 +4983,8 @@ mod bound_tests {
         out
     }
 
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     #[test]
     fn a_next_rotation_time_beyond_i64_is_refused_before_the_gate_and_before_new_is_read() {
         let d = scratch("gate-order");
@@ -5127,6 +5141,8 @@ mod bound_tests {
         assert_eq!(readable_time(i64::MAX), "Unix 9223372036854775807");
     }
 
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     #[test]
     fn a_switch_to_a_certificate_not_valid_yet_is_refused_and_nothing_changes() {
         // `prepare` makes certificates valid from the system clock, so rcgen

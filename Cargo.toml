@@ -94,7 +94,8 @@ serde_json = "1"
 # `x25519-dalek` dependency here anymore — nettls implements no primitive of
 # its own, it owns formats (NETENV, the lockbox file, rotation proofs) and the
 # X.509/TLS domain.
-krypto = "0.9"
+# Exact: krypto's types are part of nettls' own API, and a release candidate may still change.
+krypto = "=0.10.0-rc2"
 
 # AEGIS-256 as a TLS 1.3 record AEAD — OUR OWN suite, a deliberate deviation
 # (0.8.3, see `src/aegis.rs`): rustls has no AEGIS and no 32-byte IV, so the
@@ -116,7 +117,7 @@ time = { version = "0.3", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 # The tests need SecretString to set a password on the Announcer.
-krypto = "0.9"
+krypto = "=0.10.0-rc2"
 # Only for the smoke test: a real TLS handshake over a real TCP socket.
 # Note `default-features = false` here too — tokio-rustls' default is
 # ["logging", "tls12", "aws_lc_rs"], and while aws_lc_rs is the provider we

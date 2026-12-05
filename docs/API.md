@@ -14,8 +14,8 @@ Everything returns `Result<_, TlsError>` where something can fail. The crate doe
 input.
 
 Some signatures name types from the `krypto` crate: `krypto::SecretBuf`, `krypto::SecretString`
-and `krypto::Alg`. They are the types of krypto 0.9 *(0.12.0)*, so a caller that names them
-depends on `krypto = "0.9"` itself.
+and `krypto::Alg`. They are the types of krypto 0.10 *(0.12.0)*, so a caller that names them
+depends on `krypto = "=0.10.0-rc2"` itself for now.
 
 Two normative rules bind whoever *changes* the surface:
 

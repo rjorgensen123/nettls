@@ -830,6 +830,8 @@ const PEER_SEED: [u8; 32] = [7; 32];
 
 /// A receipt from `peer` for `a`'s pending announcement, and the key pinned for
 /// `peer` that it verifies against.
+// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+#[allow(deprecated)]
 fn receipt_for(a: &nettls::announcer::Announcer, peer: &str) -> (Receipt, Vec<u8>) {
     let k = a.pending().unwrap().expect("an announcement is pending");
     let seed = krypto::SecretBuf::from_vec(PEER_SEED.to_vec()).expect("mlock");
@@ -838,6 +840,8 @@ fn receipt_for(a: &nettls::announcer::Announcer, peer: &str) -> (Receipt, Vec<u8
     (receipt, key)
 }
 
+// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+#[allow(deprecated)]
 #[test]
 fn an_acknowledgement_is_verified_before_the_name_is_struck() {
     // 0.12.0: `acked` and `acked_handled` take the message and verify it. A
@@ -1345,6 +1349,8 @@ fn empty_dir(name: &str) -> std::path::PathBuf {
     dir
 }
 
+// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+#[allow(deprecated)]
 #[test]
 fn a_name_outside_the_component_rule_is_refused_before_it_is_compared_or_shown() {
     // 0.12.0: the names the program gives are checked first; `Announcer::new`
@@ -1434,6 +1440,8 @@ fn a_name_outside_the_component_rule_is_refused_before_it_is_compared_or_shown()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+#[allow(deprecated)]
 #[test]
 fn a_fingerprint_outside_the_rule_is_refused_before_it_is_compared_or_shown() {
     // 0.12.0: 64 lowercase hex characters, by `require_fingerprint`;

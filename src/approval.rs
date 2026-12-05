@@ -69,6 +69,8 @@ pub struct Approval {
 
 impl Approval {
     /// Create and sign an approval.
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     pub fn new(
         peer: &str,
         fingerprint: &str,
@@ -118,6 +120,8 @@ impl Approval {
     /// from outside is the point of the `key_id` mechanism: if the operator one
     /// day moves from portal-attested to their own key, the lookup changes — not
     /// the message shape (§6.4).
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     pub fn verify(
         &self,
         expected_peer: &str,
@@ -295,6 +299,8 @@ mod tests {
         SecretBuf::from_vec(vec![5u8; 32]).unwrap()
     }
 
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     fn register() -> impl Fn(&str) -> Option<Vec<u8>> {
         move |id: &str| {
             if id == "portal" {
@@ -354,6 +360,8 @@ mod tests {
         g.verify("gateway", &r).expect("its own peer");
     }
 
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     #[test]
     fn an_operator_key_signs_only_approvals_by_its_operator() {
         // 0.12.0: `op:<name>` may sign only what names `<name>` as approver.

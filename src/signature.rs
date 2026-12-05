@@ -141,6 +141,8 @@ pub fn p256_public_key(cert_der: &[u8]) -> Result<Vec<u8>, TlsError> {
 /// The key is read with [`p256_public_key`], so the certificate must be
 /// exactly one certificate with a P-256 key *(0.12.0)*, of at most 1 MiB
 /// *(0.12.0)*.
+// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+#[allow(deprecated)]
 pub fn verify_p256(cert_der: &[u8], message: &[u8], signature: &[u8]) -> Result<(), TlsError> {
     let key = p256_public_key(cert_der)?;
     krypto::sign::ecdsa_p256_verify(&key, message, signature).map_err(|_| {
@@ -163,6 +165,8 @@ pub fn verify_p256(cert_der: &[u8], message: &[u8], signature: &[u8]) -> Result<
 ///
 /// **0.12.0:** a failure is [`TlsError::Sign`] with krypto's reason, which
 /// names the key or the message, whichever krypto refused.
+// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+#[allow(deprecated)]
 pub fn sign_p256(pkcs8: &krypto::SecretBuf, message: &[u8]) -> Result<Vec<u8>, TlsError> {
     krypto::sign::ecdsa_p256_sign(pkcs8, message)
         .map_err(|e| TlsError::Sign(format!("ECDSA P-256 signing failed: {e}")))
@@ -245,6 +249,8 @@ mod tests {
 
     // --- the two types must not be confusable ------------------------------- //
 
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     #[test]
     fn an_ed25519_signature_does_not_hold_as_p256() {
         let (der, _) = cert_and_pkcs8();

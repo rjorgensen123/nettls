@@ -440,6 +440,15 @@ directory must let the old one go first, and a copy of the process made by
 forking must not use the announcer. The hold is a lock on the directory itself:
 no file is added, and it ends with the process.
 
+### ⚠ Changed — nettls builds on krypto 0.10.0-rc2 *(2026-12-05)*
+
+The requirement is exact (`=0.10.0-rc2`) while krypto is a release candidate,
+so a program that names krypto's types must depend on the same version.
+Nothing new in it is used yet: the envelope and the signed messages are as
+before, and files written with krypto 0.9.1 open unchanged. krypto marks the
+Ed25519 and ECDSA P-256 functions that nettls signs with as deprecated; nettls
+keeps using them until its signed messages move to krypto's hybrid signature.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

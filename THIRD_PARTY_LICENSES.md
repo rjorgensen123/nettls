@@ -81,6 +81,8 @@ binding is built on the library, so what the library uses, the binding uses too)
 | inout | MIT OR Apache-2.0 | nettls and nettls-py |
 | itoa | MIT OR Apache-2.0 | nettls and nettls-py |
 | jobserver | MIT OR Apache-2.0 | tests and build only |
+| keccak | Apache-2.0 OR MIT | nettls and nettls-py |
+| kem | Apache-2.0 OR MIT | nettls and nettls-py |
 | krypto | MIT OR Apache-2.0 | nettls and nettls-py |
 | lazy_static | MIT OR Apache-2.0 | nettls and nettls-py |
 | libc | MIT OR Apache-2.0 | nettls and nettls-py |
@@ -88,6 +90,9 @@ binding is built on the library, so what the library uses, the binding uses too)
 | memchr | Unlicense OR MIT | nettls and nettls-py |
 | minimal-lexical | MIT/Apache-2.0 | nettls and nettls-py |
 | mio | MIT | tests and build only |
+| ml-dsa | Apache-2.0 OR MIT | nettls and nettls-py |
+| ml-kem | Apache-2.0 OR MIT | nettls and nettls-py |
+| module-lattice | Apache-2.0 OR MIT | nettls and nettls-py |
 | nom | MIT | nettls and nettls-py |
 | num-bigint | MIT OR Apache-2.0 | nettls and nettls-py |
 | num-conv | MIT OR Apache-2.0 | nettls and nettls-py |
@@ -134,11 +139,14 @@ binding is built on the library, so what the library uses, the binding uses too)
 | serde_json | MIT OR Apache-2.0 | nettls and nettls-py |
 | serdect | Apache-2.0 OR MIT | not built |
 | sha2 | MIT OR Apache-2.0 | nettls and nettls-py |
+| sha3 | MIT OR Apache-2.0 | nettls and nettls-py |
+| shake | MIT OR Apache-2.0 | nettls and nettls-py |
 | shlex | MIT OR Apache-2.0 | tests and build only |
 | signature | Apache-2.0 OR MIT | nettls and nettls-py |
 | socket2 | MIT OR Apache-2.0 | tests and build only |
 | softaes | MIT | nettls and nettls-py |
 | spki | Apache-2.0 OR MIT | nettls and nettls-py |
+| sponge-cursor | MIT OR Apache-2.0 | nettls and nettls-py |
 | subtle | BSD-3-Clause | nettls and nettls-py |
 | syn | MIT OR Apache-2.0 | nettls and nettls-py |
 | synstructure | MIT | nettls and nettls-py |
@@ -168,6 +176,7 @@ binding is built on the library, so what the library uses, the binding uses too)
 | windows_x86_64_gnullvm | MIT OR Apache-2.0 | nettls and nettls-py |
 | windows_x86_64_msvc | MIT OR Apache-2.0 | nettls and nettls-py |
 | wnaf | Apache-2.0 OR MIT | nettls and nettls-py |
+| x-wing | Apache-2.0 OR MIT | nettls and nettls-py |
 | x25519-dalek | BSD-3-Clause | nettls and nettls-py |
 | x509-parser | MIT OR Apache-2.0 | nettls and nettls-py |
 | yasna | MIT OR Apache-2.0 | nettls and nettls-py |

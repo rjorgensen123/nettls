@@ -309,6 +309,8 @@ fn copy_state(from: &Path, to: &Path) {
     }
 }
 
+// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+#[allow(deprecated)]
 #[test]
 fn corrupted_announcer_files_and_archive_never_panic() {
     let root = std::env::temp_dir().join(format!("nettls-corrupted-{}", std::process::id()));

@@ -1012,6 +1012,8 @@ pub struct Receipt {
 
 impl Receipt {
     /// Create and sign a receipt with the acker's Ed25519 seed.
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     pub fn new(
         acker: &str,
         announcer: &str,
@@ -1051,6 +1053,8 @@ impl Receipt {
     /// lowercase hex characters, by [`canonical::require_fingerprint`]; a
     /// value outside its rule is [`TlsError::Params`], and is not repeated
     /// *(0.12.0)*.
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     pub fn verify(
         &self,
         expected_acker: &str,
@@ -1140,6 +1144,8 @@ mod receipt_tests {
         SecretBuf::from_vec(vec![3u8; 32]).unwrap()
     }
 
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     fn public(s: &SecretBuf) -> Vec<u8> {
         krypto::sign::ed25519_public(s).unwrap().to_vec()
     }
@@ -1265,6 +1271,8 @@ pub struct Handled {
 
 impl Handled {
     /// Create and sign a handled message with the acker's Ed25519 seed.
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     pub fn new(
         acker: &str,
         announcer: &str,
@@ -1302,6 +1310,8 @@ impl Handled {
     /// `expected_acker` and `expected_new_fp` are checked by their rules
     /// before anything is compared, as [`Receipt::verify`] checks them
     /// *(0.12.0)*.
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     pub fn verify(
         &self,
         expected_acker: &str,
@@ -1391,6 +1401,8 @@ mod handled_tests {
         SecretBuf::from_vec(vec![3u8; 32]).unwrap()
     }
 
+    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+    #[allow(deprecated)]
     fn public(s: &SecretBuf) -> Vec<u8> {
         krypto::sign::ed25519_public(s).unwrap().to_vec()
     }
