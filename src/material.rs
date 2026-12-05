@@ -586,8 +586,9 @@ impl TlsMaterial {
         &self.key
     }
 
-    /// `ServerConfig` with TLS 1.3 + TLS 1.2, ALPN `h2, http/1.1`, and the
-    /// default transport policy (**AES-256-GCM only** — [`TransportPolicy`]).
+    /// `ServerConfig` with ALPN `h2, http/1.1` and the default transport
+    /// policy: **TLS 1.3, X25519MLKEM768 and AES-256-GCM, each alone**
+    /// ([`TransportPolicy`]) *(0.12.0)*.
     ///
     /// **The cipher is the consumer's choice, not rustls' list** (SPEC-nettls
     /// §6.0b, decided 2026-09-04). The default offers one AEAD, the one every
@@ -595,9 +596,11 @@ impl TlsMaterial {
     /// more, or something else, use [`TlsMaterial::server_config_with`]. Up to
     /// 0.8.2 this was ring's full list (nine suites, AES-128 included).
     ///
-    /// TLS 1.2 is included deliberately: without it, everything that is not
-    /// TLS 1.3 drops off, including older browsers we have promised to keep.
-    /// The policy covers both versions with the same AEAD.
+    /// The default is made for another nettls end: a peer without TLS 1.3 or
+    /// without the hybrid, such as an older browser, is refused. A server that
+    /// also answers such peers allows TLS 1.2 and the classical groups in its
+    /// policy ([`TransportPolicy::exactly`]) and uses
+    /// [`TlsMaterial::server_config_with`] *(0.12.0)*.
     ///
     /// [`TransportPolicy`]: crate::transport::TransportPolicy
     pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError> {
@@ -629,8 +632,8 @@ impl TlsMaterial {
         // `builder_with_provider`, NEVER `builder()`: that keeps the provider
         // choice local and explicit instead of depending on process-global
         // state that a transitive dependency may have broken.
-        let mut cfg = ServerConfig::builder_with_provider(transport.provider())
-            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        let mut cfg = ServerConfig::builder_with_provider(transport.provider()?)
+            .with_protocol_versions(&transport.protocol_versions())
             .map_err(|e| TlsError::Rustls(e.to_string()))?
             .with_no_client_auth()
             .with_single_cert(self.chain.clone(), self.key.clone_key())

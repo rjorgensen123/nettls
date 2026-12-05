@@ -202,7 +202,9 @@ fn nettls_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     provider::register(m)?;
     m.add_class::<resolver::RotatingResolver>()?;
     m.add_class::<transport::TransportCipher>()?;
+    m.add_class::<transport::TransportGroup>()?;
     m.add_class::<transport::TransportPolicy>()?;
+    m.add_class::<transport::TransportVersion>()?;
 
     submodule(m, "aegis", aegis::register)?;
     submodule(m, "announcement", announcement::register)?;

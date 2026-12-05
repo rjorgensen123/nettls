@@ -395,6 +395,17 @@ TLS version, key-exchange group or cipher suite: `NoCommonVersion`,
 sentence comes first in the `OSError` message. `Rejection` is now
 `#[non_exhaustive]`, so a `match` on it outside the crate needs a `_` arm.
 
+### ⚠ Changed — nothing is negotiated between nettls ends: TLS 1.3 and X25519MLKEM768 alone by default *(2026-12-05)*
+
+Every config nettls builds now allows TLS 1.3 with the X25519MLKEM768 hybrid
+and AES-256-GCM, each alone; a peer with only TLS 1.2 or without the hybrid is
+refused, and that includes every earlier nettls. A program that needs more,
+typically a server that also answers browsers, writes it with
+`TransportPolicy::exactly(versions, groups, ciphers)` (`TransportVersion`,
+`TransportGroup`; the same in Python) and passes it to a `*_with` builder; a
+policy that cannot work is refused when it is made. `spec/THREAT-MODEL.md` is
+at 0.3.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

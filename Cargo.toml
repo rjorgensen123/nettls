@@ -33,10 +33,12 @@ members = ["nettls-py"]
 # features.» That is why the 2026-07 attempt stranded.
 #
 # This crate deliberately picks the **aws-lc-rs** provider, with
-# `prefer-post-quantum`: TLS 1.3 key exchange then offers the X25519MLKEM768
-# hybrid (classical X25519 + ML-KEM-768) first, which is secure as long as
-# EITHER part holds. The provider that must never arrive through the
-# back door is therefore **ring**.
+# `prefer-post-quantum`: the provider then lists the X25519MLKEM768 hybrid
+# (classical X25519 + ML-KEM-768, secure as long as EITHER part holds) first.
+# That is the process provider `install_crypto_provider` installs, also for
+# other libraries; the configs nettls builds offer what their transport policy
+# allows, the hybrid alone by default. The provider that must never arrive
+# through the back door is therefore **ring**.
 #
 # The rules, which apply to the ENTIRE dependency tree of consuming services:
 #   1. `default-features = false` on rustls, tokio-rustls, rcgen — always.
@@ -53,8 +55,10 @@ members = ["nettls-py"]
 # Points 3 and 4 keep this crate correct EVEN IF a transitive dependency one day
 # pulls in a second provider. That is the whole reason the crate exists.
 rustls = { version = "0.23.43", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging", "prefer-post-quantum"] }
-# `tls12` is here ON PURPOSE: without it we lock out everything that is not
-# TLS 1.3. Looks like cleanup, is a compatibility regression.
+# `tls12` is here ON PURPOSE: the default transport policy allows TLS 1.3
+# only, and without the feature a program could not allow TLS 1.2 in its
+# policy for peers such as older browsers. Looks like cleanup, is a
+# compatibility regression.
 
 # Self-signed generation, on the aws-lc-rs backend. We use ECDSA P-256, not
 # RSA — the choice with the BEST backwards compatibility (IE11/Win7 has

@@ -106,8 +106,9 @@ impl RotatingResolver {
             .map_err(|_| TlsError::poisoned("the RotatingResolver lock"))
     }
 
-    /// `ServerConfig` with this resolver, TLS 1.3 + 1.2, ALPN `h2, http/1.1`
-    /// and the default transport policy (**AES-256-GCM only**, see
+    /// `ServerConfig` with this resolver, ALPN `h2, http/1.1` and the default
+    /// transport policy (**TLS 1.3, X25519MLKEM768 and AES-256-GCM, each
+    /// alone** *(0.12.0)*, see
     /// [`TransportPolicy`](crate::transport::TransportPolicy)). Build it
     /// **once**; it follows the rotations by itself.
     pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError> {
@@ -131,8 +132,8 @@ impl RotatingResolver {
         transport: &crate::transport::TransportPolicy,
     ) -> Result<Arc<ServerConfig>, TlsError> {
         crate::transport::check_alpn(alpn)?;
-        let mut cfg = ServerConfig::builder_with_provider(transport.provider())
-            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        let mut cfg = ServerConfig::builder_with_provider(transport.provider()?)
+            .with_protocol_versions(&transport.protocol_versions())
             .map_err(|e| TlsError::Rustls(e.to_string()))?
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(self.clone()));

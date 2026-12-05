@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The TLS channel's cipher — the consumer's choice, never negotiated away.
+//! The TLS channel's versions, key-exchange groups and cipher — the
+//! consumer's choice, never negotiated away.
 //!
 //! SPEC-nettls §6.0b: the algorithm choice applies "to everything, the traffic
 //! too". This module is where it reaches the transport. Three things are fixed
 //! by the spec's rules and enforced here:
 //!
 //! 1. **A default that needs no thought.** A consumer that says nothing gets
-//!    [`TransportPolicy::default`]: **AES-256-GCM only** — the one AEAD every
+//!    [`TransportPolicy::default`]: **TLS 1.3, the X25519MLKEM768 hybrid and
+//!    AES-256-GCM, each alone** *(0.12.0)*. Two nettls ends on the default
+//!    have nothing to negotiate. AES-256-GCM is the one AEAD every
 //!    party speaks (rustls, OpenSSL, every browser).
 //!    Decided 2026-09-04: AEGIS-256 is *available* in the transport as a
 //!    consumer choice, but not the default — see `aegis.rs` for why.
@@ -17,18 +20,22 @@
 //!    [`crate::pin::classify`] names both *(0.12.0)*).
 //!    There is no silent fallback and no renegotiation on the peer's word.
 //! 3. **Minimal.** The policy is a filter over the aws-lc-rs provider's
-//!    suites: a few dozen lines, and the default path costs one `Vec` per
-//!    config.
+//!    suites and key-exchange groups: a few dozen lines, and the default path
+//!    costs a few `Vec`s per config.
 //!
-//! One choice per cipher covers both protocol versions: TLS 1.3's suite and
-//! the TLS 1.2 ECDHE suites with the same AEAD, so keeping TLS 1.2 for older
-//! browsers does not reopen the door to a weaker AEAD.
+//! TLS 1.2 and the classical groups (X25519, secp256r1, secp384r1) are used
+//! only where the consumer's policy names them, typically a server that also
+//! answers browsers, and a policy that cannot work is refused when it is made
+//! ([`TransportPolicy::exactly`]) *(0.12.0)*. One choice per cipher covers
+//! both protocol versions: TLS 1.3's suite and the TLS 1.2 ECDHE suites with
+//! the same AEAD, so allowing TLS 1.2 for older browsers does not reopen the
+//! door to a weaker AEAD.
 
 use std::sync::Arc;
 
-use rustls::SupportedCipherSuite;
-use rustls::crypto::CryptoProvider;
 use rustls::crypto::aws_lc_rs::cipher_suite as provider_suites;
+use rustls::crypto::{CryptoProvider, SupportedKxGroup};
+use rustls::{NamedGroup, SupportedCipherSuite, SupportedProtocolVersion};
 
 use crate::error::TlsError;
 
@@ -81,14 +88,116 @@ impl TransportCipher {
             Self::Aegis256 => vec![crate::aegis::suite()],
         }
     }
+
+    /// Whether this choice has a suite for `version` *(0.12.0)*.
+    fn works_on(self, version: TransportVersion) -> bool {
+        self.suites()
+            .iter()
+            .any(|s| s.version() == version.rustls())
+    }
 }
 
-/// Which ciphers a TLS config offers, in order of preference.
+/// A TLS protocol version a config may use *(0.12.0)*.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TransportVersion {
+    /// TLS 1.3. **The default**, and the only version two nettls ends on the
+    /// default use.
+    Tls13,
+    /// TLS 1.2, for peers without TLS 1.3, such as older browsers. It needs a
+    /// classical key-exchange group and a cipher with a TLS 1.2 form in the
+    /// same policy.
+    Tls12,
+}
+
+impl TransportVersion {
+    /// The token for logs and status — stable, lowercase.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Tls13 => "tls13",
+            Self::Tls12 => "tls12",
+        }
+    }
+
+    fn rustls(self) -> &'static SupportedProtocolVersion {
+        match self {
+            Self::Tls13 => &rustls::version::TLS13,
+            Self::Tls12 => &rustls::version::TLS12,
+        }
+    }
+}
+
+/// A key-exchange group a config may use *(0.12.0)*.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TransportGroup {
+    /// X25519MLKEM768 — classical X25519 and ML-KEM-768 combined, secure as
+    /// long as either part holds. **The default.** TLS 1.3 only.
+    X25519Mlkem768,
+    /// X25519 — classical; TLS 1.3 and TLS 1.2.
+    X25519,
+    /// secp256r1 (P-256) — classical; TLS 1.3 and TLS 1.2.
+    Secp256r1,
+    /// secp384r1 (P-384) — classical; TLS 1.3 and TLS 1.2.
+    Secp384r1,
+}
+
+impl TransportGroup {
+    /// The token for logs and status — stable, lowercase.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::X25519Mlkem768 => "x25519mlkem768",
+            Self::X25519 => "x25519",
+            Self::Secp256r1 => "secp256r1",
+            Self::Secp384r1 => "secp384r1",
+        }
+    }
+
+    fn named_group(self) -> NamedGroup {
+        match self {
+            Self::X25519Mlkem768 => NamedGroup::X25519MLKEM768,
+            Self::X25519 => NamedGroup::X25519,
+            Self::Secp256r1 => NamedGroup::secp256r1,
+            Self::Secp384r1 => NamedGroup::secp384r1,
+        }
+    }
+
+    /// The provider's group by this name. A provider without it is
+    /// [`TlsError::Rustls`].
+    fn kx_group(
+        self,
+        provider: &CryptoProvider,
+    ) -> Result<&'static dyn SupportedKxGroup, TlsError> {
+        provider
+            .kx_groups
+            .iter()
+            .copied()
+            .find(|g| g.name() == self.named_group())
+            .ok_or_else(|| {
+                TlsError::Rustls(format!(
+                    "the aws-lc-rs provider has no {} key-exchange group",
+                    self.token()
+                ))
+            })
+    }
+}
+
+/// Which TLS versions, key-exchange groups and ciphers a TLS config allows.
 ///
 /// Built once, passed to the `*_with` config builders
 /// ([`TlsMaterial::server_config_with`], [`RotatingResolver::server_config_with`],
 /// [`pinned_client_config_with`], [`Trust::client_config_with`]). The builders
-/// without a policy use [`TransportPolicy::default`].
+/// without a policy use [`TransportPolicy::default`]: TLS 1.3, X25519MLKEM768
+/// and AES-256-GCM *(0.12.0)*.
+///
+/// The orders mean different things *(0.12.0)*. Ciphers: a server picks the
+/// first in its own list the client also offers. Groups: a client sends its key
+/// share for the first group in its list, and an X25519 share as well when that
+/// group is X25519MLKEM768 and X25519 is also in the list; a server takes the
+/// first group in the client's list that it allows, so a server's group order
+/// has no effect.
+/// Versions: TLS 1.3 is used whenever both ends allow it, whatever order the
+/// list is written in.
 ///
 /// [`TlsMaterial::server_config_with`]: crate::material::TlsMaterial::server_config_with
 /// [`RotatingResolver::server_config_with`]: crate::resolver::RotatingResolver::server_config_with
@@ -96,45 +205,124 @@ impl TransportCipher {
 /// [`Trust::client_config_with`]: crate::generations::Trust::client_config_with
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransportPolicy {
+    versions: Vec<TransportVersion>,
+    groups: Vec<TransportGroup>,
     ciphers: Vec<TransportCipher>,
 }
 
 impl Default for TransportPolicy {
-    /// **AES-256-GCM only.** The choice that needs no thought and works
-    /// against every peer we have.
+    /// **TLS 1.3, X25519MLKEM768 and AES-256-GCM, each alone** *(0.12.0)*.
+    /// The choice that needs no thought between two nettls ends.
     fn default() -> Self {
         Self::only(TransportCipher::Aes256Gcm)
     }
 }
 
 impl TransportPolicy {
-    /// Exactly one cipher.
+    /// Exactly one cipher, on TLS 1.3 with X25519MLKEM768 *(0.12.0)*.
     pub fn only(cipher: TransportCipher) -> Self {
         Self {
+            versions: vec![TransportVersion::Tls13],
+            groups: vec![TransportGroup::X25519Mlkem768],
             ciphers: vec![cipher],
         }
     }
 
-    /// The consumer's list, in the consumer's order. Empty lists and repeated
-    /// entries are rejected — a policy says exactly what it means, once.
+    /// The consumer's ciphers, in the consumer's order, on TLS 1.3 with
+    /// X25519MLKEM768 *(0.12.0)*. Empty lists and repeated entries are
+    /// rejected — a policy says exactly what it means, once.
     pub fn new(ciphers: &[TransportCipher]) -> Result<Self, TlsError> {
-        if ciphers.is_empty() {
-            return Err(TlsError::Params(
-                "a transport policy must name at least one cipher — there is no \"no encryption\""
-                    .into(),
-            ));
+        check_list("cipher", NO_CIPHER, ciphers, |c| c.token())?;
+        Ok(Self {
+            ciphers: ciphers.to_vec(),
+            ..Self::default()
+        })
+    }
+
+    /// The consumer's TLS versions, key-exchange groups and ciphers, each in
+    /// the consumer's order; the order of the versions has no effect
+    /// *(0.12.0)*. This is how a program allows TLS 1.2 or the classical
+    /// groups, typically for a server that also answers browsers.
+    ///
+    /// Refused with [`TlsError::Params`]: an empty list or a repeated entry,
+    /// TLS 1.2 without a classical group or without a cipher that has a
+    /// TLS 1.2 form, and X25519MLKEM768 or AEGIS-256 when TLS 1.3 is not
+    /// allowed. A policy is refused here, when it is made, rather than in a
+    /// handshake. A group the aws-lc-rs provider lacks is [`TlsError::Rustls`];
+    /// the provider carries all four.
+    pub fn exactly(
+        versions: &[TransportVersion],
+        groups: &[TransportGroup],
+        ciphers: &[TransportCipher],
+    ) -> Result<Self, TlsError> {
+        check_list("TLS version", "", versions, |v| v.token())?;
+        check_list("key-exchange group", "", groups, |g| g.token())?;
+        check_list("cipher", NO_CIPHER, ciphers, |c| c.token())?;
+
+        let base = crate::provider::provider();
+        let kx_groups = groups
+            .iter()
+            .map(|g| g.kx_group(&base).map(|kx| (*g, kx)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let group_works_on = |kx: &dyn SupportedKxGroup, v: TransportVersion| {
+            kx.usable_for_version(v.rustls().version)
+        };
+
+        if versions.contains(&TransportVersion::Tls12) {
+            if !kx_groups
+                .iter()
+                .any(|(_, kx)| group_works_on(*kx, TransportVersion::Tls12))
+            {
+                return Err(TlsError::Params(
+                    "TLS 1.2 is allowed, but no key-exchange group in the policy works on \
+                     TLS 1.2 — add x25519, secp256r1 or secp384r1"
+                        .into(),
+                ));
+            }
+            if !ciphers.iter().any(|c| c.works_on(TransportVersion::Tls12)) {
+                return Err(TlsError::Params(
+                    "TLS 1.2 is allowed, but no cipher in the policy works on TLS 1.2 — add \
+                     aes256gcm or chacha20poly1305"
+                        .into(),
+                ));
+            }
         }
-        for (i, c) in ciphers.iter().enumerate() {
-            if ciphers[..i].contains(c) {
+        if !versions.contains(&TransportVersion::Tls13) {
+            if let Some((g, _)) = kx_groups
+                .iter()
+                .find(|(_, kx)| !versions.iter().any(|v| group_works_on(*kx, *v)))
+            {
                 return Err(TlsError::Params(format!(
-                    "a transport policy names each cipher once — {} is repeated",
+                    "{} works on TLS 1.3 only, and the policy does not allow TLS 1.3",
+                    g.token()
+                )));
+            }
+            if let Some(c) = ciphers
+                .iter()
+                .find(|c| !versions.iter().any(|v| c.works_on(*v)))
+            {
+                return Err(TlsError::Params(format!(
+                    "{} works on TLS 1.3 only, and the policy does not allow TLS 1.3",
                     c.token()
                 )));
             }
         }
+
         Ok(Self {
+            versions: versions.to_vec(),
+            groups: groups.to_vec(),
             ciphers: ciphers.to_vec(),
         })
+    }
+
+    /// The TLS versions, as written *(0.12.0)*. Their order has no effect.
+    pub fn versions(&self) -> &[TransportVersion] {
+        &self.versions
+    }
+
+    /// The key-exchange groups, in preference order *(0.12.0)*.
+    pub fn groups(&self) -> &[TransportGroup] {
+        &self.groups
     }
 
     /// The ciphers, in preference order.
@@ -142,22 +330,66 @@ impl TransportPolicy {
         &self.ciphers
     }
 
-    /// The aws-lc-rs provider narrowed to this policy's suites, in this order.
-    /// Everything else in the provider (key exchange — including the
-    /// X25519MLKEM768 hybrid the `prefer-post-quantum` feature puts first —
-    /// signature verification, randomness, key loading) is unchanged.
-    pub(crate) fn provider(&self) -> Arc<CryptoProvider> {
+    /// The versions as rustls takes them, for `with_protocol_versions`
+    /// *(0.12.0)*.
+    pub(crate) fn protocol_versions(&self) -> Vec<&'static SupportedProtocolVersion> {
+        self.versions.iter().map(|v| v.rustls()).collect()
+    }
+
+    /// The aws-lc-rs provider narrowed to this policy: its suites for the
+    /// allowed versions and its groups, each in the policy's order *(0.12.0)*.
+    /// Everything else in the provider (signature verification, randomness,
+    /// key loading) is unchanged. A group the provider lacks is
+    /// [`TlsError::Rustls`]; [`TransportPolicy::exactly`] refuses such a policy
+    /// first, so here it only guards against a change of provider.
+    pub(crate) fn provider(&self) -> Result<Arc<CryptoProvider>, TlsError> {
         let base = crate::provider::provider();
+        let versions = self.protocol_versions();
         let cipher_suites = self
             .ciphers
             .iter()
             .flat_map(|c| c.suites())
+            .filter(|s| versions.contains(&s.version()))
             .collect::<Vec<_>>();
-        Arc::new(CryptoProvider {
+        let kx_groups = self
+            .groups
+            .iter()
+            .map(|g| g.kx_group(&base))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Arc::new(CryptoProvider {
             cipher_suites,
+            kx_groups,
             ..(*base).clone()
-        })
+        }))
     }
+}
+
+/// What follows the refusal of an empty cipher list.
+const NO_CIPHER: &str = " — there is no \"no encryption\"";
+
+/// Refuses an empty list or a repeated entry in one of a policy's lists, with
+/// [`TlsError::Params`] naming the kind of entry; `why` follows the text for
+/// an empty list.
+fn check_list<T: PartialEq + Copy>(
+    kind: &str,
+    why: &str,
+    list: &[T],
+    token: impl Fn(T) -> &'static str,
+) -> Result<(), TlsError> {
+    if list.is_empty() {
+        return Err(TlsError::Params(format!(
+            "a transport policy must name at least one {kind}{why}"
+        )));
+    }
+    for (i, entry) in list.iter().enumerate() {
+        if list[..i].contains(entry) {
+            return Err(TlsError::Params(format!(
+                "a transport policy names each {kind} once — {} is repeated",
+                token(*entry)
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The most entries an ALPN list given to a config builder may hold
@@ -244,12 +476,99 @@ mod tests {
         }
     }
 
+    /// Asserts a refusal: `Params`, with `text` in the message.
+    fn refused(policy: Result<TransportPolicy, TlsError>, text: &str) {
+        let err = policy.expect_err(text);
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(err.to_string().contains(text), "{err}");
+    }
+
     #[test]
     fn empty_and_repeated_are_rejected() {
+        use TransportCipher::Aes256Gcm as Aes;
+        use TransportGroup::X25519Mlkem768 as Hybrid;
+        use TransportVersion::Tls13;
         assert!(TransportPolicy::new(&[]).is_err());
         assert!(
             TransportPolicy::new(&[TransportCipher::Aes256Gcm, TransportCipher::Aes256Gcm])
                 .is_err()
         );
+        let exactly = TransportPolicy::exactly;
+        refused(
+            exactly(&[], &[Hybrid], &[Aes]),
+            "a transport policy must name at least one TLS version",
+        );
+        refused(
+            exactly(&[Tls13, Tls13], &[Hybrid], &[Aes]),
+            "a transport policy names each TLS version once — tls13 is repeated",
+        );
+        refused(
+            exactly(&[Tls13], &[], &[Aes]),
+            "a transport policy must name at least one key-exchange group",
+        );
+        refused(
+            exactly(&[Tls13], &[Hybrid, Hybrid], &[Aes]),
+            "a transport policy names each key-exchange group once — x25519mlkem768 is repeated",
+        );
+        refused(
+            exactly(&[Tls13], &[Hybrid], &[]),
+            "a transport policy must name at least one cipher — there is no \"no encryption\"",
+        );
+    }
+
+    #[test]
+    fn the_default_only_and_new_are_tls13_and_the_hybrid() {
+        use TransportCipher::{Aegis256, Aes256Gcm, ChaCha20Poly1305};
+        for policy in [
+            TransportPolicy::default(),
+            TransportPolicy::only(Aegis256),
+            TransportPolicy::new(&[ChaCha20Poly1305, Aes256Gcm]).unwrap(),
+        ] {
+            assert_eq!(policy.versions(), [TransportVersion::Tls13], "{policy:?}");
+            assert_eq!(
+                policy.groups(),
+                [TransportGroup::X25519Mlkem768],
+                "{policy:?}"
+            );
+        }
+        assert_eq!(TransportPolicy::default().ciphers(), [Aes256Gcm]);
+    }
+
+    #[test]
+    fn a_policy_that_cannot_work_is_refused() {
+        use TransportCipher::{Aegis256, Aes256Gcm};
+        use TransportGroup::{X25519, X25519Mlkem768};
+        use TransportVersion::{Tls12, Tls13};
+        let exactly = TransportPolicy::exactly;
+        let no_group = "TLS 1.2 is allowed, but no key-exchange group in the policy works on \
+                        TLS 1.2 — add x25519, secp256r1 or secp384r1";
+        let no_cipher = "TLS 1.2 is allowed, but no cipher in the policy works on TLS 1.2 — add \
+                         aes256gcm or chacha20poly1305";
+        refused(exactly(&[Tls12], &[X25519Mlkem768], &[Aes256Gcm]), no_group);
+        refused(
+            exactly(&[Tls13, Tls12], &[X25519Mlkem768], &[Aes256Gcm]),
+            no_group,
+        );
+        refused(exactly(&[Tls12], &[X25519], &[Aegis256]), no_cipher);
+        refused(exactly(&[Tls13, Tls12], &[X25519], &[Aegis256]), no_cipher);
+        refused(
+            exactly(&[Tls12], &[X25519Mlkem768, X25519], &[Aes256Gcm]),
+            "x25519mlkem768 works on TLS 1.3 only, and the policy does not allow TLS 1.3",
+        );
+        refused(
+            exactly(&[Tls12], &[X25519], &[Aegis256, Aes256Gcm]),
+            "aegis256 works on TLS 1.3 only, and the policy does not allow TLS 1.3",
+        );
+
+        // What can work is accepted, TLS 1.2 alone and either version order
+        // included; the versions are kept as written.
+        exactly(&[Tls12], &[X25519], &[Aes256Gcm]).unwrap();
+        let wide = exactly(
+            &[Tls12, Tls13],
+            &[X25519Mlkem768, X25519],
+            &[Aegis256, Aes256Gcm],
+        )
+        .unwrap();
+        assert_eq!(wide.versions(), [Tls12, Tls13]);
     }
 }

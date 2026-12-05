@@ -437,6 +437,22 @@ def test_a_broken_pin_is_an_error():
         nettls.pinned_client_config("")
 
 
+def test_transport_policy_exactly_getters_and_refusal():
+    # 0.12.0: the default is TLS 1.3 with the hybrid; a program writes more.
+    v, g, c = nettls.TransportVersion, nettls.TransportGroup, nettls.TransportCipher
+    default = nettls.TransportPolicy()
+    assert default.versions() == [v.Tls13]
+    assert default.groups() == [g.X25519Mlkem768]
+    assert default.ciphers() == [c.Aes256Gcm]
+    wider = nettls.TransportPolicy.exactly(
+        [v.Tls13, v.Tls12], [g.X25519Mlkem768, g.X25519], [c.Aes256Gcm]
+    )
+    assert wider.versions() == [v.Tls13, v.Tls12]
+    assert wider.groups() == [g.X25519Mlkem768, g.X25519]
+    with pytest.raises(nettls.ParamsError, match="no key-exchange group in the policy works on TLS 1.2"):
+        nettls.TransportPolicy.exactly([v.Tls12], [g.X25519Mlkem768], [c.Aes256Gcm])
+
+
 # --------------------------------------------------------------------------- #
 # The schedule: alarm, retries and the countdown (M-7c, M-7d, M-7e)
 # --------------------------------------------------------------------------- #

@@ -139,7 +139,7 @@ pub mod provider;
 pub mod resolver;
 pub mod signature;
 pub mod status;
-pub mod transport; // 0.8.3: the TLS channel's cipher — the consumer's choice (§6.0b)
+pub mod transport; // 0.8.3: the TLS channel's cipher, and its versions and key-exchange groups (0.12.0) — the consumer's choice (§6.0b)
 
 mod fingerprint;
 pub mod pem; // pub since 0.8.1: PEM building is TLS domain and lives here
@@ -157,7 +157,7 @@ pub use pin::{
 };
 pub use provider::{install_crypto_provider, provider};
 pub use resolver::RotatingResolver;
-pub use transport::{TransportCipher, TransportPolicy};
+pub use transport::{TransportCipher, TransportGroup, TransportPolicy, TransportVersion};
 
 /// Re-export, so consumers can name rustls types without listing `rustls`
 /// themselves — and thus without risking a line of their own with wrong features.

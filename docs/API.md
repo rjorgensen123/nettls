@@ -60,7 +60,8 @@ pub fn provider() -> Arc<rustls::crypto::CryptoProvider>;
 Re-exported from the root: `TlsMaterial`, `CertSource`, `SelfSignedParams`, `CertOrigin`,
 `is_valid_san`, `CERT_FILE`, `KEY_FILE`, `MAX_VALID_DAYS`, `RotatingResolver`, `TlsError`,
 `pinned_client_config`, `pinned_client_config_with_alpn`, `pinned_client_config_with`,
-`cert_fingerprint_sha256`, `TransportCipher`, `TransportPolicy` *(0.8.3)*, `Expiry`,
+`cert_fingerprint_sha256`, `TransportCipher`, `TransportPolicy` *(0.8.3)*, `TransportVersion`,
+`TransportGroup` *(0.12.0)*, `Expiry`,
 `unverified_client_config`, `unverified_client_config_with` *(0.11.0)*.
 
 `pub use rustls` — so you do not have to list rustls as a dependency just for the types (and
@@ -91,7 +92,7 @@ capital letters `A`–`Z`, digits and single spaces, with no space first or last
 
 | Traits | Types |
 |---|---|
-| `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` | `CertOrigin`, `Received`, `Drift`; `Rejection` with `Display` *(0.12.0)*; `Expiry` with `Default`; `TransportCipher` with `Hash`; `Level`, `PeerState` with `Serialize`; `Mode` with `Serialize`, `Deserialize` and `Display` (`pinning`, `rolling`) |
+| `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` | `CertOrigin`, `Received`, `Drift`; `Rejection` with `Display` *(0.12.0)*; `Expiry` with `Default`; `TransportCipher`, `TransportVersion`, `TransportGroup` with `Hash`; `Level`, `PeerState` with `Serialize`; `Mode` with `Serialize`, `Deserialize` and `Display` (`pinning`, `rolling`) |
 | `Debug`, `Clone`, `PartialEq`, `Eq` | `Generations`, `TransportPolicy` (with `Default`), `Announcement`, `Receipt`, `Handled`, `Approval`, `Recognition`, `ChainState`, `Status`, `ModeCheck`, `Deviation`, `FallToMode1`, `OwnTrio` |
 | `Debug`, `Clone`, `Serialize`, `Deserialize` | `AnnouncementJson`, `ReceiptJson`, `HandledJson`, `ApprovalJson`, `IdentityJson`, `SupportStatement` |
 | `Debug`, `Clone`, `Serialize` | `PeerReport`, `IdentityReport`, `RotationReport`, `Report`, `Summary` |
@@ -199,7 +200,7 @@ impl TlsMaterial {
 
     // use
     pub fn certified_key(&self) -> Result<Arc<rustls::sign::CertifiedKey>, TlsError>;
-    pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError>;   // TLS 1.3+1.2, ALPN h2+http/1.1
+    pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError>;   // default transport policy, ALPN h2+http/1.1
     pub fn server_config_with_alpn(&self, alpn: &[Vec<u8>]) -> Result<Arc<ServerConfig>, TlsError>;
     pub fn server_config_with(&self, alpn: &[Vec<u8>], transport: &TransportPolicy)
         -> Result<Arc<ServerConfig>, TlsError>;                           // 0.8.3 — see `transport`
@@ -360,7 +361,7 @@ ALPN off in every config builder that takes one. Every call that takes an ALPN l
 `TlsConnection.client` in Python, takes at most 16 entries of 1 to 255 bytes each; any other list is
 `Params` *(0.12.0)*.
 
-### `transport` — the channel's cipher is the consumer's choice *(new in 0.8.3)*
+### `transport` — the channel's versions, groups and cipher are the consumer's choice *(new in 0.8.3; versions and groups 0.12.0)*
 
 The same principle as the at-rest cipher menu — the crate offers, the consumer chooses —
 applied to the TLS channel itself. Every config builder has a `*_with`
@@ -371,15 +372,44 @@ variant taking a `TransportPolicy`; the builders without one use `TransportPolic
 pub enum TransportCipher { Aes256Gcm, ChaCha20Poly1305, Aegis256 }   // wire names: TLS has ChaCha20, not XChaCha20
 impl TransportCipher { pub fn token(self) -> &'static str; }   // "aes256gcm" · "chacha20poly1305" · "aegis256"
 
-pub struct TransportPolicy { .. }                             // Default = AES-256-GCM only
+#[non_exhaustive]
+pub enum TransportVersion { Tls13, Tls12 }                                  // 0.12.0
+impl TransportVersion { pub fn token(self) -> &'static str; }   // "tls13" · "tls12"
+
+#[non_exhaustive]
+pub enum TransportGroup { X25519Mlkem768, X25519, Secp256r1, Secp384r1 }    // 0.12.0
+impl TransportGroup { pub fn token(self) -> &'static str; }   // "x25519mlkem768" · "x25519" · "secp256r1" · "secp384r1"
+
+pub struct TransportPolicy { .. }   // Default = TLS 1.3, X25519MLKEM768, AES-256-GCM, each alone (0.12.0)
 impl TransportPolicy {
-    pub fn only(cipher: TransportCipher) -> Self;
-    pub fn new(ciphers: &[TransportCipher]) -> Result<Self, TlsError>;   // consumer's order; empty/repeated → Params
+    pub fn only(cipher: TransportCipher) -> Self;                             // on TLS 1.3 with X25519MLKEM768 (0.12.0)
+    pub fn new(ciphers: &[TransportCipher]) -> Result<Self, TlsError>;   // consumer's order; empty/repeated → Params; TLS 1.3 with X25519MLKEM768 (0.12.0)
+    pub fn exactly(versions: &[TransportVersion], groups: &[TransportGroup],
+                   ciphers: &[TransportCipher]) -> Result<Self, TlsError>;     // 0.12.0
+    pub fn versions(&self) -> &[TransportVersion];                           // 0.12.0, as written
+    pub fn groups(&self) -> &[TransportGroup];                               // 0.12.0
     pub fn ciphers(&self) -> &[TransportCipher];
 }
 ```
 
-- **Default: AES-256-GCM only** (decided 2026-09-04) — the one AEAD every party in the
+- **Between nettls ends nothing is negotiated** *(0.12.0)*. The default is **TLS 1.3 with
+  X25519MLKEM768 alone and AES-256-GCM alone**, so two nettls ends on the default have one
+  choice each and nothing to agree on. Anything wider is what the program has written in its
+  policy with `exactly`: TLS 1.2 and the classical groups, typically for a server that also
+  answers browsers, and the other ciphers. A peer without TLS 1.3 or without the hybrid is
+  refused by the default: `classify` gives `NoCommonVersion` or `NoCommonGroup` on the end that
+  found it and `ProtocolVersionAlert` or `HandshakeFailureAlert` on the other.
+- **A policy that cannot work is refused when it is made** *(0.12.0)*, with `Params`: an empty
+  list or a repeated entry in any of the three; TLS 1.2 without a classical group, or without a
+  cipher that has a TLS 1.2 form (`Aes256Gcm`, `ChaCha20Poly1305`); `X25519Mlkem768` or
+  `Aegis256` when TLS 1.3 is not allowed, since both are TLS 1.3 only. TLS 1.2 alone is allowed.
+- **What the orders mean** *(0.12.0)*. Groups: a client sends its key share for the first group in
+  its list, and an X25519 share as well when that group is `X25519Mlkem768` and `X25519` is also in
+  the list; a server takes the first group in the client's list that it allows, so a server's
+  group order has no effect and a client that puts a classical group first ends on it against a
+  server that allows it. Versions: TLS 1.3 is used whenever both ends allow it, whatever order
+  the list is written in. A config carries only the suites of its ciphers for its versions.
+- **AES-256-GCM, the default cipher** (decided 2026-09-04) — the one AEAD every party in the
   party speaks: rustls, OpenSSL, every browser since 2014. Up to 0.8.2 the configs
   offered ring's full list (nine suites, AES-128 included); that list is gone.
 - **The consumer's list, in the consumer's order.** rustls picks the first suite in *our* list
@@ -388,8 +418,9 @@ impl TransportPolicy {
   client-side; `classify` gives `NoCommonCipherSuite` and `HandshakeFailureAlert` *(0.12.0)*). No
   fallback, no renegotiation on the peer's word. Widening a server policy
   never breaks a default client: keep `Aes256Gcm` in the list.
-- One choice covers **both protocol versions** — the TLS 1.3 suite and the TLS 1.2 ECDHE pair
-  with the same AEAD — so keeping TLS 1.2 for older browsers does not reopen a weaker AEAD.
+- One choice covers **both protocol versions** when the policy allows TLS 1.2 — the TLS 1.3 suite
+  and the TLS 1.2 ECDHE pair with the same AEAD — so allowing TLS 1.2 for older browsers does not
+  reopen a weaker AEAD.
 - AEGIS-256 in the transport is the third choice, built as a deliberate deviation — see
   `aegis` below. The process-global provider (`install_crypto_provider`, for *other*
   libraries in the process) is the aws-lc-rs full default and is not touched by a policy.
@@ -1529,7 +1560,7 @@ How the Rust forms read in Python:
 | `Result<T, TlsError>` | `T`, or an exception |
 | `TlsError::Pem`, `TlsError::Params`, … | `PemError`, `ParamsError`, …, all subclasses of `TlsError`, also in `nettls_py.error`. `IoError` has no `path` or `detail` attribute; its message carries them. `TlsError` derives from `Exception`, so `IoError` is not an `OSError`. `RustlsError` is also raised when rustls refuses to start a connection (`Stream`, `TlsConnection`), and `ParamsError` when nettls returns an enum value the binding does not know |
 | `Mode::Rolling`, `ChainState::Idle { attempt_at }`, … | `Mode.Rolling`, `ChainState.Idle(attempt_at=…)`, … — enums with data too |
-| A plain enum: `Alg`, `CertOrigin`, `Drift`, `Expiry`, `Level`, `Mode`, `PeerState`, `Received`, `TransportCipher` | `int()` is the variant's position from 0, and the variant equals that `int`; hashable; `repr()` is `Class.Variant`; `str(Mode.Rolling)` is `"rolling"` |
+| A plain enum: `Alg`, `CertOrigin`, `Drift`, `Expiry`, `Level`, `Mode`, `PeerState`, `Received`, `TransportCipher`, `TransportGroup`, `TransportVersion` | `int()` is the variant's position from 0, and the variant equals that `int`; hashable; `repr()` is `Class.Variant`; `str(Mode.Rolling)` is `"rolling"` |
 | An enum variant with data | Read-only attributes: a named field by its name, a tuple field as `._0` or `[0]` (`ModeCheck.Agree`, `Deviation.InvalidSignature`, `Recognition.Operator`, `Recognition.Schedule`) |
 | A set (`ChainState::Announced`'s `waiting_for`) | A sorted `list`. `==` compares the list as it stands: a `ChainState.Announced` a program builds itself with the names in another order, or with a name twice, is not equal to the one nettls gives |
 | A struct's `pub` fields | Attributes. `SelfSignedParams::valid_days` is both a field and a builder in Rust; in Python it is the field. Read-only: `OwnMaterial.previous` and `.current` (`current` is `(fingerprint, bytes)`, the key a copy, and `previous` the same or `None`; both raise `ValueError` once the `OwnMaterial` has been given to an `Announcer`), `Report.version`, `Summary.version`. Reading an attribute that holds a list or an object gives a copy (`Context.keys`, a function, is given as it is): changing the copy changes nothing; assign the attribute |

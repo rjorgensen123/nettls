@@ -437,7 +437,9 @@ _CERTIFICATE = (
     "the certificate shown is the ServerConfig's "
     "(TlsMaterial.server_config, RotatingResolver.server_config)"
 )
-_CIPHERS = "the cipher suites are the config's TransportPolicy, and the rest is fixed by nettls"
+_TRANSPORT_POLICY = (
+    "the TLS versions, key-exchange groups and cipher suites are the config's TransportPolicy"
+)
 _UNUSED = "no connection uses the OpenSSL context inside this object"
 
 # What would configure the unused OpenSSL context, and where the setting
@@ -447,17 +449,17 @@ _REFUSED_METHODS = {
     "load_verify_locations": _TRUST,
     "load_default_certs": _TRUST,
     "set_default_verify_paths": _TRUST,
-    "set_ciphers": _CIPHERS,
-    "set_ecdh_curve": _CIPHERS,
-    "load_dh_params": _CIPHERS,
+    "set_ciphers": _TRANSPORT_POLICY,
+    "set_ecdh_curve": _TRANSPORT_POLICY,
+    "load_dh_params": _TRANSPORT_POLICY,
     "set_servername_callback": _CERTIFICATE,
 }
 _REFUSED_ATTRIBUTES = {
     "verify_mode": _TRUST,
     "check_hostname": _TRUST,
     "verify_flags": _TRUST,
-    "minimum_version": _CIPHERS,
-    "maximum_version": _CIPHERS,
+    "minimum_version": _TRANSPORT_POLICY,
+    "maximum_version": _TRANSPORT_POLICY,
     "sni_callback": _CERTIFICATE,
     "options": _UNUSED,
     "post_handshake_auth": _UNUSED,

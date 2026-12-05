@@ -1,11 +1,14 @@
 # THREAT-MODEL (nettls) — post-quantum focus
 
-**Spec version:** 0.2 (2026-12-04) · **Applies from:** nettls 0.12.0
+**Spec version:** 0.3 (2026-12-05) · **Applies from:** nettls 0.12.0
 **Status:** the beginning of nettls' own specification, written with the post-quantum question
 as the focus. Everything else the full specification will cover is left for later, deliberately.
 Changes in 0.2: the post-quantum hybrid key exchange is adopted (§4) — the aws-lc-rs provider
 with rustls' `prefer-post-quantum` feature is now the crate's provider, so TLS 1.3 offers
 X25519MLKEM768 first.
+Changes in 0.3: nothing is negotiated between nettls ends — by default the configs nettls
+builds allow TLS 1.3 with X25519MLKEM768 alone, and TLS 1.2 or a classical group only where the
+program's transport policy allows it (§4, §5).
 
 This document says what nettls is meant to withstand, so the design can be judged and not only
 the code. It stands on nettls alone and on public sources (References).
@@ -50,16 +53,16 @@ the caller hands in.
   accepts does. Rotation, and expiry where the client checks dates, limit how long a stolen key
   works, and the two signatures keep one stolen key from moving the identity forward once the
   receiver holds a previous certificate (N4).
-- **Against N1/N3 on the channel, the promise is the hybrid.** The provider is aws-lc-rs built
-  with rustls' `prefer-post-quantum` feature, so TLS 1.3 offers the **X25519MLKEM768** group
-  first: classical X25519 and ML-KEM-768 combined, secure as long as *either* part holds. A
-  CRQC running Shor breaks the X25519 half, not the ML-KEM-768 half, so traffic recorded from a
-  connection that used the hybrid stays confidential. Both ends of a nettls channel offer it,
-  and a test in the crate asserts that it is the first group. A peer that does not speak the
-  hybrid gets one of the classical groups (X25519, secp256r1, secp384r1), and so does a
-  connection on TLS 1.2: that is TLS choosing a common group in the client's order of
-  preference, not a downgrade this crate chooses, and such a connection has no protection
-  against N1/N3.
+- **Against N1/N3 on the channel, the promise is the hybrid.** The provider is aws-lc-rs, which
+  carries the **X25519MLKEM768** group: classical X25519 and ML-KEM-768 combined, secure as
+  long as *either* part holds. A CRQC running Shor breaks the X25519 half, not the ML-KEM-768
+  half, so traffic recorded from a connection that used the hybrid stays confidential. By
+  default a nettls end allows TLS 1.3 and this group only, so two nettls ends use it with
+  nothing to negotiate, and a test in the crate asserts that every config built without a
+  policy carries this group alone. A classical group (X25519, secp256r1, secp384r1) or TLS 1.2
+  is used only where the program has allowed it in its transport policy, typically a server
+  that also answers browsers; a connection that ends on one has no protection against N1/N3,
+  and that is the program's stated choice, not a fallback this crate makes.
 - **What remains open against N3: the ECDSA P-256 certificates and the rotation protocol's
   signatures (ECDSA P-256 and Ed25519).** The private key of a certificate can be computed from
   the certificate, which is public, and whoever has it can impersonate and sign announcements
@@ -87,12 +90,14 @@ the caller hands in.
   features on anything that touches rustls, configs built with an explicit provider, and a
   check that fails when a second provider enters), so a second provider cannot enter the build
   unnoticed.
-- Choosing and checking the transport policy — no common suite is a hard failure, never a
-  fallback. The policy chooses cipher suites only.
-- Accepting the build-time cost of the C-based provider (aws-lc-sys), which is the price of
-  the hybrid key exchange. The provider and the key-exchange groups are the crate's choice, and
-  a caller cannot change them in the configs nettls builds. The HPKE envelope comes with the
-  version of the crate that carries it (§4).
+- Choosing and checking the transport policy: the TLS versions, key-exchange groups and cipher
+  suites a config allows. A policy that cannot work is refused when it is made; a peer outside
+  it is a hard handshake failure, never a fallback.
+- Accepting the build-time cost of the C-based provider (aws-lc-sys), which is the price of the
+  hybrid key exchange. The provider is the crate's choice; which of its key-exchange groups and
+  TLS versions a config allows is the caller's, through the transport policy, and the default
+  is TLS 1.3 with X25519MLKEM768 alone. The HPKE envelope comes with the version of the crate
+  that carries it (§4).
 - Acting on alarms, operator approval (the anchor), calling the rotation when the crate says
   it is time, protecting the directory nettls keeps its keys in, and storing the peer state.
 

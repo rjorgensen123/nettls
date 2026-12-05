@@ -90,10 +90,13 @@ Just as important as what it can:
   That belongs in the service that has an operator to talk to.
 - **It does not decide your trust.** The root is always that a human approved the first identity.
   The library can extend a trust that exists; it cannot create one.
-- **It does not negotiate ciphers on its own.** The channel's cipher is the consumer's choice
-  (`TransportPolicy`, 0.8.3): AES-256-GCM alone by default — what every peer speaks — and
-  ChaCha20-Poly1305 or AEGIS-256 on request, in the consumer's order. No common suite is a hard
-  failure, never a fallback.
+- **It does not negotiate on its own.** The channel's TLS versions, key-exchange groups and
+  cipher are the consumer's choice (`TransportPolicy`, 0.8.3). By default a nettls end allows
+  TLS 1.3 with the X25519MLKEM768 hybrid alone and AES-256-GCM alone, so between two nettls ends
+  nothing is negotiated *(0.12.0)*. Anything wider is what the program has written in its policy:
+  TLS 1.2 and the classical groups for a server that also answers browsers *(0.12.0)*,
+  ChaCha20-Poly1305 or AEGIS-256 as ciphers. A peer outside the policy is a hard failure, never a
+  fallback.
 - **It does not set HSTS.** Deliberately — switched on once while running your own certificate,
   it locks the operator out permanently in that browser.
 
@@ -102,7 +105,7 @@ Just as important as what it can:
 | Purpose | Choice |
 |---|---|
 | TLS | [rustls](https://github.com/rustls/rustls) with **aws-lc-rs** as the crypto engine, `prefer-post-quantum` (X25519MLKEM768 hybrid on TLS 1.3) |
-| Protocol versions | TLS 1.3 **and** 1.2 — 1.2 is there for compatibility, not out of habit |
+| Protocol versions | TLS 1.3 by default; TLS 1.2 where the program allows it, for compatibility *(0.12.0)* |
 | Key type on own certificates | **ECDSA P-256** |
 | Signatures when identity changes | ECDSA P-256 and **Ed25519** — via krypto |
 | Sealing to one recipient | **X25519** — via krypto |
@@ -125,8 +128,9 @@ seam that puts AEGIS-256 into the TLS record layer (`aegis`).
 
 **About the choices:** they were made with reasons and should not be "improved" without reading
 them. ECDSA over RSA is not a tightening — it actually gives *better* backwards compatibility.
-TLS 1.2 being present looks like legacy, but removing it is a compatibility regression. The
-reasons are in **[Usage](Usage.md)**.
+TLS 1.2 is off by default, but the `tls12` feature stays compiled in: removing it would take away
+a program's choice to allow TLS 1.2 for older browsers *(0.12.0)*. How a server that browsers reach
+allows it is in **[Usage](Usage.md)**.
 
 `#![forbid(unsafe_code)]` — the library contains zero `unsafe`.
 

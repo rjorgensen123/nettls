@@ -177,7 +177,7 @@ async fn handshake_uses_tls13_and_alpn_negotiates() {
         "ALPN must negotiate to h2"
     );
 
-    // Both ends offer the X25519MLKEM768 hybrid first, so they agree on it.
+    // Both ends offer the X25519MLKEM768 hybrid alone, so they agree on it.
     let hybrid = Some(nettls::rustls::NamedGroup::X25519MLKEM768);
     assert_eq!(group, hybrid, "server side");
     assert_eq!(

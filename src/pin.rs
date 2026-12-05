@@ -94,7 +94,8 @@ pub fn pinned_client_config_with_alpn(
 /// Like [`pinned_client_config_with_alpn`], with an explicit
 /// [`TransportPolicy`](crate::transport::TransportPolicy) (0.8.3) and an
 /// explicit [`Expiry`] (0.11.0). Without a policy, the client offers the
-/// default: **AES-256-GCM only**; the short forms use [`Expiry::Enforce`].
+/// default: **TLS 1.3, X25519MLKEM768 and AES-256-GCM, each alone**
+/// *(0.12.0)*; the short forms use [`Expiry::Enforce`].
 ///
 /// The ALPN list holds at most 16 entries of 1 to 255 bytes each; any other
 /// list is [`TlsError::Params`] *(0.12.0)*.
@@ -105,14 +106,14 @@ pub fn pinned_client_config_with(
     expiry: Expiry,
 ) -> Result<Arc<ClientConfig>, TlsError> {
     let expected = parse_fingerprint(fingerprint_sha256)?;
-    let provider = transport.provider();
+    let provider = transport.provider()?;
     let verifier = PinnedServerCertVerifier {
         expected,
         provider: provider.clone(),
         expiry,
     };
 
-    build(provider, Arc::new(verifier), alpn)
+    build(provider, transport, Arc::new(verifier), alpn)
 }
 
 /// A `ClientConfig` that accepts **any** server certificate — for enrollment
@@ -136,7 +137,7 @@ pub fn unverified_client_config() -> Result<Arc<ClientConfig>, TlsError> {
 
 /// Like [`unverified_client_config`], with ALPN and an explicit
 /// [`TransportPolicy`](crate::transport::TransportPolicy), for a peer that
-/// does not use the default cipher *(0.11.0)*.
+/// does not use the default policy *(0.11.0)*.
 ///
 /// The ALPN list is checked as [`pinned_client_config_with`] checks it
 /// *(0.12.0)*.
@@ -144,24 +145,25 @@ pub fn unverified_client_config_with(
     alpn: &[Vec<u8>],
     transport: &crate::transport::TransportPolicy,
 ) -> Result<Arc<ClientConfig>, TlsError> {
-    let provider = transport.provider();
+    let provider = transport.provider()?;
     let verifier = UnverifiedServerCertVerifier {
         provider: provider.clone(),
     };
-    build(provider, Arc::new(verifier), alpn)
+    build(provider, transport, Arc::new(verifier), alpn)
 }
 
-/// A client config over `verifier`: TLS 1.3 and 1.2, no client
-/// authentication, no resumption. The ALPN list is checked by
+/// A client config over `verifier`: the policy's TLS versions *(0.12.0)*, no
+/// client authentication, no resumption. The ALPN list is checked by
 /// `transport::check_alpn` first *(0.12.0)*.
 fn build(
     provider: Arc<CryptoProvider>,
+    transport: &crate::transport::TransportPolicy,
     verifier: Arc<dyn ServerCertVerifier>,
     alpn: &[Vec<u8>],
 ) -> Result<Arc<ClientConfig>, TlsError> {
     crate::transport::check_alpn(alpn)?;
     let mut cfg = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .with_protocol_versions(&transport.protocol_versions())
         .map_err(|e| TlsError::Rustls(e.to_string()))?
         .dangerous()
         .with_custom_certificate_verifier(verifier)

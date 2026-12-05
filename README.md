@@ -65,9 +65,9 @@ derivation, signatures, key exchange, constant-time comparison — lives in
 directly. That was a decision, not an accident of layering: writing the same handful of primitives
 a second time, in a crate whose subject is transport, is how two implementations of the same thing
 end up disagreeing about it. What stays here is the TLS end — X.509, PEM, fingerprints, and the
-rotation protocol. TLS itself is rustls with the aws-lc-rs provider (built with
-`prefer-post-quantum`, so TLS 1.3 key exchange offers the X25519MLKEM768 hybrid first), and
-certificates are generated with rcgen. The one exception to the rule about primitives is the AEGIS-256 TLS suite: it calls
+rotation protocol. TLS itself is rustls with the aws-lc-rs provider (which carries the
+X25519MLKEM768 hybrid; `prefer-post-quantum` puts it first in the provider, and the configs nettls
+builds offer it alone on TLS 1.3 by default), and certificates are generated with rcgen. The one exception to the rule about primitives is the AEGIS-256 TLS suite: it calls
 the `aegis` crate, the same crate krypto uses for AEGIS at rest, because rustls needs the bare
 record cipher and krypto offers AEGIS only as sealing.
 
@@ -123,7 +123,7 @@ The complete, machine-verified contract is [`docs/API.md`](docs/API.md). The sha
 | `canonical` + `signature` | the normative byte forms and the two signature types (ECDSA P-256, Ed25519) |
 | `pem` | `encode(label, der)` — PEM out in RFC 7468 form; reading goes through `rustls-pki-types` |
 | `capability` | `SupportStatement`/`choose` — the signed AEAD support statement: a fallback is an authenticated exception, never a silent one |
-| `transport` | `TransportPolicy`/`TransportCipher` — the channel's cipher is the consumer's choice; AES-256-GCM alone by default (0.8.3) |
+| `transport` | `TransportPolicy`/`TransportCipher` (0.8.3), `TransportVersion`/`TransportGroup` (0.12.0) — the channel's TLS versions, key-exchange groups and cipher are the consumer's choice; TLS 1.3, X25519MLKEM768 and AES-256-GCM, each alone, by default |
 | `aegis` | AEGIS-256 as a TLS 1.3 record AEAD — our own suite, a documented deviation built to be replaced (0.8.3) |
 | `status` | `Report`/`Summary` — the About contribution: two views for two audiences, no I/O, the caller owns the clock |
 | `error` | `TlsError` — one error type, `#[non_exhaustive]`, never carrying key material |
@@ -168,9 +168,9 @@ clock drift, as a warning; it is never a panic or a silent wrong answer *(0.12.0
 
 | Choice | Why |
 |---|---|
-| **aws-lc-rs**, not ring | Post-quantum readiness: with rustls' `prefer-post-quantum` feature the provider offers the X25519MLKEM768 hybrid (classical X25519 + ML-KEM-768) first on TLS 1.3 — secure as long as either part holds. Classical groups stay available for older peers. The cost is the C build of aws-lc-sys, accepted deliberately: it needs a C compiler, and CMake only for special builds such as FIPS or bindings generated at build time. When aws-lc-sys finds a suitable AWS-LC already installed on the build host (through the `OPENSSL_*` variables or pkg-config; new enough, with Rust bindings), it links that one instead; `AWS_LC_SYS_USE_SYSTEM=0` turns this off. |
+| **aws-lc-rs**, not ring | Post-quantum readiness: with rustls' `prefer-post-quantum` feature the provider offers the X25519MLKEM768 hybrid (classical X25519 + ML-KEM-768) first on TLS 1.3 — secure as long as either part holds. The classical groups are there for a program that allows them in its `TransportPolicy` *(0.12.0)*. The cost is the C build of aws-lc-sys, accepted deliberately: it needs a C compiler, and CMake only for special builds such as FIPS or bindings generated at build time. When aws-lc-sys finds a suitable AWS-LC already installed on the build host (through the `OPENSSL_*` variables or pkg-config; new enough, with Rust bindings), it links that one instead; `AWS_LC_SYS_USE_SYSTEM=0` turns this off. |
 | **ECDSA P-256** on self-generated certs | ECDSA gives *better* backwards compatibility than RSA: Win7/IE11 has ECDHE_ECDSA+GCM, not ECDHE_RSA+GCM. Ed25519 is supported by no mainstream browser. |
-| **TLS 1.3 + TLS 1.2** | Without `tls12`, everything that is not TLS 1.3 is locked out. Looks like cleanup, is a compatibility regression. |
+| **TLS 1.3 by default, TLS 1.2 on request** | The default allows TLS 1.3 only *(0.12.0)*. The `tls12` feature stays compiled in so that a program can allow TLS 1.2 in its `TransportPolicy`, for peers such as older browsers. Removing it looks like cleanup, and is a compatibility regression. |
 | **`auto` reuses the stored cert** | A new cert per boot = a new fingerprint = a new browser warning every time. Warnings the operator learns to click away don't work the day there is a real MITM. Expired stored certs are reused too (`ReusedExpired`) — regeneration must be deliberate, or every pinned pairing breaks silently. A stored pair that cannot be loaded is an error, never replaced *(0.10.0)*. |
 | **Max 397 days lifetime** | Safari and Chrome reject longer, self-signed included. |
 | **No HSTS helpers** | `Strict-Transport-Security` set once while running self-signed locks the operator out of the app in that browser permanently. Do not add it here. |
@@ -181,7 +181,7 @@ clock drift, as a warning; it is never a panic or a silent wrong answer *(0.12.0
 | **Mode is announced, never negotiated** | A party that can *ask* for a mode can ask for the weakest one. `check_mode` compares; it never converges. |
 | **Rotation cadence (7 d) vs. lifetime (30 d)** | Two numbers on purpose: if rotation fails there are 23 days to fix it — the app does not fall over. When the consumer has chosen to switch 14 days after the announcement anyway, the switch comes then, also without every receipt *(0.12.0)*. |
 | **AEGIS-256 at rest, AES-256-GCM as the interop bridge** | The menu is krypto's, the choice is per store (§6.0b). Readers take the algorithm from the FAFN header and fail hard, never silently. |
-| **The TLS channel's cipher is the consumer's choice** | `TransportPolicy` (0.8.3): default **AES-256-GCM only** — what every peer speaks. ChaCha20-Poly1305 and AEGIS-256 on request, in the consumer's order; no common suite is a hard failure, never a fallback. AEGIS in the channel is *our own suite*, a documented deviation from the standard (rustls has no 32-byte IV) built to be replaced — see `src/aegis.rs`. |
+| **The TLS channel is the consumer's choice, never negotiated between nettls ends** | `TransportPolicy` (0.8.3): default **TLS 1.3, X25519MLKEM768 and AES-256-GCM, each alone** *(0.12.0)* — two nettls ends on the default have nothing to negotiate. Anything wider is what the program has written in its policy: TLS 1.2 and the classical groups for a server that also answers browsers *(0.12.0)*, ChaCha20-Poly1305 and AEGIS-256 as ciphers, each list in the consumer's order. A policy that cannot work is refused when it is made *(0.12.0)*; a peer outside the policy is a hard failure, never a fallback. AEGIS in the channel is *our own suite*, a documented deviation from the standard (rustls has no 32-byte IV) built to be replaced — see `src/aegis.rs`. |
 | **Session resumption OFF on the client side** | A resumed TLS 1.3 session does not resend the certificate — the pinning verifier would not run, and "pinned" would mean "checked once". The server side is untouched (useful for browsers; no pinning to undermine there). |
 
 ## What the crate does not do

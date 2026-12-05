@@ -101,6 +101,21 @@ An expired certificate can be accepted on purpose:
 `nettls.pinned_client_config_with(fp, [], policy, nettls.Expiry.Ignore)`, and the same last
 argument on `Trust.client_config_with`.
 
+The default `TransportPolicy()` allows TLS 1.3 with the X25519MLKEM768 hybrid alone and
+AES-256-GCM alone, so two nettls ends have nothing to negotiate *(0.12.0)*. A server that browsers
+reach writes what it allows beyond that, and a policy that cannot work raises `ParamsError` when it
+is made:
+
+```python
+v, g = nettls.TransportVersion, nettls.TransportGroup
+browsers = nettls.TransportPolicy.exactly(
+    [v.Tls13, v.Tls12],
+    [g.X25519Mlkem768, g.X25519, g.Secp256r1, g.Secp384r1],
+    [nettls.TransportCipher.Aes256Gcm],
+)
+server_config = material.server_config_with([b"http/1.1"], browsers)
+```
+
 ## Libraries that take an `ssl.SSLContext` *(0.12.0)*
 
 `nettls_py.sslcontext.SSLContext` makes an `ssl.SSLContext` from a nettls config, for asyncio and
@@ -123,7 +138,8 @@ with httpx.Client(verify=SSLContext(nettls.pinned_client_config(fingerprint))) a
 ```
 
 Give an HTTP/1.1 server `server_config_with_alpn([b"http/1.1"])`: the default server config offers
-`h2` first. On the synchronous path (`httpx.Client`), `h2` is dropped from the ALPN list httpx sets;
+`h2` first. For a server that browsers reach, use `server_config_with` with a policy that allows
+them, as above. On the synchronous path (`httpx.Client`), `h2` is dropped from the ALPN list httpx sets;
 a `ClientConfig` made with its own ALPN list is used as it is. Methods that would configure
 OpenSSL, such as `load_cert_chain` or `set_ciphers`, raise `ValueError`, and a refused certificate
 is `ssl.SSLCertVerificationError` and the nettls exception at once, which httpx reports as

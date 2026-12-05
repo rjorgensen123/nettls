@@ -26,7 +26,9 @@ static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
 /// hybrid is secure as long as *either* part holds, which covers both
 /// "classical broken by a large quantum computer" and "ML-KEM broken
 /// cryptanalytically". Classical-only groups (X25519, secp256r1, secp384r1)
-/// remain available for peers that do not speak the hybrid. The cost is the C
+/// remain in this provider; the configs nettls builds use only the groups
+/// their transport policy allows, X25519MLKEM768 alone by default
+/// *(0.12.0)*. The cost is the C
 /// build of aws-lc-sys, accepted deliberately: it needs a C compiler, and CMake
 /// only for special builds such as FIPS or bindings generated at build time.
 /// When aws-lc-sys finds a suitable AWS-LC already installed on the build host

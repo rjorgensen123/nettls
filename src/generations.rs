@@ -603,8 +603,9 @@ impl Trust {
     /// Like [`Trust::client_config_with_alpn`], with an explicit
     /// [`TransportPolicy`](crate::transport::TransportPolicy) (0.8.3) and an
     /// explicit [`Expiry`](crate::pin::Expiry) (0.11.0). Without a policy, the
-    /// client offers the default: **AES-256-GCM only**; the short forms use
-    /// `Expiry::Enforce`, so an expired or not yet valid certificate is refused.
+    /// client offers the default: **TLS 1.3, X25519MLKEM768 and AES-256-GCM,
+    /// each alone** *(0.12.0)*; the short forms use `Expiry::Enforce`, so an
+    /// expired or not yet valid certificate is refused.
     ///
     /// The ALPN list holds at most 16 entries of 1 to 255 bytes each; any
     /// other list is [`TlsError::Params`] *(0.12.0)*.
@@ -615,14 +616,14 @@ impl Trust {
         expiry: crate::pin::Expiry,
     ) -> Result<Arc<ClientConfig>, TlsError> {
         crate::transport::check_alpn(alpn)?;
-        let provider = transport.provider();
+        let provider = transport.provider()?;
         let verifier = GenerationVerifier {
             state: self.state.clone(),
             provider: provider.clone(),
             expiry,
         };
         let mut cfg = ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+            .with_protocol_versions(&transport.protocol_versions())
             .map_err(|e| TlsError::Rustls(e.to_string()))?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(verifier))

@@ -73,6 +73,29 @@ fingerprint changes every time — and everyone who recognized you no longer doe
 Worth logging at the same time: `fingerprint_sha256()` (what the peer pins) and
 `days_until_expiry()`.
 
+The config `server_config()` gives is made for another nettls end: TLS 1.3 with the
+X25519MLKEM768 hybrid alone and AES-256-GCM alone. Between two nettls ends nothing is negotiated,
+because each has one choice. A peer without TLS 1.3 or without the hybrid, such as an older
+browser, is refused.
+
+**A server that browsers reach** allows more, and says exactly what in its transport policy:
+
+```rust
+use nettls::{TransportCipher, TransportGroup, TransportPolicy, TransportVersion};
+
+let browsers = TransportPolicy::exactly(
+    &[TransportVersion::Tls13, TransportVersion::Tls12],
+    &[TransportGroup::X25519Mlkem768, TransportGroup::X25519,
+      TransportGroup::Secp256r1, TransportGroup::Secp384r1],
+    &[TransportCipher::Aes256Gcm],
+)?;
+let config = material.server_config_with(&[b"h2".to_vec(), b"http/1.1".to_vec()], &browsers)?;
+```
+
+A nettls client on the default still meets this server on TLS 1.3 and the hybrid: the client's
+order of groups decides, and it offers the hybrid alone. A policy that cannot work, such as TLS 1.2
+without a classical group, is refused when it is made, not in a handshake.
+
 ## Step 3 — the client side
 
 If you talk to someone with their own certificate, you recognize them by the fingerprint:
@@ -326,6 +349,9 @@ The library provides the building blocks. This is yours:
 - **Not logging `origin()`.** Hides that the certificate is ephemeral — or expired.
 - **Leaving the directory unwritable.** Same symptom, different cause.
 - **Assuming rotation is automatic.** It happens when you call.
+- **Binding a port that browsers reach with `server_config()`.** The default allows TLS 1.3 with
+  the hybrid only; a browser without it is refused. Allow what it needs in a transport policy
+  (Step 2).
 - **Setting HSTS yourself.** With your own certificate it locks the operator out permanently in
   that browser.
 - **Loading your anchor from the files the announcer writes.** Without a password the announcer
