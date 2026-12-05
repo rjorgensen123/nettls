@@ -298,6 +298,84 @@ pub(crate) fn dir_is_there(dir: &Path) -> Result<bool, TlsError> {
     }
 }
 
+/// The hold an announcer has on its directory *(0.12.0)*: an exclusive lock on
+/// the directory itself, taken on an open handle to it. It lasts as long as
+/// this value, and ends when it is dropped, or when the process ends, so a
+/// crash leaves nothing behind. Nothing is written in the directory for it.
+pub(crate) struct DirHold {
+    /// The open directory the lock is on; closing it releases the lock.
+    _dir: fs::File,
+}
+
+/// Takes the hold on the directory `dir` for an announcer *(0.12.0)*. `None`
+/// when the system or the file system does not support locking, and on
+/// non-unix: the announcer then goes on without it. A directory another
+/// holder has, in this process or another, is [`TlsError::Io`] naming it;
+/// so is any other failure to open or lock it. The handle is opened with
+/// close-on-exec, as std opens every file, so a child started as a new
+/// program does not keep the hold; a forked copy of the process shares it
+/// for as long as that copy lives. Take it once per announcer: a second try
+/// in the same process, on a new handle, is refused like any other holder.
+///
+/// A directory found locked is tried again for up to [`HOLD_WAIT`] before it
+/// is refused. A child that another thread is starting holds a copy of every
+/// open handle until it has started its program, so for that moment a hold
+/// that was just let go can still look taken although nobody uses the
+/// directory; the wait outlasts that moment, and a real second holder is
+/// still refused after it.
+pub(crate) fn hold_dir(dir: &Path) -> Result<Option<DirHold>, TlsError> {
+    #[cfg(unix)]
+    {
+        let deadline = std::time::Instant::now() + HOLD_WAIT;
+        loop {
+            let f = fs::File::open(dir).map_err(|e| TlsError::io(dir, e))?;
+            match f.try_lock() {
+                Ok(()) => return Ok(Some(DirHold { _dir: f })),
+                Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    drop(f);
+                    std::thread::sleep(HOLD_RETRY);
+                }
+                Err(e) => return refused_hold(dir, e),
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(None)
+    }
+}
+
+/// How long [`hold_dir`] tries a directory found locked before it refuses it.
+#[cfg(unix)]
+const HOLD_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long [`hold_dir`] waits between two tries.
+#[cfg(unix)]
+const HOLD_RETRY: std::time::Duration = std::time::Duration::from_millis(15);
+
+/// What [`hold_dir`] gives for a lock it did not get: the refusal for a
+/// directory another holder has, `None` where locking is not supported, and
+/// [`TlsError::Io`] for any other failure.
+#[cfg(unix)]
+fn refused_hold(dir: &Path, e: fs::TryLockError) -> Result<Option<DirHold>, TlsError> {
+    match e {
+        fs::TryLockError::WouldBlock => Err(TlsError::Io {
+            path: Some(dir.to_path_buf()),
+            detail: "another announcer, in this process or another, is using this \
+                         directory; there can be one announcer per directory, so nothing was read \
+                         or changed"
+                .to_string(),
+        }),
+        fs::TryLockError::Error(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(None),
+        fs::TryLockError::Error(e) => Err(TlsError::Io {
+            path: Some(dir.to_path_buf()),
+            detail: format!(
+                "{e}; it could not be locked for this announcer, so nothing was read or changed"
+            ),
+        }),
+    }
+}
+
 /// The [`TlsError::Io`] for the directory `dir`, which a write goes into, when
 /// it is not there: a directory that vanished while it was in use is found,
 /// not made again.

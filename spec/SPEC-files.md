@@ -30,6 +30,12 @@ fixed once, and a new file gets everything without anyone having to remember it.
   the file system for them, and a test in the crate holds that fence.
 - **One operation at a time.** The operations of one announcer that change its files run one
   after the other, also when several threads call them at once.
+- **One announcer per directory.** An announcer holds its directory from the moment it meets
+  it, at start or at the first operation that finds it or sets it up, and for as long as it
+  lives. A second one, in the same process or in another, is refused before it reads or
+  changes anything. The hold ends when the announcer is let go or the process ends, so a crash
+  leaves nothing behind. A copy of the process made by forking shares the hold while that copy
+  lives, and the announcer refuses to run in it.
 - **A write is whole or absent.** A file is written beside its target, made durable, given its
   mode and then put in place in one step, and the directory is made durable after it. A reader
   never meets a half-written file. The archive of announcements is the one file that grows: a
@@ -103,7 +109,8 @@ Known, and not handled:
 
 | Failure | Why |
 |---|---|
-| Two announcers, or two processes, using the same directory at once | Each would act on what it holds in memory, and they would use the same temporary names. One announcer per directory is the caller's to ensure |
+| Two programs saving a certificate pair into the same directory at once, without an announcer | They would use the same temporary names. That is the caller's to avoid |
+| A file system, or a system, that cannot lock a directory | The hold on the directory cannot be taken there, and one announcer per directory is then the caller's to ensure |
 | A file replaced by something that blocks when opened, in the instant between being examined and being opened | Only someone who can write in the directory can do it (§5) |
 | A system without file modes and file identity | The checks that rest on them are not made there |
 | Memory running out while content is being parsed | The process ends, as for any other allocation |

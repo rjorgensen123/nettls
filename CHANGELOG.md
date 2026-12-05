@@ -431,6 +431,15 @@ what nettls wrote in a `new/` that no promise names and lists it in
 `repaired()`, a file the caller points at must lead to a regular file, and
 memory that cannot be had while unlocking is `LockedMemory`, not `Envelope`.
 
+### ⚠ Changed — one announcer per directory *(2026-12-05)*
+
+An `Announcer` now holds its directory for as long as it lives: a second one on
+the same directory, in the same process or in another, is refused with `Io`
+before it reads or changes anything. A program that makes a new announcer on a
+directory must let the old one go first, and a copy of the process made by
+forking must not use the announcer. The hold is a lock on the directory itself:
+no file is added, and it ends with the process.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

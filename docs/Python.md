@@ -216,6 +216,14 @@ announcer.acked("peer", receipt, pinned_pubkey)   # verifies, then strikes "peer
 old = announcer.roll_if_ready(now)                # by default, switches only when everyone has acked
 ```
 
+An `Announcer` holds its directory for as long as the Python object lives; a second one on the same
+directory raises `IoError` *(0.12.0)*. To start again on it in the same process, release the old
+object first (`del announcer`), and keep no other reference to it: a list, another variable or a
+traceback that holds the object holds the directory too. A child process made with `os.fork()`, or
+by `multiprocessing` with the fork start method, shares the hold for as long as it lives, and must
+not use the announcer: every call that changes it raises `IoError` there. Make the announcer in the
+process that runs it *(0.12.0)*.
+
 The rhythm is yours, as in Rust: nothing happens unless you call it. `announcer.acked` verifies the
 receipt before it strikes the peer *(0.12.0)*: it must be to this announcer, from `"peer"`, which
 must be one of the peers, signed with that peer's pinned Ed25519 key, which comes from krypto, as

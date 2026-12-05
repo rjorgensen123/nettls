@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
 
 import krypto_py
 import nettls_py as nettls
@@ -708,7 +710,9 @@ def test_the_announcer_survives_a_restart(tmp_path):
     k = a.prepare(100)
     assert a.own_trio().next_fingerprint == k.new_fingerprint()
 
-    # A restart: the promise and who is to ack are on disk.
+    # A restart: the promise and who is to ack are on disk. The running
+    # announcer is let go first: one announcer per directory (0.12.0).
+    del a
     b = announcer_in(tmp_path, anchor)
     assert b.pending() == k
     assert b.roll_if_ready(200) is None, "no receipt yet"
@@ -717,12 +721,63 @@ def test_the_announcer_survives_a_restart(tmp_path):
     assert b.own_trio().current_fingerprint == k.new_fingerprint()
 
     # Another restart: the switch is kept, and so is the 24-hour cap.
+    del b
     c = announcer_in(tmp_path, anchor)
     assert c.own_trio().current_fingerprint == k.new_fingerprint()
     next_fp = c.prepare(300).new_fingerprint()
     c.acked("peer", receipt_for("peer", next_fp), PEER_KEY)
     assert c.roll_if_ready(300) is None
     assert c.roll_if_ready(200 + A.MIN_BETWEEN_ROLLS_S) is not None
+
+
+def test_a_second_announcer_on_the_same_directory_is_refused_until_the_first_is_released(tmp_path):
+    # 0.12.0: one announcer per directory; releasing the object releases it.
+    anchor = anchor_material()
+    a = announcer_in(tmp_path, anchor)
+    a.prepare(100)
+    with pytest.raises(nettls.IoError, match="another announcer"):
+        announcer_in(tmp_path, anchor)
+    del a
+    assert announcer_in(tmp_path, anchor).pending() is not None
+
+
+FORKED_COPY = """
+import os, sys
+import nettls_py as nettls
+from nettls_py import announcer as A
+
+anchor = nettls.TlsMaterial.load(nettls.CertSource.self_signed(A.mode2_params("gw", ["gw"])))
+own = A.OwnMaterial(None, (anchor.fingerprint_sha256(), anchor.anchor_pkcs8()))
+a = A.Announcer.new(
+    "gw", sys.argv[1], A.mode2_params("gw", ["gw"]), nettls.RotatingResolver(anchor), own,
+    A.Schedule(["peer"], 0), None,
+)
+a.prepare(100)
+pid = os.fork()
+if pid == 0:
+    try:
+        a.save_pending()
+        os._exit(1)
+    except nettls.IoError as e:
+        os._exit(0 if "made in another process" in str(e) else 2)
+    except BaseException:
+        os._exit(3)
+_, status = os.waitpid(pid, 0)
+a.save_pending()
+sys.exit(os.waitstatus_to_exitcode(status))
+"""
+
+
+def test_a_forked_copy_must_not_use_the_announcer(tmp_path):
+    # 0.12.0: run in a fresh interpreter with one thread, where a fork is
+    # safe; the forked copy is refused, and the parent goes on.
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", FORKED_COPY, str(tmp_path / "announcer")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
 
 
 def test_own_material_is_taken_by_the_announcer(tmp_path):

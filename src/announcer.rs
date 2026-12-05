@@ -2169,8 +2169,12 @@ pub struct OwnMaterial {
 /// [`add_peer`](Self::add_peer), [`remove_peer`](Self::remove_peer),
 /// [`save_pending`](Self::save_pending), [`roll_if_ready`](Self::roll_if_ready)
 /// and [`roll_if_ready_gated`](Self::roll_if_ready_gated)), run one at a time,
-/// so one `Announcer` may be shared between threads *(0.12.0)*. Two
-/// `Announcer` objects on one directory, or two processes, are not kept apart.
+/// so one `Announcer` may be shared between threads *(0.12.0)*.
+///
+/// One announcer per directory *(0.12.0)*: an `Announcer` holds its directory,
+/// with a lock on the directory itself, for as long as it lives, and a second
+/// one on the same directory, in this process or another, is refused. The
+/// hold ends when the `Announcer` is dropped, or when the process ends.
 pub struct Announcer {
     name: String,
     dir: std::path::PathBuf,
@@ -2206,6 +2210,16 @@ pub struct Announcer {
     /// a time *(0.12.0)*. Taken once, at the public entry, through
     /// [`Announcer::one_at_a_time`]; nothing called under it takes it again.
     operation: Mutex<()>,
+    /// The hold on `dir`, so that no other announcer, in this process or
+    /// another, uses it while this one lives *(0.12.0)*. `None` until it has
+    /// been tried: at start when `dir` is there, otherwise by the first call
+    /// that finds `dir` there, or when the first save sets `dir` up.
+    /// `Some(None)` when locking is not supported. It is tried once, never
+    /// again.
+    hold: Mutex<Option<Option<files::DirHold>>>,
+    /// The process the announcer was made in. A forked copy of the process
+    /// shares the hold, and must not use the announcer *(0.12.0)*.
+    pid: u32,
 }
 
 impl Announcer {
@@ -2273,6 +2287,22 @@ impl Announcer {
     /// was never announced, or its switch is already done. A removal that
     /// fails is listed too, and does not stop the start *(0.12.0)*.
     ///
+    /// The announcer holds `dir` for as long as it lives: an exclusive lock on
+    /// the directory, taken here before anything in it is settled or read,
+    /// or, when `dir` is not there yet, by the first [`prepare`](Self::prepare)
+    /// when it sets `dir` up, before anything is written into it *(0.12.0)*. A
+    /// `dir` another announcer holds, in this process or another, is
+    /// [`TlsError::Io`] naming it, and nothing is read or changed. An announcer
+    /// that started before `dir` was there takes the hold with the first call
+    /// that finds it there, and such a call is refused, changing nothing, when
+    /// another announcer holds `dir` *(0.12.0)*. The hold ends when the
+    /// announcer is dropped, or when the process ends. A child started as a
+    /// new program does not keep it; a forked copy of the process shares it for
+    /// as long as that copy lives, and must not use the announcer: every call
+    /// that changes it refuses there with [`TlsError::Io`] *(0.12.0)*. Where
+    /// the file system does not support locking, and on non-unix, there is no
+    /// hold.
+    ///
     /// `name` must be a component name, by
     /// [`canonical::require_component_name`](crate::canonical::require_component_name),
     /// and each fingerprint in `anchor` 64 lowercase hex characters, by
@@ -2321,6 +2351,8 @@ impl Announcer {
             adopted_without_previous: false,
             dir_set_up: AtomicBool::new(false),
             operation: Mutex::new(()),
+            hold: Mutex::new(None),
+            pid: std::process::id(),
         };
         // What the start repaired before it failed is said in the error
         // (0.12.0).
@@ -2333,6 +2365,11 @@ impl Announcer {
     /// The part of [`Announcer::new`] that reads and settles the directory.
     fn start(&mut self) -> Result<(), TlsError> {
         *self.dir_set_up.get_mut() = files::dir_is_there(&self.dir)?;
+        // The directory is held before anything in it is settled or read
+        // (0.12.0).
+        if *self.dir_set_up.get_mut() {
+            self.hold_dir()?;
+        }
         self.settle_at_start()?;
         if !self.restore_material()? {
             self.adopted_without_previous = self.restore_without_previous()?;
@@ -2425,12 +2462,49 @@ impl Announcer {
         self.password.is_some()
     }
 
-    /// The guard that makes the calls that change the announcer run one at a
-    /// time *(0.12.0)*. A poisoned lock is [`TlsError::LockPoisoned`].
-    fn one_at_a_time(&self) -> Result<std::sync::MutexGuard<'_, ()>, TlsError> {
-        self.operation
+    /// Takes the hold on `dir` once, for as long as the announcer lives
+    /// *(0.12.0)*; when it has been tried already, nothing is done. Another
+    /// announcer that holds `dir` is [`TlsError::Io`] naming it.
+    fn hold_dir(&self) -> Result<(), TlsError> {
+        let mut hold = self
+            .hold
             .lock()
-            .map_err(|_| TlsError::poisoned("the operation lock"))
+            .map_err(|_| TlsError::poisoned("the directory hold"))?;
+        if hold.is_none() {
+            *hold = Some(files::hold_dir(&self.dir)?);
+        }
+        Ok(())
+    }
+
+    /// The guard every call that changes the announcer, in memory or on disk,
+    /// takes first, before it changes anything *(0.12.0)*. It makes such calls
+    /// run one at a time. It refuses in another process than the one the
+    /// announcer was made in, such as a forked copy, which shares the hold.
+    /// And it makes sure this announcer holds `dir` before anything in it is
+    /// written or removed: when `dir` is there and nothing is held yet, the
+    /// hold is taken now. Another announcer that holds `dir` is
+    /// [`TlsError::Io`] naming it, and nothing has been changed. A poisoned
+    /// lock is [`TlsError::LockPoisoned`].
+    fn one_at_a_time(&self) -> Result<std::sync::MutexGuard<'_, ()>, TlsError> {
+        // The process is checked before the lock is taken: in a forked copy
+        // the lock may be held by a thread that does not exist there.
+        if std::process::id() != self.pid {
+            return Err(TlsError::Io {
+                path: Some(self.dir.clone()),
+                detail: "this announcer was made in another process, and a forked copy must not \
+                         use it, so nothing was read or changed; make a new announcer in the \
+                         process that is to run it"
+                    .to_string(),
+            });
+        }
+        let one = self
+            .operation
+            .lock()
+            .map_err(|_| TlsError::poisoned("the operation lock"))?;
+        if files::dir_is_there(&self.dir)? {
+            self.hold_dir()?;
+        }
+        Ok(one)
     }
 
     /// What the start repaired in the announcer's directory, one plain
@@ -2509,7 +2583,10 @@ impl Announcer {
     /// another kind starts and serves, but cannot rotate *(0.12.0)*.
     ///
     /// The announcer's first save of its material, here, creates `dir` when
-    /// it is not there, and `new/` in it. A `dir` that was there at start, or
+    /// it is not there, and `new/` in it. When the announcer does not hold
+    /// `dir` yet, it takes the hold here, before anything is written; a `dir`
+    /// another announcer holds is [`TlsError::Io`] naming it, and nothing is
+    /// written *(0.12.0)*. A `dir` that was there at start, or
     /// was made by that first save, and is gone now is [`TlsError::Io`]
     /// naming it, and nothing is created *(0.12.0)*.
     pub fn prepare(&self, now: i64) -> Result<Announcement, TlsError> {
@@ -2562,6 +2639,8 @@ impl Announcer {
             }
             files::make_dir(&self.dir, Whose::Caller)?;
         }
+        // Held before anything is written into it (0.12.0).
+        self.hold_dir()?;
         self.dir_set_up.store(true, Ordering::SeqCst);
         let new_dir = self.dir.join(NEW_DIR);
         files::make_dir(&new_dir, Whose::Own)?;
@@ -4018,6 +4097,8 @@ mod bound_tests {
             a.repaired()
         );
         // Nothing left: nothing repaired.
+        // A restart lets go of the running announcer first (0.12.0).
+        drop(a);
         assert!(
             announcer(&d, &anchor(), None)
                 .unwrap()
@@ -4067,6 +4148,8 @@ mod bound_tests {
         assert!(!d.join(NEW_DIR).exists() && !d.join(PENDING_FILE).exists());
         std::fs::write(d.join(PENDING_FILE), promise).unwrap();
 
+        // A restart lets go of the running announcer first (0.12.0).
+        drop(a);
         let b = announcer(&d, &anchor, None).unwrap();
         assert!(!d.join(PENDING_FILE).exists(), "the promise is left");
         assert_eq!(
@@ -4172,6 +4255,8 @@ mod bound_tests {
         );
         assert!(d.join(PENDING_FILE).exists(), "the promise is gone");
 
+        // A restart lets go of the running announcer first (0.12.0).
+        drop(a);
         let b = announcer(&d, &anchor, None).unwrap();
         assert!(!new_dir.exists() && !d.join(PENDING_FILE).exists());
         assert_eq!(b.repaired().len(), 1, "{:?}", b.repaired());
@@ -4323,7 +4408,7 @@ mod bound_tests {
         // 0.12.0: four threads released together, over four rounds.
         let d = scratch("concurrent-roll");
         let anchor = anchor();
-        let a = announcer(&d, &anchor, None).unwrap();
+        let mut a = announcer(&d, &anchor, None).unwrap();
         for round in 0..4i64 {
             let now = 100 + round * 3 * DAY_S;
             let announced = a.prepare(now).unwrap();
@@ -4346,8 +4431,12 @@ mod bound_tests {
             // The directory is whole: a start reads the same chain from it,
             // which checks that previous and current differ and that the key
             // belongs to the certificate.
+            // A restart lets go of the running announcer first (0.12.0); the
+            // new one runs the next round.
+            drop(a);
             let b = announcer(&d, &anchor, None).unwrap();
             assert_eq!(b.own_trio().unwrap(), trio, "round {round}");
+            a = b;
         }
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -4374,6 +4463,8 @@ mod bound_tests {
             announced.iter().all(|fp| *fp == announced[0]),
             "{announced:?}"
         );
+        // A restart lets go of the running announcer first (0.12.0).
+        drop(a);
         let b = announcer(&d, &anchor, None).unwrap();
         assert_eq!(
             b.pending().unwrap().unwrap().new_fingerprint(),
@@ -4401,6 +4492,8 @@ mod bound_tests {
 
         let err = a.roll_if_ready(200).unwrap_err();
         assert!(matches!(err, TlsError::Pem(_)), "at a switch: {err:?}");
+        // A restart lets go of the running announcer first (0.12.0).
+        drop(a);
         let err = refused(announcer(&d, &anchor, None));
         assert!(matches!(err, TlsError::Pem(_)), "at start: {err:?}");
         assert!(
@@ -4503,11 +4596,15 @@ mod bound_tests {
         );
 
         // A cleanup that stopped after the promise was removed.
+        // A restart lets go of the running announcer first (0.12.0).
+        drop(b);
         let a = announcer(&d, &anchor, None).unwrap();
         let announced = a.prepare(200).unwrap();
         ack(&a, &announced);
         a.roll_if_ready(300).unwrap().expect("the switch");
         anchor.save_pem(&d.join(NEW_DIR)).unwrap();
+        // A restart lets go of the running announcer first (0.12.0).
+        drop(a);
         let c = announcer(&d, &anchor, None).unwrap();
         assert!(!d.join(NEW_DIR).exists());
         assert!(
@@ -4612,6 +4709,160 @@ mod bound_tests {
             "{:?}",
             b.repaired()
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The text of the refusal a second announcer on a held directory gets.
+    const HELD: &str = "another announcer, in this process or another, is using this directory; \
+                        there can be one announcer per directory, so nothing was read or changed";
+
+    #[test]
+    fn a_second_announcer_on_a_held_directory_is_refused_and_a_new_one_starts_after_the_first() {
+        // 0.12.0: one announcer per directory.
+        let d = scratch("held");
+        let anchor = anchor();
+        let a = announcer(&d, &anchor, None).unwrap();
+        a.prepare(100).unwrap();
+        let before = files(&d);
+        let err = refused(announcer(&d, &anchor, None));
+        match &err {
+            TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(d.as_path())),
+            other => panic!("expected Io, got {other:?}"),
+        }
+        assert!(err.to_string().contains(HELD), "{err}");
+        assert_eq!(files(&d), before, "something on disk changed");
+        drop(a);
+        let b = announcer(&d, &anchor, None).unwrap();
+        assert!(b.pending().unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn of_two_announcers_on_a_new_directory_the_first_prepare_takes_it() {
+        // 0.12.0: nothing to hold before the directory is there; the first
+        // save sets it up and holds it.
+        let root = scratch("held-new");
+        let d = root.join("announcer");
+        let anchor = anchor();
+        let a = announcer(&d, &anchor, None).unwrap();
+        let b = announcer(&d, &anchor, None).unwrap();
+        a.prepare(100).unwrap();
+        let before = files(&d);
+        let err = b.prepare(100).unwrap_err();
+        match &err {
+            TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(d.as_path())),
+            other => panic!("expected Io, got {other:?}"),
+        }
+        assert!(err.to_string().contains(HELD), "{err}");
+        assert_eq!(files(&d), before, "something on disk changed");
+        assert!(b.pending().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_announcer_that_started_before_its_directory_was_there_cannot_touch_another_ones() {
+        // 0.12.0: every call that changes an announcer holds the directory
+        // first, or is refused and changes nothing.
+        let anchor = anchor();
+        let refused_held = |err: TlsError, d: &std::path::Path| {
+            match &err {
+                TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(d)),
+                other => panic!("expected Io, got {other:?}"),
+            }
+            assert!(err.to_string().contains(HELD), "{err}");
+        };
+
+        // Both start before the directory is there; the first to prepare
+        // holds it, and the other cannot remove its promise.
+        let root = scratch("held-late");
+        let d = root.join("announcer");
+        let a = announcer(&d, &anchor, None).unwrap();
+        let b = announcer(&d, &anchor, None).unwrap();
+        a.prepare(100).unwrap();
+        let before = files(&d);
+        refused_held(b.add_peer("other").unwrap_err(), &d);
+        refused_held(b.remove_peer("service").unwrap_err(), &d);
+        refused_held(b.save_pending().unwrap_err(), &d);
+        assert_eq!(files(&d), before, "something on disk changed");
+        assert!(d.join(PENDING_FILE).exists());
+        drop((a, b));
+
+        // The other order: one starts before the directory is there, another
+        // later on the directory that is there now.
+        let root2 = scratch("held-late-other-order");
+        let d2 = root2.join("announcer");
+        let late = announcer(&d2, &anchor, None).unwrap();
+        announcer(&d2, &anchor, None).unwrap().prepare(100).unwrap();
+        let holder = announcer(&d2, &anchor, None).unwrap();
+        let before = files(&d2);
+        refused_held(late.remove_peer("service").unwrap_err(), &d2);
+        refused_held(late.save_pending().unwrap_err(), &d2);
+        assert_eq!(files(&d2), before, "something on disk changed");
+        assert!(holder.pending().unwrap().is_some());
+        drop((late, holder));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&root2);
+    }
+
+    /// The directory the child run of
+    /// `a_directory_held_in_one_process_is_refused_in_another` starts on.
+    const HELD_DIR_ENV: &str = "NETTLS_TEST_HELD_DIR";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_held_in_one_process_is_refused_in_another() {
+        // 0.12.0: the test runs its own binary again, which starts an
+        // announcer on the directory this process holds.
+        let d = scratch("held-process");
+        let a = announcer(&d, &anchor(), None).unwrap();
+        a.prepare(100).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("announcer::bound_tests::start_on_a_directory_another_process_holds")
+            .arg("--exact")
+            .arg("--ignored")
+            .env(HELD_DIR_ENV, &d)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        drop(a);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[ignore = "run by a_directory_held_in_one_process_is_refused_in_another"]
+    fn start_on_a_directory_another_process_holds() {
+        let d = std::path::PathBuf::from(
+            std::env::var_os(HELD_DIR_ENV)
+                .expect("started by a_directory_held_in_one_process_is_refused_in_another"),
+        );
+        let err = refused(announcer(&d, &anchor(), None));
+        assert!(err.to_string().contains(HELD), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_process_does_not_keep_the_hold() {
+        // 0.12.0: the directory is opened with close-on-exec, so a process
+        // started while the announcer runs does not hold the directory after
+        // the announcer is dropped.
+        let d = scratch("held-child");
+        let anchor = anchor();
+        let a = announcer(&d, &anchor, None).unwrap();
+        a.prepare(100).unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        drop(a);
+        let started = announcer(&d, &anchor, None);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(started.is_ok(), "{:?}", started.err());
         let _ = std::fs::remove_dir_all(&d);
     }
 

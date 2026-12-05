@@ -1167,8 +1167,30 @@ threads: switches asked for at the same time give one switch, and the others fin
 `prepare` asked for at the same time gives every caller the same announcement. The getters do not
 wait for them. The gate of `roll_if_ready_gated` is asked without that lock, so a gate may call the
 announcer; after it has said yes, the switch is checked again, and is not made when another call
-has switched in the meantime. Two `Announcer` objects on one directory, or two processes, are not
-kept apart: one announcer per directory is the program's to ensure.
+has switched in the meantime.
+
+**One announcer per directory** *(0.12.0)*. An `Announcer` holds its directory for as long as it
+lives: an exclusive lock on the directory itself, taken by `Announcer::new` before anything in it is
+settled or read, or, for a directory that is not there yet, by the first `prepare` when it sets
+the directory up, before anything is written into it. Nothing is written in the directory for it.
+A second `Announcer` on the same directory, in this process or another, is `Io` naming the
+directory: "another announcer, in this process or another, is using this directory; there can be
+one announcer per directory, so nothing was read or changed"; at `prepare`, nothing is written.
+A directory found held is tried again for up to a second before it is refused: a child process
+that another thread is starting keeps a copy of every open handle until its program runs, so a
+hold that was just let go can look taken for that moment.
+The hold ends when the `Announcer` is dropped, or when the process ends, so a crash leaves nothing
+behind; a restart in the same process drops the old `Announcer` before it makes the new one. An
+`Announcer` that started before its directory was there takes the hold with the first call that
+finds the directory there: every call that changes the announcer makes sure it holds the directory
+before it writes or removes anything in it, and is refused, changing nothing, when another holds
+it. A child started as a new program does not keep the hold. A forked copy of the process, made
+without starting a new program, shares it for as long as it lives, and must not use the
+announcer: every call that changes it refuses there with `Io` naming the directory, "this
+announcer was made in another process, and a forked copy must not use it, so nothing was read or
+changed; make a new announcer in the process that is to run it". On a file system that does not support
+locking, and on non-unix, the announcer goes on without it. `TlsMaterial::save_pem` and
+`CertSource::auto` do not take it.
 
 `password: None` means **key material in cleartext on disk**. That is right for mode 1, where the
 operator owns the certificate; for mode 2 the material must be locked. It is a choice, and it must

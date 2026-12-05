@@ -347,6 +347,7 @@ The library provides the building blocks. This is yours:
 | **Show the operator something** | approving the first identity is a human action |
 | **Carry the announcement** | the library builds it; you send it to the peers, or serve it where they ask for it |
 | **Keep the files** | the directory must survive restarts, or you lose the identity; back up the announcer's directory whole after every switch (it holds the private keys, in cleartext without a password): a node that has lost its previous-key file serves, but its next rotation does not get through (see *When something is off*) *(0.12.0)* |
+| **Run one announcer per directory** | an `Announcer` holds its directory while it lives, and a second one on it, in this process or another, is refused; to restart in the same process, drop the old `Announcer` first. A process that ends lets go of it *(0.12.0)* |
 
 ## Easy ways to trip
 
