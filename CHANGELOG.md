@@ -420,6 +420,17 @@ no longer `KeyMismatch`, an oversized locked file is `Io` and no longer
 stops the start and is left untouched. No file format, name or mode changes: a
 directory written by an earlier nettls is read as before.
 
+### ⚠ Fixed — an announcer shared between threads, and start-up errors that advised the wrong thing *(2026-12-05)*
+
+The operations of one `Announcer` now run one at a time: two threads switching
+at once could destroy the previous key or leave a certificate with the wrong
+key. A failure to load the pair in `new/` at start keeps its own class and
+text, and says that the promise stands unless the pair is missing or damaged;
+before, every such failure advised an operator to clean up. A start removes
+what nettls wrote in a `new/` that no promise names and lists it in
+`repaired()`, a file the caller points at must lead to a regular file, and
+memory that cannot be had while unlocking is `LockedMemory`, not `Envelope`.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

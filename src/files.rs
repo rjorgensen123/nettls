@@ -27,7 +27,8 @@ use crate::error::TlsError;
 pub(crate) enum Whose {
     /// nettls' own: a regular file or a real directory, never a link.
     Own,
-    /// The caller's: a link is followed, and only the bound applies.
+    /// The caller's: a link is followed, and what it leads to must be a
+    /// regular file; then only the bound applies *(0.12.0)*.
     Caller,
 }
 
@@ -55,7 +56,18 @@ enum Entry {
 /// What is at `path`, without following a link. `NotFound` is
 /// [`Entry::Absent`]; any other failure to look is an error.
 fn look(path: &Path) -> Result<Entry, TlsError> {
-    let meta = match fs::symlink_metadata(path) {
+    entry(path, fs::symlink_metadata(path))
+}
+
+/// What `path` leads to, following links. `NotFound` is [`Entry::Absent`];
+/// any other failure to look is an error.
+fn look_through(path: &Path) -> Result<Entry, TlsError> {
+    entry(path, fs::metadata(path))
+}
+
+/// The [`Entry`] for `path` from what looking at it gave.
+fn entry(path: &Path, looked: std::io::Result<fs::Metadata>) -> Result<Entry, TlsError> {
+    let meta = match looked {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Entry::Absent),
         Err(e) => return Err(could_not_tell(path, e)),
@@ -150,24 +162,32 @@ pub(crate) fn in_file(e: TlsError, path: &Path) -> TlsError {
 }
 
 /// Opens the file at `path` for reading. `None` when nothing is there. A file
-/// of nettls' own must be a regular file and stay the one that was looked at.
+/// of nettls' own must be a regular file, not a link; a file of the caller's
+/// may be a link, and what it leads to must be a regular file *(0.12.0)*.
+/// Anything else is refused before it is opened, so a named pipe or a device
+/// is never opened. The file opened must be the one that was looked at.
 fn open(path: &Path, whose: Whose) -> Result<Option<fs::File>, TlsError> {
-    let seen = match whose {
-        Whose::Own => match look(path)? {
-            Entry::Absent => return Ok(None),
-            Entry::File(m) => Some(m),
-            other => return Err(refused(path, &other, "regular file")),
-        },
-        Whose::Caller => None,
+    let looked = match whose {
+        Whose::Own => look(path)?,
+        Whose::Caller => look_through(path)?,
+    };
+    let seen = match looked {
+        Entry::Absent if whose == Whose::Caller && matches!(look(path)?, Entry::Link) => {
+            return Err(TlsError::Io {
+                path: Some(path.to_path_buf()),
+                detail: "it is a symbolic link, and what it leads to is not there".to_string(),
+            });
+        }
+        Entry::Absent => return Ok(None),
+        Entry::File(m) => m,
+        other => return Err(refused(path, &other, "regular file")),
     };
     let f = match fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(TlsError::io(path, e)),
     };
-    if let Some(seen) = seen {
-        same_file(&f, &seen, path, NOT_READ)?;
-    }
+    same_file(&f, &seen, path, NOT_READ)?;
     Ok(Some(f))
 }
 
@@ -557,7 +577,12 @@ pub(crate) fn append(path: &Path, what: &str, bound: usize, record: &[u8]) -> Re
             ),
         });
     }
-    f.write_all(&out).map_err(io)?;
+    f.write_all(&out).map_err(|e| TlsError::Io {
+        path: Some(path.to_path_buf()),
+        detail: format!(
+            "{e}; part of the record may be in the file, and the reader passes over it"
+        ),
+    })?;
     f.sync_all().map_err(|e| TlsError::Io {
         path: Some(path.to_path_buf()),
         detail: format!("{e}; the record was written, but it could not be made durable"),
@@ -644,6 +669,25 @@ pub(crate) fn remove_dir(dir: &Path, consequence: &str) -> Result<bool, TlsError
             "removed whole, and what is left of it is",
             consequence,
         ),
+        other => Err(with_detail(
+            refused(dir, &other, "directory"),
+            &format!("; {consequence}"),
+        )),
+    }
+}
+
+/// Removes the directory `dir`, of nettls' own, only when it is empty.
+/// Returns whether it was removed: `false` when it is not there, or holds
+/// something. A link or anything else at the path, and a removal that fails
+/// for another reason, are errors that end with `consequence`.
+pub(crate) fn remove_dir_if_empty(dir: &Path, consequence: &str) -> Result<bool, TlsError> {
+    match look(dir)? {
+        Entry::Absent => Ok(false),
+        Entry::Dir => match fs::remove_dir(dir) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => Ok(false),
+            r => removed(r, dir, "removed, and it is", consequence),
+        },
         other => Err(with_detail(
             refused(dir, &other, "directory"),
             &format!("; {consequence}"),
@@ -1365,6 +1409,21 @@ mod tests {
             "{text}"
         );
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn content_that_grows_past_the_bound_while_it_is_read_is_refused() {
+        // A file under /proc gives its length as 0 and holds more when read.
+        let path = Path::new("/proc/self/status");
+        let text = io_text(
+            read(path, "the status file", 16, Whose::Caller).unwrap_err(),
+            path,
+        );
+        assert!(
+            text.contains("grew past the bound of 16 bytes while it was read"),
+            "{text}"
+        );
     }
 
     #[test]

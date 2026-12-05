@@ -44,6 +44,7 @@
 //! timing follows `now` alone.
 
 use std::collections::BTreeSet;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroizing;
 
@@ -954,7 +955,14 @@ impl Announcer {
     /// valid by the system clock, by [`require_valid_at`]. Returns the pair and
     /// its fingerprint. A switch uses it, and so does a start that finishes a
     /// stopped switch *(0.12.0)*.
-    fn load_announced(&self, announced_fp: &str) -> Result<(TlsMaterial, String), TlsError> {
+    ///
+    /// `phase` says whether a running announcer or a start asks, for the text
+    /// a certificate outside its dates gives *(0.12.0)*.
+    fn load_announced(
+        &self,
+        announced_fp: &str,
+        phase: Phase,
+    ) -> Result<(TlsMaterial, String), TlsError> {
         let new_dir = self.dir.join(NEW_DIR);
         let fresh = self.load(&new_dir)?;
         let new_fp = to_hex(
@@ -980,7 +988,7 @@ impl Announcer {
         // outside them is refused here, before anything is written. The system
         // clock is used, not the `now` a switch is given, which may be
         // simulated time.
-        require_valid_at(&fresh, &new_dir, crate::material::now_unix())?;
+        require_valid_at(&fresh, &new_dir, crate::material::now_unix(), phase)?;
         Ok((fresh, new_fp))
     }
 
@@ -1010,7 +1018,7 @@ impl Announcer {
         previous: &str,
         current: &str,
     ) -> Result<(TlsMaterial, String), TlsError> {
-        let (fresh, new_fp) = self.load_announced(current)?;
+        let (fresh, new_fp) = self.load_announced(current, Phase::Start)?;
         self.save(&fresh, &self.dir)?;
         self.verify_switch(&new_fp, previous)?;
         Ok((fresh, new_fp))
@@ -1027,6 +1035,55 @@ impl Announcer {
             self.dir.join(PENDING_FILE).display(),
             self.dir.join(NEW_DIR).display()
         )
+    }
+
+    /// Whether every file [`Announcer::load`] reads the pair in `dir` from is
+    /// there *(0.12.0)*. A path that is not a regular file, or cannot be looked
+    /// at, is an error.
+    fn pair_files_there(&self, dir: &std::path::Path) -> Result<bool, TlsError> {
+        let names: &[&str] = match self.password {
+            Some(_) => &[Self::LOCKED_FILE],
+            None => &[crate::material::CERT_FILE, crate::material::KEY_FILE],
+        };
+        for name in names {
+            if !files::exists(&dir.join(name))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Refuses the start when the pair in `new/` is there in the other form
+    /// than this password setup reads: `material.locked` for an announcer
+    /// without a password, `cert.pem` + `key.pem` for one with a password
+    /// *(0.12.0)*. The password setup has changed since it was saved; the
+    /// promise stands, and nothing is changed.
+    fn refuse_other_form_in_new(&self, new_dir: &std::path::Path) -> Result<(), TlsError> {
+        let other: &[&str] = match self.password {
+            Some(_) => &[crate::material::CERT_FILE, crate::material::KEY_FILE],
+            None => &[Self::LOCKED_FILE],
+        };
+        for name in other {
+            let path = new_dir.join(name);
+            if files::exists(&path)? {
+                return Err(TlsError::Io {
+                    path: Some(path.clone()),
+                    detail: format!(
+                        "the pair the pending rotation announced is stored as {} but the \
+                         announcer is configured {}. The password setup has changed since it was \
+                         saved; the promise stands, and nothing was changed. An operator must set \
+                         the password setup back to what it was",
+                        path.display(),
+                        if self.password.is_some() {
+                            "WITH a password"
+                        } else {
+                            "WITHOUT a password"
+                        }
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Whether the announcer has no material in its directory: none of the
@@ -1143,20 +1200,40 @@ fn previous_unusable(path: &std::path::Path, reason: &str) -> TlsError {
     ))
 }
 
+/// Who checks a certificate in `new/` against its dates: a running announcer
+/// at a switch, or a start that finishes a switch which had begun
+/// *(0.12.0)*. Each gets the text that is true for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// A running announcer: the switch is refused, and the next call checks
+    /// again.
+    Running,
+    /// A start: there is no next call; the start can be tried again.
+    Start,
+}
+
 /// Refuses to install `material`, the certificate read from `dir`, unless
 /// `not_before <= clock <= not_after`. A certificate not valid yet and one that
 /// has expired are each [`TlsError::Io`] for `dir`, with its own text, and
 /// dates that cannot be read are [`TlsError::Certificate`] *(0.12.0)*. A
 /// switch gives the system clock, the clock the certificate's dates come from.
-/// The dates and the clock are given by [`readable_time`].
+/// The dates and the clock are given by [`readable_time`]. At start the text
+/// says that the switch had begun, its previous-key file written, that it
+/// cannot be finished now and this start changed nothing of it, and that the
+/// start can be tried again when the clock is right *(0.12.0)*.
 fn require_valid_at(
     material: &TlsMaterial,
     dir: &std::path::Path,
     clock: i64,
+    phase: Phase,
 ) -> Result<(), TlsError> {
     const CAUSE: &str = "A clock that was set wrong when the certificate was made, or since, is \
                          a possible cause. The switch is refused, and the current certificate \
                          stays";
+    const AT_START: &str = "The switch had begun, and its previous-key file is written; it \
+                            cannot be finished now, and this start changed nothing of it. A \
+                            clock that was set wrong is a possible cause; the start can be tried \
+                            again when the clock is right";
     const START_OVER: &str = "start over with a new generation 0 and have an operator approve \
                               the identity anew with the peers";
     let (Some(not_before), Some(not_after)) = (material.not_before(), material.not_after()) else {
@@ -1167,12 +1244,20 @@ fn require_valid_at(
         )));
     };
     if clock < not_before {
+        let way_on = match phase {
+            Phase::Running => format!(
+                "{CAUSE}; the next call checks again. If it will not become valid in time, \
+                 {START_OVER}"
+            ),
+            Phase::Start => {
+                format!("{AT_START}. If it will not become valid in time, {START_OVER}")
+            }
+        };
         return Err(TlsError::Io {
             path: Some(dir.to_path_buf()),
             detail: format!(
                 "the certificate in {} is not valid yet: it is valid from {}, and the system \
-                 clock says {}. {CAUSE}; the next call checks again. If it will not become valid \
-                 in time, {START_OVER}",
+                 clock says {}. {way_on}",
                 dir.display(),
                 readable_time(not_before),
                 readable_time(clock)
@@ -1180,11 +1265,15 @@ fn require_valid_at(
         });
     }
     if clock > not_after {
+        let way_on = match phase {
+            Phase::Running => format!("{CAUSE}. To go on, {START_OVER}"),
+            Phase::Start => format!("{AT_START}. If the clock is right, {START_OVER}"),
+        };
         return Err(TlsError::Io {
             path: Some(dir.to_path_buf()),
             detail: format!(
                 "the certificate in {} has expired: it was valid until {}, and the system clock \
-                 says {}. {CAUSE}. To go on, {START_OVER}",
+                 says {}. {way_on}",
                 dir.display(),
                 readable_time(not_after),
                 readable_time(clock)
@@ -2074,6 +2163,14 @@ pub struct OwnMaterial {
 /// This layer is the reason `schedule.rs` alone was not enough. It was a
 /// correct state machine with nothing to steer — it could say "we should roll
 /// now", but nothing happened.
+///
+/// The calls that change it, in memory or on disk ([`prepare`](Self::prepare),
+/// [`acked`](Self::acked), [`acked_handled`](Self::acked_handled),
+/// [`add_peer`](Self::add_peer), [`remove_peer`](Self::remove_peer),
+/// [`save_pending`](Self::save_pending), [`roll_if_ready`](Self::roll_if_ready)
+/// and [`roll_if_ready_gated`](Self::roll_if_ready_gated)), run one at a time,
+/// so one `Announcer` may be shared between threads *(0.12.0)*. Two
+/// `Announcer` objects on one directory, or two processes, are not kept apart.
 pub struct Announcer {
     name: String,
     dir: std::path::PathBuf,
@@ -2104,6 +2201,11 @@ pub struct Announcer {
     /// since its first save made it *(0.12.0)*. Only that first save creates
     /// the directory.
     dir_set_up: AtomicBool,
+    /// Held for the whole of every call that reads and then changes the
+    /// announcer's state, in memory or on disk, so that such calls run one at
+    /// a time *(0.12.0)*. Taken once, at the public entry, through
+    /// [`Announcer::one_at_a_time`]; nothing called under it takes it again.
+    operation: Mutex<()>,
 }
 
 impl Announcer {
@@ -2165,7 +2267,11 @@ impl Announcer {
     /// a regular file, or for `new/` a real directory, is [`TlsError::Io`]
     /// naming it. What the start repaired is listed by
     /// [`repaired`](Self::repaired); when the start fails after repairing
-    /// something, the error says what *(0.12.0)*.
+    /// something, the error says what *(0.12.0)*. At the end of a start that
+    /// succeeds, what nettls writes in a `new/` that no promise names is
+    /// removed, with `new/` itself when nothing else is in it, and listed: it
+    /// was never announced, or its switch is already done. A removal that
+    /// fails is listed too, and does not stop the start *(0.12.0)*.
     ///
     /// `name` must be a component name, by
     /// [`canonical::require_component_name`](crate::canonical::require_component_name),
@@ -2214,6 +2320,7 @@ impl Announcer {
             repaired: Vec::new(),
             adopted_without_previous: false,
             dir_set_up: AtomicBool::new(false),
+            operation: Mutex::new(()),
         };
         // What the start repaired before it failed is said in the error
         // (0.12.0).
@@ -2231,6 +2338,82 @@ impl Announcer {
             self.adopted_without_previous = self.restore_without_previous()?;
         }
         self.restore_pending()?;
+        self.remove_unpromised_new()?;
+        Ok(())
+    }
+
+    /// Removes `new/` at the end of a start when no promise names it
+    /// *(0.12.0)*: a `prepare` stopped before its promise was written, or a
+    /// cleanup stopped after it. It runs only once the material is restored
+    /// and found consistent and the promise is handled, so a start that fails,
+    /// such as one that finds a stopped switch without its promise, leaves
+    /// `new/` as it is. What was done is listed by [`Announcer::repaired`]; a
+    /// `new/` that cannot be removed does not stop the start, and is listed
+    /// too, saying why.
+    fn remove_unpromised_new(&mut self) -> Result<(), TlsError> {
+        if self
+            .pending
+            .read()
+            .map_err(|_| TlsError::poisoned("the pending lock"))?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let new_dir = self.dir.join(NEW_DIR);
+        if !files::exists_dir(&new_dir)? {
+            return Ok(());
+        }
+        // Only what nettls itself puts in `new/` is removed; a removal that
+        // fails does not stop the start, and is said.
+        const STILL_THERE: &str = "no promise names it, so the start goes on";
+        let mut removed = Vec::new();
+        for name in [
+            crate::material::CERT_FILE,
+            crate::material::KEY_FILE,
+            Self::LOCKED_FILE,
+            "cert.tmp",
+            "key.tmp",
+            "material.tmp",
+        ] {
+            let path = new_dir.join(name);
+            match files::remove(&path, STILL_THERE) {
+                Ok(true) => removed.push(path.display().to_string()),
+                Ok(false) => {}
+                Err(e) => {
+                    self.repaired.push(e.to_string());
+                    return Ok(());
+                }
+            }
+        }
+        let staging = new_dir.join(".tmp-material");
+        match files::remove_dir(&staging, STILL_THERE) {
+            Ok(true) => removed.push(staging.display().to_string()),
+            Ok(false) => {}
+            Err(e) => {
+                self.repaired.push(e.to_string());
+                return Ok(());
+            }
+        }
+        match files::remove_dir_if_empty(&new_dir, STILL_THERE) {
+            Ok(true) => self.repaired.push(format!(
+                "removed {}, which no promise names: it was never announced, or its switch is \
+                 already done, and the next prepare would replace it",
+                new_dir.display()
+            )),
+            Ok(false) if removed.is_empty() => self.repaired.push(format!(
+                "left {}, which no promise names, since nettls did not write what is in it",
+                new_dir.display()
+            )),
+            Ok(false) => self.repaired.push(format!(
+                "removed {} from {}, which no promise names: it was never announced, or its \
+                 switch is already done; {} and the rest in it were left, since nettls did not \
+                 write them",
+                removed.join(" and "),
+                new_dir.display(),
+                new_dir.display()
+            )),
+            Err(e) => self.repaired.push(e.to_string()),
+        }
         Ok(())
     }
 
@@ -2242,6 +2425,14 @@ impl Announcer {
         self.password.is_some()
     }
 
+    /// The guard that makes the calls that change the announcer run one at a
+    /// time *(0.12.0)*. A poisoned lock is [`TlsError::LockPoisoned`].
+    fn one_at_a_time(&self) -> Result<std::sync::MutexGuard<'_, ()>, TlsError> {
+        self.operation
+            .lock()
+            .map_err(|_| TlsError::poisoned("the operation lock"))
+    }
+
     /// What the start repaired in the announcer's directory, one plain
     /// sentence each with the path: what was done, and why it was the only
     /// right answer *(0.12.0)*. Listed: temp files an interrupted write left,
@@ -2249,8 +2440,11 @@ impl Announcer {
     /// interrupted save of `cert.pem` + `key.pem` settled, by the rule of
     /// [`CertSource::auto`]; a staging directory nettls does not use,
     /// removed; a switch that stopped after the previous-key file was written,
-    /// finished; and the promise and `new/` removed when the promise names the
-    /// certificate already in use. Empty when the start repaired nothing.
+    /// finished; the promise and `new/` removed when the promise names the
+    /// certificate already in use; and the files nettls writes in a `new/` that
+    /// no promise names, removed, with `new/` itself when nothing else is in
+    /// it. A removal that fails there is listed too, and does not stop the
+    /// start. Empty when the start repaired nothing.
     pub fn repaired(&self) -> &[String] {
         &self.repaired
     }
@@ -2294,8 +2488,11 @@ impl Announcer {
     /// the switch is made (§6.8a).
     ///
     /// The promise is saved before the announcement is returned, so a restart
-    /// resumes it (§6.9c). If saving fails, the error is returned, and the next
-    /// call saves it again *(0.10.0)*.
+    /// resumes it (§6.9c). If saving fails, the error is returned and memory is
+    /// left as it was before the call: nothing is pending and the schedule has
+    /// not moved, so the announcement does not exist; the pair already written
+    /// to `new/` is replaced by the next call, or removed by the next start
+    /// *(0.12.0)*.
     ///
     /// While the previous key is missing, see [`Status::previous_key_missing`],
     /// and nothing is pending, the call is [`TlsError::Io`] for the
@@ -2316,11 +2513,12 @@ impl Announcer {
     /// was made by that first save, and is gone now is [`TlsError::Io`]
     /// naming it, and nothing is created *(0.12.0)*.
     pub fn prepare(&self, now: i64) -> Result<Announcement, TlsError> {
+        let _one = self.one_at_a_time()?;
         // A poisoned lock is an error here, before anything is written
         // (0.12.0). Read as "nothing is out", it would put a new certificate
         // over the announced one in `new/`.
         if let Some(k) = self.pending()? {
-            self.save_pending()?;
+            self.write_pending()?;
             return Ok(k);
         }
         if self.previous_key_missing()? {
@@ -2387,6 +2585,13 @@ impl Announcer {
         )?;
         drop(m);
 
+        // The promise is on disk before the announcement exists: if it cannot
+        // be written, memory is left as it was before the call (0.12.0).
+        let schedule_before = self
+            .schedule
+            .read()
+            .map_err(|_| TlsError::poisoned("the rotation lock"))?
+            .clone();
         *self
             .pending
             .write()
@@ -2399,7 +2604,17 @@ impl Announcer {
             .write()
             .map_err(|_| TlsError::poisoned("the rotation lock"))?
             .announced(now);
-        self.save_pending()?;
+        if let Err(e) = self.write_pending() {
+            *self
+                .pending
+                .write()
+                .map_err(|_| TlsError::poisoned("the pending lock"))? = None;
+            *self
+                .schedule
+                .write()
+                .map_err(|_| TlsError::poisoned("the rotation lock"))? = schedule_before;
+            return Err(e);
+        }
         Ok(k)
     }
 
@@ -2427,6 +2642,7 @@ impl Announcer {
         receipt: &Receipt,
         pinned_pubkey: &[u8],
     ) -> Result<(), TlsError> {
+        let _one = self.one_at_a_time()?;
         self.acknowledge(peer, "receipt", receipt.announcer(), |s, announced| {
             s.acked(peer, receipt, pinned_pubkey, announced)
         })
@@ -2442,6 +2658,7 @@ impl Announcer {
         handled: &Handled,
         pinned_pubkey: &[u8],
     ) -> Result<(), TlsError> {
+        let _one = self.one_at_a_time()?;
         self.acknowledge(
             peer,
             "handled message",
@@ -2469,6 +2686,11 @@ impl Announcer {
         ack: impl FnOnce(&mut Schedule, &str) -> Result<(), TlsError>,
     ) -> Result<(), TlsError> {
         crate::canonical::require_component_name(peer, "peer")?;
+        let schedule_before = self
+            .schedule
+            .read()
+            .map_err(|_| TlsError::poisoned("the rotation lock"))?
+            .clone();
         {
             let pending = self
                 .pending
@@ -2494,7 +2716,21 @@ impl Announcer {
                 .map_err(|_| TlsError::poisoned("the rotation lock"))?;
             ack(&mut schedule, p.announcement.new_fingerprint())?;
         }
-        self.save_pending()
+        self.write_pending_or_set_back(schedule_before)
+    }
+
+    /// Writes the promise after the schedule was changed; if it cannot be
+    /// written, the schedule is set back to `before`, so memory agrees with
+    /// the disk *(0.12.0)*.
+    fn write_pending_or_set_back(&self, before: Schedule) -> Result<(), TlsError> {
+        let written = self.write_pending();
+        if written.is_err() {
+            *self
+                .schedule
+                .write()
+                .map_err(|_| TlsError::poisoned("the rotation lock"))? = before;
+        }
+        written
     }
 
     /// Register a peer while running *(0.11.0)*. From now on its
@@ -2510,11 +2746,20 @@ impl Announcer {
     /// [`TlsError::Params`], and neither the schedule nor the saved promise
     /// changes *(0.12.0)*.
     pub fn add_peer(&self, name: impl Into<String>) -> Result<(), TlsError> {
+        // The caller's conversion runs before the lock is taken, so it cannot
+        // block on it (0.12.0).
+        let name: String = name.into();
+        let _one = self.one_at_a_time()?;
+        let before = self
+            .schedule
+            .read()
+            .map_err(|_| TlsError::poisoned("the rotation lock"))?
+            .clone();
         self.schedule
             .write()
             .map_err(|_| TlsError::poisoned("the rotation lock"))?
             .add_peer(name)?;
-        self.save_pending()
+        self.write_pending_or_set_back(before)
     }
 
     /// Remove a peer while running *(0.11.0)* — a decommissioned module that
@@ -2527,11 +2772,17 @@ impl Announcer {
     /// It takes no proof: it is the operator's named way out, not an
     /// acknowledgement *(0.12.0)*.
     pub fn remove_peer(&self, name: &str) -> Result<(), TlsError> {
+        let _one = self.one_at_a_time()?;
+        let before = self
+            .schedule
+            .read()
+            .map_err(|_| TlsError::poisoned("the rotation lock"))?
+            .clone();
         self.schedule
             .write()
             .map_err(|_| TlsError::poisoned("the rotation lock"))?
             .remove_peer(name);
-        self.save_pending()
+        self.write_pending_or_set_back(before)
     }
 
     /// Switch certificates — **only** if everyone has acked, or 14 days have
@@ -2597,41 +2848,32 @@ impl Announcer {
         now: i64,
         safe_now: impl FnOnce() -> bool,
     ) -> Result<Option<String>, TlsError> {
-        {
-            let r = self
-                .schedule
-                .read()
-                .map_err(|_| TlsError::poisoned("the rotation lock"))?;
-            if !r.can_roll(now) {
-                return Ok(None);
-            }
-        }
-        // The announced fingerprint is taken from `Pending`. The key is not:
-        // it is built from the pair read from `new/` below (0.12.0).
         let announced_fp = {
-            let g = self
-                .pending
-                .read()
-                .map_err(|_| TlsError::poisoned("the pending lock"))?;
-            let Some(p) = g.as_ref() else {
-                return Ok(None);
-            };
-            // Something is pending, so the next rotation time must be
-            // computable before the gate is asked or `new/` is read. The
-            // latest time a draw can give is checked here, so the draw below
-            // cannot fail on it.
-            roll_time(now, LATEST_ROLL_AFTER_S)?;
-            p.announcement.new_fingerprint().to_string()
+            let _one = self.one_at_a_time()?;
+            match self.due_switch(now)? {
+                Some(fp) => fp,
+                None => return Ok(None),
+            }
         };
 
         // The consumer's gate — last word before anything moves (SPEC-nettls §6.7e).
+        // It is asked without the operation lock, so a gate that calls the
+        // announcer cannot block on it; what it answered for is checked again
+        // under the lock (0.12.0).
         if !safe_now() {
             return Ok(None);
+        }
+        let _one = self.one_at_a_time()?;
+        match self.due_switch(now)? {
+            Some(fp) if same_fingerprint(&fp, &announced_fp) => {}
+            // Another call switched, or the state moved, while the gate was
+            // asked: there is nothing to do.
+            _ => return Ok(None),
         }
 
         // Write and check everything first; nothing in memory moves until the
         // disk holds the new pair (0.10.0).
-        let (fresh, new_fp) = self.load_announced(&announced_fp)?;
+        let (fresh, new_fp) = self.load_announced(&announced_fp, Phase::Running)?;
         let mut next = self
             .schedule
             .read()
@@ -2685,6 +2927,37 @@ impl Announcer {
             .map_err(|_| TlsError::poisoned("the rotation lock"))? = next;
         self.clean_up_switch(&new_fp)?;
         Ok(Some(old))
+    }
+
+    /// The fingerprint of the pending announcement when a switch to it is due:
+    /// everyone has acknowledged (or the 14 days of
+    /// [`Schedule::set_roll_without_acks`] have passed), the rate limit allows
+    /// it, and an announcement is pending. `None` when no switch is due. The
+    /// next rotation time must be computable, or it is [`TlsError::Params`].
+    fn due_switch(&self, now: i64) -> Result<Option<String>, TlsError> {
+        {
+            let r = self
+                .schedule
+                .read()
+                .map_err(|_| TlsError::poisoned("the rotation lock"))?;
+            if !r.can_roll(now) {
+                return Ok(None);
+            }
+        }
+        // The announced fingerprint is taken from `Pending`. The key is not:
+        // it is built from the pair read from `new/` (0.12.0).
+        let g = self
+            .pending
+            .read()
+            .map_err(|_| TlsError::poisoned("the pending lock"))?;
+        let Some(p) = g.as_ref() else {
+            return Ok(None);
+        };
+        // Something is pending, so the next rotation time must be computable
+        // before the gate is asked or `new/` is read. The latest time a draw
+        // can give is checked here, so the draw cannot fail on it.
+        roll_time(now, LATEST_ROLL_AFTER_S)?;
+        Ok(Some(p.announcement.new_fingerprint().to_string()))
     }
 
     /// Is it time to announce? A poisoned lock is [`TlsError::LockPoisoned`]
@@ -3075,6 +3348,13 @@ impl Announcer {
     /// `prepare`, and writing it a second time would have given us two places
     /// to protect and one to forget.
     pub fn save_pending(&self) -> Result<(), TlsError> {
+        let _one = self.one_at_a_time()?;
+        self.write_pending()
+    }
+
+    /// [`Announcer::save_pending`], for a caller that holds the operation
+    /// lock.
+    fn write_pending(&self) -> Result<(), TlsError> {
         let path = self.dir.join(PENDING_FILE);
         let v = self
             .pending
@@ -3130,10 +3410,14 @@ impl Announcer {
     /// [`MAX_CERT_PEM_LEN`](crate::announcement::MAX_CERT_PEM_LEN) bytes is
     /// [`TlsError::Proof`] *(0.12.0)*. Content that is not JSON of the right
     /// form, not UTF-8 included, is [`TlsError::Proof`] naming the file, in
-    /// fixed words that do not show the content *(0.12.0)*. A pair in `new/` that cannot be loaded
-    /// is [`TlsError::Io`] for `new/`, with the load's error in the text, and
-    /// locked memory that cannot be had while it is loaded is
-    /// [`TlsError::LockedMemory`] *(0.12.0)*.
+    /// fixed words that do not show the content *(0.12.0)*. A pair in `new/`
+    /// that cannot be loaded gives the class and text of what failed, with a
+    /// note that it was met while loading the pair the pending rotation
+    /// announced. Only when a file of the pair is not there, or its content
+    /// is damaged (`Pem`, `Certificate`, `KeyMismatch`, `Envelope`), does the
+    /// note say that the promise cannot be kept and an operator must clean up;
+    /// for anything else, such as a failure of the system or a wrong password,
+    /// it says that the promise stands and nothing was changed *(0.12.0)*.
     fn restore_pending(&mut self) -> Result<bool, TlsError> {
         let Some((on_disk, k)) = self.read_promise()? else {
             return Ok(false);
@@ -3159,17 +3443,41 @@ impl Announcer {
             return Ok(false);
         }
         let new_dir = self.dir.join(NEW_DIR);
-        let m = self.load(&new_dir).map_err(|e| match e {
-            // Locked memory that cannot be had says nothing about the files.
-            TlsError::LockedMemory(_) => e,
-            _ => TlsError::Io {
-                path: Some(new_dir.clone()),
-                detail: format!(
-                    "the pending file promises a rotation, but the key material in «new/» is \
-                     missing or damaged ({e}). The promise cannot be kept — this must be cleaned \
-                     up by an operator"
-                ),
-            },
+        // What failed keeps its class and text; the note says where, and the
+        // advice to clean up is given only for a pair that is not there or is
+        // damaged. A failure of the system, or a wrong password, leaves the
+        // promise standing (0.12.0).
+        let met = format!(
+            "; this was met while loading the pair in {} that the pending rotation announced",
+            new_dir.display()
+        );
+        let stands = format!("{met}; the promise stands, and nothing was changed");
+        let present = self
+            .pair_files_there(&new_dir)
+            .map_err(|e| files::with_note(e, &stands))?;
+        if !present {
+            self.refuse_other_form_in_new(&new_dir)?;
+        }
+        let m = self.load(&new_dir).map_err(|e| {
+            let damaged = !present
+                || matches!(
+                    e,
+                    TlsError::Pem(_)
+                        | TlsError::Certificate(_)
+                        | TlsError::KeyMismatch(_)
+                        | TlsError::Envelope(_)
+                );
+            if damaged {
+                files::with_note(
+                    e,
+                    &format!(
+                        "{met}, so the promise cannot be kept — this must be cleaned up by an \
+                         operator"
+                    ),
+                )
+            } else {
+                files::with_note(e, &stands)
+            }
         })?;
         let der = m.leaf_der()?.to_vec();
         let new_pkcs8 = crate::pkcs8::pkcs8_p256(m.key_der(), &der)?;
@@ -3581,12 +3889,18 @@ mod bound_tests {
             .unwrap()
             .prepare(100)
             .unwrap();
-        set_len(&d.join("new").join(Announcer::LOCKED_FILE), max + 1);
+        let locked_in_new = d.join(NEW_DIR).join(Announcer::LOCKED_FILE);
+        set_len(&locked_in_new, max + 1);
         let err = refused(announcer(&d, &anchor, Some("secret")));
         match &err {
-            TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(d.join("new").as_path())),
+            TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(locked_in_new.as_path())),
             other => panic!("expected Io, got {other:?}"),
         }
+        assert!(
+            err.to_string()
+                .contains("the promise stands, and nothing was changed"),
+            "{err}"
+        );
         assert!(err.to_string().contains(&text("the locked file")), "{err}");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -3680,7 +3994,14 @@ mod bound_tests {
         for path in &left {
             assert!(!path.exists(), "{} is left", path.display());
         }
-        assert_eq!(a.repaired().len(), left.len(), "{:?}", a.repaired());
+        // And then `new/`, which no promise names (0.12.0).
+        assert_eq!(a.repaired().len(), left.len() + 1, "{:?}", a.repaired());
+        assert!(!d.join(NEW_DIR).exists());
+        assert!(
+            a.repaired()[left.len()].contains("which no promise names"),
+            "{:?}",
+            a.repaired()
+        );
         for (said, path) in a.repaired().iter().zip(&left) {
             assert!(
                 said.starts_with(&format!("removed {}", path.display())),
@@ -3998,6 +4319,303 @@ mod bound_tests {
     }
 
     #[test]
+    fn concurrent_switches_on_one_announcer_give_one_switch_and_a_whole_directory() {
+        // 0.12.0: four threads released together, over four rounds.
+        let d = scratch("concurrent-roll");
+        let anchor = anchor();
+        let a = announcer(&d, &anchor, None).unwrap();
+        for round in 0..4i64 {
+            let now = 100 + round * 3 * DAY_S;
+            let announced = a.prepare(now).unwrap();
+            ack(&a, &announced);
+            let barrier = std::sync::Barrier::new(4);
+            let switched: Vec<bool> = std::thread::scope(|scope| {
+                let threads: Vec<_> = (0..4)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            a.roll_if_ready(now + DAY_S).unwrap().is_some()
+                        })
+                    })
+                    .collect();
+                threads.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            assert_eq!(switched.iter().filter(|s| **s).count(), 1, "round {round}");
+            let trio = a.own_trio().unwrap();
+            assert_eq!(trio.current_fingerprint, announced.new_fingerprint());
+            // The directory is whole: a start reads the same chain from it,
+            // which checks that previous and current differ and that the key
+            // belongs to the certificate.
+            let b = announcer(&d, &anchor, None).unwrap();
+            assert_eq!(b.own_trio().unwrap(), trio, "round {round}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn concurrent_prepares_give_every_caller_the_same_announcement() {
+        // 0.12.0
+        let d = scratch("concurrent-prepare");
+        let anchor = anchor();
+        let a = announcer(&d, &anchor, None).unwrap();
+        let barrier = std::sync::Barrier::new(4);
+        let announced: Vec<String> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        a.prepare(100).unwrap().new_fingerprint().to_string()
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert!(
+            announced.iter().all(|fp| *fp == announced[0]),
+            "{announced:?}"
+        );
+        let b = announcer(&d, &anchor, None).unwrap();
+        assert_eq!(
+            b.pending().unwrap().unwrap().new_fingerprint(),
+            announced[0]
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A key PEM whose DER is cut short: a key that cannot be loaded.
+    fn damaged_key_pem() -> Vec<u8> {
+        let der = anchor().anchor_pkcs8().unwrap().expose(|k| k.to_vec());
+        crate::pem::encode("PRIVATE KEY", &der[..der.len() - 8]).unwrap()
+    }
+
+    #[test]
+    fn a_damaged_key_gives_the_same_class_at_start_at_a_switch_and_in_the_directory() {
+        // 0.12.0: `Pem` in each place; at start with the advice to clean up.
+        let d = scratch("damaged-key-in-new");
+        let anchor = anchor();
+        let a = announcer(&d, &anchor, None).unwrap();
+        let announced = a.prepare(100).unwrap();
+        ack(&a, &announced);
+        let new_dir = d.join(NEW_DIR);
+        std::fs::write(new_dir.join(crate::material::KEY_FILE), damaged_key_pem()).unwrap();
+
+        let err = a.roll_if_ready(200).unwrap_err();
+        assert!(matches!(err, TlsError::Pem(_)), "at a switch: {err:?}");
+        let err = refused(announcer(&d, &anchor, None));
+        assert!(matches!(err, TlsError::Pem(_)), "at start: {err:?}");
+        assert!(
+            err.to_string().contains(&format!(
+                "; this was met while loading the pair in {} that the pending rotation \
+                 announced, so the promise cannot be kept — this must be cleaned up by an \
+                 operator",
+                new_dir.display()
+            )),
+            "{err}"
+        );
+
+        let own = scratch("damaged-key-in-dir");
+        TlsMaterial::load(&CertSource::self_signed(SelfSignedParams::default()))
+            .unwrap()
+            .save_pem(&own)
+            .unwrap();
+        std::fs::write(own.join(crate::material::KEY_FILE), damaged_key_pem()).unwrap();
+        let err = refused(announcer(&own, &anchor, None));
+        assert!(matches!(err, TlsError::Pem(_)), "in the directory: {err:?}");
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&own);
+    }
+
+    #[test]
+    fn a_wrong_password_at_start_leaves_the_promise_standing() {
+        // 0.12.0: not "missing or damaged"; nothing is changed, and with the
+        // right password the start goes on.
+        let d = scratch("wrong-password");
+        let anchor = anchor();
+        announcer(&d, &anchor, Some("secret"))
+            .unwrap()
+            .prepare(100)
+            .unwrap();
+        let before = files(&d);
+        let err = refused(announcer(&d, &anchor, Some("another")));
+        assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+        assert!(
+            err.to_string().contains(&format!(
+                "; this was met while loading the pair in {} that the pending rotation \
+                 announced; the promise stands, and nothing was changed",
+                d.join(NEW_DIR).display()
+            )),
+            "{err}"
+        );
+        assert_eq!(files(&d), before, "something on disk changed");
+        let b = announcer(&d, &anchor, Some("secret")).unwrap();
+        assert!(b.pending().unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn at_start_a_certificate_outside_its_dates_says_the_start_can_be_tried_again() {
+        // 0.12.0: there is no next call at start.
+        let m = anchor();
+        let (nb, na) = (m.not_before().unwrap(), m.not_after().unwrap());
+        let dir = std::path::Path::new("rotation/new");
+        for (clock, what, way_on) in [
+            (
+                nb - 1,
+                "is not valid yet",
+                "If it will not become valid in time, start over",
+            ),
+            (na + 1, "has expired", "If the clock is right, start over"),
+        ] {
+            let text = require_valid_at(&m, dir, clock, Phase::Start)
+                .unwrap_err()
+                .to_string();
+            for part in [
+                what,
+                "The switch had begun, and its previous-key file is written; it cannot be \
+                 finished now, and this start changed nothing of it",
+                "the start can be tried again when the clock is right",
+                way_on,
+            ] {
+                assert!(text.contains(part), "{part:?} is missing: {text}");
+            }
+            assert!(!text.contains("the next call"), "{text}");
+            assert!(!text.contains("The switch is refused"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_new_directory_no_promise_names_is_removed_at_start_and_listed() {
+        // 0.12.0: a `prepare` stopped before its promise was written.
+        let d = scratch("unpromised-new");
+        let anchor = anchor();
+        announcer(&d, &anchor, None).unwrap().prepare(100).unwrap();
+        std::fs::remove_file(d.join(PENDING_FILE)).unwrap();
+        let b = announcer(&d, &anchor, None).unwrap();
+        assert!(!d.join(NEW_DIR).exists());
+        assert_eq!(b.repaired().len(), 1, "{:?}", b.repaired());
+        assert!(
+            b.repaired()[0].starts_with(&format!(
+                "removed {}, which no promise names",
+                d.join(NEW_DIR).display()
+            )),
+            "{:?}",
+            b.repaired()
+        );
+
+        // A cleanup that stopped after the promise was removed.
+        let a = announcer(&d, &anchor, None).unwrap();
+        let announced = a.prepare(200).unwrap();
+        ack(&a, &announced);
+        a.roll_if_ready(300).unwrap().expect("the switch");
+        anchor.save_pem(&d.join(NEW_DIR)).unwrap();
+        let c = announcer(&d, &anchor, None).unwrap();
+        assert!(!d.join(NEW_DIR).exists());
+        assert!(
+            c.repaired()
+                .iter()
+                .any(|r| r.contains("which no promise names")),
+            "{:?}",
+            c.repaired()
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_start_without_the_previous_key_file_and_with_damaged_material_gives_the_loads_class() {
+        // 0.12.0: the load's own class, naming the file.
+        let d = scratch("missing-previous-damaged");
+        let anchor = anchor();
+        TlsMaterial::load(&CertSource::self_signed(SelfSignedParams::default()))
+            .unwrap()
+            .save_pem(&d)
+            .unwrap();
+        let key = d.join(crate::material::KEY_FILE);
+        std::fs::write(&key, damaged_key_pem()).unwrap();
+        let err = refused(announcer(&d, &anchor, None));
+        assert!(matches!(err, TlsError::Pem(_)), "{err:?}");
+        assert!(
+            err.to_string().contains(&key.display().to_string()),
+            "{err}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_changed_password_setup_with_a_rotation_pending_leaves_the_promise_standing() {
+        // 0.12.0: the pair is there, in the other form; no advice to clean up.
+        for (first, then, other) in [
+            (Some("secret"), None, Announcer::LOCKED_FILE),
+            (None, Some("secret"), crate::material::CERT_FILE),
+        ] {
+            let d = scratch("changed-setup");
+            let anchor = anchor();
+            announcer(&d, &anchor, first).unwrap().prepare(100).unwrap();
+            let before = files(&d);
+            let err = refused(announcer(&d, &anchor, then));
+            let path = d.join(NEW_DIR).join(other);
+            match &err {
+                TlsError::Io { path: p, .. } => assert_eq!(p.as_deref(), Some(path.as_path())),
+                other => panic!("expected Io, got {other:?}"),
+            }
+            let text = err.to_string();
+            assert!(
+                text.contains(
+                    "The password setup has changed since it was saved; the promise stands, and \
+                     nothing was changed"
+                ),
+                "{text}"
+            );
+            assert!(!text.contains("cleaned up"), "{text}");
+            assert_eq!(files(&d), before, "something on disk changed");
+            let b = announcer(&d, &anchor, first).unwrap();
+            assert!(b.pending().unwrap().is_some());
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn a_prepare_whose_promise_cannot_be_written_leaves_nothing_pending() {
+        // 0.12.0: the promise is on disk before the announcement exists. A
+        // directory where the promise goes stops its write.
+        let d = scratch("promise-not-written");
+        let anchor = anchor();
+        let a = announcer(&d, &anchor, None).unwrap();
+        std::fs::create_dir(d.join(PENDING_FILE)).unwrap();
+        a.prepare(100).unwrap_err();
+        assert!(a.pending().unwrap().is_none());
+        assert!(a.own_trio().unwrap().next_fingerprint.is_none());
+        assert!(a.status(100, 200).unwrap().waiting_for.is_empty());
+        std::fs::remove_dir(d.join(PENDING_FILE)).unwrap();
+        let k = a.prepare(101).unwrap();
+        assert_eq!(a.pending().unwrap(), Some(k));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_new_directory_no_promise_names_keeps_what_nettls_did_not_write() {
+        // 0.12.0: only nettls' own files go; `new/` stays with the rest.
+        let d = scratch("unpromised-new-foreign");
+        let anchor = anchor();
+        announcer(&d, &anchor, None).unwrap().prepare(100).unwrap();
+        std::fs::remove_file(d.join(PENDING_FILE)).unwrap();
+        let foreign = d.join(NEW_DIR).join("notes.txt");
+        std::fs::write(&foreign, b"not nettls'").unwrap();
+        let b = announcer(&d, &anchor, None).unwrap();
+        assert!(foreign.exists());
+        for name in [crate::material::CERT_FILE, crate::material::KEY_FILE] {
+            assert!(!d.join(NEW_DIR).join(name).exists(), "{name} is left");
+        }
+        assert_eq!(b.repaired().len(), 1, "{:?}", b.repaired());
+        assert!(
+            b.repaired()[0]
+                .ends_with("and the rest in it were left, since nettls did not write them"),
+            "{:?}",
+            b.repaired()
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_pending_file_that_is_not_utf8_is_proof_naming_it() {
         // 0.12.0: content that cannot be parsed, in fixed words.
         let d = scratch("pending-not-utf8");
@@ -4205,7 +4823,7 @@ mod bound_tests {
         let (nb, na) = (m.not_before().unwrap(), m.not_after().unwrap());
         let dir = std::path::Path::new("rotation/new");
         for clock in [nb, nb + 1, na] {
-            require_valid_at(&m, dir, clock).unwrap();
+            require_valid_at(&m, dir, clock, Phase::Running).unwrap();
         }
         for (clock, what, way_on) in [
             (
@@ -4231,7 +4849,7 @@ mod bound_tests {
                  with a new generation 0",
             ),
         ] {
-            let err = require_valid_at(&m, dir, clock).unwrap_err();
+            let err = require_valid_at(&m, dir, clock, Phase::Running).unwrap_err();
             match &err {
                 TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(dir)),
                 other => panic!("expected Io, got {other:?}"),
@@ -4412,8 +5030,12 @@ mod bound_tests {
             .unwrap();
         stop_switch_after_previous_key(&d, &anchor, None);
         std::fs::remove_file(d.join(PENDING_FILE)).unwrap();
+        let before = files(&d);
 
         let err = refused(announcer(&d, &anchor, None));
+        // The start fails, and `new/` is left with the pair it needs (0.12.0).
+        assert_eq!(files(&d), before, "something on disk changed");
+        assert!(d.join(NEW_DIR).join(crate::material::KEY_FILE).exists());
         match &err {
             TlsError::Io { path, .. } => assert_eq!(
                 path.as_deref(),

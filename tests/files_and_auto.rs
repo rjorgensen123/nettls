@@ -414,6 +414,82 @@ fn a_damaged_key_or_certificate_is_reported_as_what_it_is_not_as_a_mismatch() {
 
 #[cfg(unix)]
 #[test]
+fn a_named_pipe_or_a_directory_as_the_callers_key_file_is_refused_without_being_opened() {
+    // 0.12.0: a link may be followed, but what the path leads to must be a
+    // regular file. The load runs in a thread, so a hang fails the test.
+    let dir = TempDir::new("caller-pipe");
+    TlsMaterial::load(&CertSource::self_signed(params()))
+        .unwrap()
+        .save_pem(dir.path())
+        .unwrap();
+    let cert = dir.path().join(CERT_FILE);
+    let pipe = dir.path().join("pipe.pem");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    if made.is_ok_and(|s| s.success()) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (c, p) = (cert.clone(), pipe.clone());
+        std::thread::spawn(move || {
+            let loaded = TlsMaterial::load(&CertSource::files(&c, &p)).map(|_| ());
+            let _ = tx.send(loaded.map_err(|e| e.to_string()));
+        });
+        let loaded = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the load hung on a named pipe");
+        let text = loaded.unwrap_err();
+        assert!(
+            text.contains("it is a named pipe, not a regular file"),
+            "{text}"
+        );
+    } else {
+        eprintln!("named pipe not checked: mkfifo did not run");
+    }
+    let e = TlsMaterial::load(&CertSource::files(&cert, dir.path())).unwrap_err();
+    assert!(matches!(e, nettls::TlsError::Io { .. }), "{e:?}");
+    assert!(
+        e.to_string()
+            .contains("it is a directory, not a regular file"),
+        "{e}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_nothing_as_the_callers_key_file_says_so() {
+    // 0.12.0: the link is there; what it leads to is not.
+    let dir = TempDir::new("caller-dangling");
+    TlsMaterial::load(&CertSource::self_signed(params()))
+        .unwrap()
+        .save_pem(dir.path())
+        .unwrap();
+    let link = dir.path().join("key-link.pem");
+    std::os::unix::fs::symlink(dir.path().join("gone.pem"), &link).unwrap();
+    let e = TlsMaterial::load(&CertSource::files(dir.path().join(CERT_FILE), &link)).unwrap_err();
+    assert!(matches!(e, nettls::TlsError::Io { .. }), "{e:?}");
+    assert!(
+        e.to_string()
+            .contains("it is a symbolic link, and what it leads to is not there"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_first_save_that_stopped_is_cleaned_up_and_said_truly() {
+    // 0.12.0: no pair was in place before the first save of `auto`.
+    let dir = TempDir::new("first-save-stopped");
+    let (other, _) = another_pair("first-save-stopped-other");
+    fs::copy(other.path().join(CERT_FILE), dir.path().join(CERT_TMP)).unwrap();
+    fs::copy(other.path().join(KEY_FILE), dir.path().join(KEY_TMP)).unwrap();
+    let m = TlsMaterial::load(&CertSource::auto(dir.path(), params())).unwrap();
+    assert_eq!(m.origin(), CertOrigin::Generated);
+    assert!(
+        m.repaired()[0].ends_with("no pair was in place before that save, and none is now"),
+        "{:?}",
+        m.repaired()
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_link_where_auto_keeps_its_pair_is_refused_and_files_follows_it() {
     // 0.12.0: the pair in an `auto` directory is nettls' own; the files a
     // caller points at may be links.

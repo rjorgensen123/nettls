@@ -1960,7 +1960,7 @@ fn a_pending_file_with_an_unknown_key_is_refused_at_start() {
 }
 
 #[test]
-fn a_pending_rotation_whose_pair_in_new_is_missing_is_io_for_new_at_start() {
+fn a_pending_rotation_whose_key_in_new_is_missing_is_io_for_that_key_at_start() {
     use nettls::announcer::{Announcer, OwnMaterial, Schedule};
 
     nettls::install_crypto_provider();
@@ -1986,20 +1986,19 @@ fn a_pending_rotation_whose_pair_in_new_is_missing_is_io_for_new_at_start() {
     .err()
     .expect("a pending rotation whose pair in `new/` is missing is refused");
     let _ = std::fs::remove_dir_all(&dir);
+    // The missing file is named, and only then is the advice to clean up
+    // given (0.12.0).
+    let key = new_dir.join(nettls::KEY_FILE);
     match &err {
-        nettls::TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(new_dir.as_path())),
+        nettls::TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(key.as_path())),
         other => panic!("expected Io, got {other:?}"),
     }
     assert!(
-        err.to_string().contains(
-            "the pending file promises a rotation, but the key material in «new/» is missing or \
-             damaged ("
-        ),
-        "{err}"
-    );
-    assert!(
-        err.to_string()
-            .contains("The promise cannot be kept — this must be cleaned up by an operator"),
+        err.to_string().contains(&format!(
+            "; this was met while loading the pair in {} that the pending rotation announced, so \
+             the promise cannot be kept — this must be cleaned up by an operator",
+            new_dir.display()
+        )),
         "{err}"
     );
 }

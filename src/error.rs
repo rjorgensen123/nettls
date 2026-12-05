@@ -87,8 +87,11 @@ pub enum TlsError {
     /// The sealed envelope ([`crate::envelope`]) or the password lock
     /// ([`crate::lockbox`]) failed: an input that is too short or of the wrong
     /// format, or a key, derivation or sealing step that did not succeed
-    /// *(0.11.0)*, or an input too long for krypto's largest blob *(0.12.0)*,
-    /// or content krypto refuses as too large after opening *(0.12.0)*. A
+    /// *(0.11.0)*, or an input too long for krypto's largest blob *(0.12.0)*.
+    /// In the password lock, memory that cannot be had for the key is
+    /// [`TlsError::LockedMemory`] and a nonce that cannot be drawn is
+    /// [`TlsError::Random`] *(0.12.0)*;
+    /// also content krypto refuses as too large after opening *(0.12.0)*. A
     /// wrong key or password is [`TlsError::ProofInvalid`]. A locked file on
     /// disk over the bound is [`TlsError::Io`], before it is read *(0.12.0)*.
     Envelope(String),

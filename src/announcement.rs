@@ -1690,6 +1690,40 @@ mod archive_tests {
     }
 
     #[test]
+    fn records_appended_from_several_threads_at_once_all_read_back_whole() {
+        // 0.12.0: each record goes in one write.
+        let d = tmpdir("threads");
+        let k = announcement("a");
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..4 {
+                        archive(&d, &k).unwrap();
+                    }
+                });
+            }
+        });
+        let (v, skipped) = read_archive(&d).unwrap();
+        assert_eq!((v.len(), skipped), (32, 0));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_archive_that_exists_keeps_its_mode() {
+        // 0.12.0: the mode is set only when the file is created.
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmpdir("keeps-mode");
+        let path = d.join(ARCHIVE_FILE);
+        std::fs::write(&path, b"").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        archive(&d, &announcement("a")).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_record_cut_short_is_skipped_and_the_next_one_is_read() {
         // 0.12.0: the next record starts on a line of its own.
         let d = tmpdir("torn");

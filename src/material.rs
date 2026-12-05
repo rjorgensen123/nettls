@@ -202,7 +202,10 @@ impl CertSource {
     ///
     /// Each file is at most 1 MiB: a longer one is [`TlsError::Io`] at
     /// [`TlsMaterial::load`], refused before it is read, and a file that grows
-    /// past 1 MiB while it is read is refused too *(0.12.0)*.
+    /// past 1 MiB while it is read is refused too *(0.12.0)*. A path may be a
+    /// symbolic link, but what it leads to must be a regular file: a named
+    /// pipe, a device or a directory is [`TlsError::Io`] saying what it is,
+    /// refused before it is opened *(0.12.0)*.
     pub fn files(cert_path: impl Into<PathBuf>, key_path: impl Into<PathBuf>) -> Self {
         Self {
             kind: Kind::Files {
@@ -885,9 +888,16 @@ pub(crate) fn settle_interrupted_save(
             } else {
                 cert_tmp.display().to_string()
             };
+            // What is in place now is what was there before the save: a pair,
+            // or nothing when it was the first save (0.12.0).
+            let before = if files::exists(&cert_path)? {
+                "the pair in place is the one from before that save"
+            } else {
+                "no pair was in place before that save, and none is now"
+            };
             repaired.push(format!(
                 "removed {removed}, left by a save of the pair that stopped before anything was \
-                 put in place: the pair in place is the one from before that save"
+                 put in place: {before}"
             ));
             Ok(())
         }

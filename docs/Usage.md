@@ -66,7 +66,8 @@ fingerprint changes every time — and everyone who recognized you no longer doe
 > belong, or has no certificate beside it, is reported and left untouched, since it may be the only
 > copy of a key; `repaired()` lists what was done *(0.12.0)*. The two files are nettls' own: a
 > symbolic link in their place is an error, while the files you give `CertSource::files` may be
-> links *(0.12.0)*.
+> links; what they lead to must be regular files, and a named pipe or a device is refused before it
+> is opened *(0.12.0)*.
 >
 > ⚠ **An expired stored certificate is reused too** — marked `ReusedExpired`. The service comes
 > up, and clients complain about the date; a nettls client refuses it with an expiry error unless

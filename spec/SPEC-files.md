@@ -22,12 +22,14 @@ fixed once, and a new file gets everything without anyone having to remember it.
 | Files | Whose | What this document says about them |
 |---|---|---|
 | The files nettls writes in a directory it is given: the certificate and key, the locked material, the previous-key file, the pending-rotation file, the directory for the next certificate, the archive of announcements, and the temporary files that belong to them | nettls' own | Everything in §3 |
-| A certificate file and a key file the caller points at | the caller's | They are read with a size limit, and their content is checked like any other. Where they live, what they are and who wrote them is the caller's; they may be links |
+| A certificate file and a key file the caller points at | the caller's | They are read with a size limit, and their content is checked like any other. Where they live and who wrote them is the caller's. They may be links, but what a link leads to must be a regular file: anything else is refused |
 
 ## 3. What the file layer guarantees
 
 - **One way.** All access to nettls' own files goes through one module. No other code touches
   the file system for them, and a test in the crate holds that fence.
+- **One operation at a time.** The operations of one announcer that change its files run one
+  after the other, also when several threads call them at once.
 - **A write is whole or absent.** A file is written beside its target, made durable, given its
   mode and then put in place in one step, and the directory is made durable after it. A reader
   never meets a half-written file. The archive of announcements is the one file that grows: a
@@ -41,7 +43,10 @@ fixed once, and a new file gets everything without anyone having to remember it.
   start, for every file, so no secret stays in a temporary file. A program that only saves and
   never starts from the directory has it settled at its next save. A leftover that an interrupted
   save cannot explain is not removed: it is reported and left as it is, because it may be the
-  only copy of a key.
+  only copy of a key. The directory for the next certificate is another matter when no promise
+  names it: a start that has found everything else in order removes what nettls wrote in it,
+  and the directory when nothing else is there, since the certificate in it was never announced
+  or is already in use.
 - **A file must be what it is expected to be.** nettls' own files are regular files: not a link,
   a directory or a device, and the file that was examined is the file that is read. Anything
   else is refused. A link lying where a temporary file goes is removed and never followed.
@@ -71,8 +76,9 @@ fixed once, and a new file gets everything without anyone having to remember it.
 - **An error says what actually happened.** Every failure the layer knows of is reported for
   what it is, naming the file, or the directory where several files are read as one: the cause
   decides the class, and the same failure gives the same class and the same kind of text
-  wherever it happens. A file that is absent is not an error
-  where absence is a valid state, and «absent» is kept apart from «could not tell».
+  wherever it happens. A failure that is not about a file, such as memory that cannot be
+  locked, says what it was for. A file that is absent is not an error where absence is a valid
+  state, and «absent» is kept apart from «could not tell».
 
 ## 4. The failures it handles
 
@@ -97,7 +103,7 @@ Known, and not handled:
 
 | Failure | Why |
 |---|---|
-| Two processes writing in the same directory at once | They would use the same temporary names. One process per directory is the caller's to ensure |
+| Two announcers, or two processes, using the same directory at once | Each would act on what it holds in memory, and they would use the same temporary names. One announcer per directory is the caller's to ensure |
 | A file replaced by something that blocks when opened, in the instant between being examined and being opened | Only someone who can write in the directory can do it (§5) |
 | A system without file modes and file identity | The checks that rest on them are not made there |
 | Memory running out while content is being parsed | The process ends, as for any other allocation |

@@ -141,10 +141,7 @@ pub fn unlock(password: &SecretString, file: &[u8]) -> Result<SecretBuf, TlsErro
     let salt = &file[MAGIC.len()..MAGIC.len() + SALT_LEN];
     let blob = &file[MAGIC.len() + SALT_LEN..];
 
-    let key = derive(password, salt)?;
-    let dk = krypto::MasterKey::from_bytes(key)
-        .and_then(|mk| mk.derive(b"nettls/local-state/v1", salt))
-        .map_err(|e| TlsError::Envelope(format!("key derivation failed: {e}")))?;
+    let dk = derive_lock_key(password, salt)?;
 
     krypto::open(&dk, blob).map_err(|e| match e {
         krypto::Error::Hardening(_) => TlsError::not_held("the unlocked content", e),
@@ -165,20 +162,41 @@ fn seal(
     plaintext: &SecretBuf,
     alg: Alg,
 ) -> Result<Vec<u8>, TlsError> {
+    let dk = derive_lock_key(password, salt)?;
+    // krypto's `Hardening` here is a nonce that could not be drawn (0.12.0).
+    krypto::seal(&dk, &KEY_ID, plaintext, alg).map_err(|e| match e {
+        krypto::Error::Hardening(_) => {
+            TlsError::Random(format!("the nonce to seal the local state: {e}"))
+        }
+        _ => TlsError::Envelope(format!("sealing failed: {e}")),
+    })
+}
+
+/// The key that locks and unlocks the local state, from the password and
+/// `salt`. Working memory or locked memory that cannot be had for it is
+/// [`TlsError::LockedMemory`], never [`TlsError::Envelope`], which is left for
+/// a blob that is damaged or of the wrong form *(0.12.0)*.
+fn derive_lock_key(password: &SecretString, salt: &[u8]) -> Result<krypto::DerivedKey, TlsError> {
     let key = derive(password, salt)?;
-    let dk = krypto::MasterKey::from_bytes(key)
+    krypto::MasterKey::from_bytes(key)
         .and_then(|mk| mk.derive(b"nettls/local-state/v1", salt))
-        .map_err(|e| TlsError::Envelope(format!("key derivation failed: {e}")))?;
-    krypto::seal(&dk, &KEY_ID, plaintext, alg)
-        .map_err(|e| TlsError::Envelope(format!("sealing failed: {e}")))
+        .map_err(|e| match e {
+            krypto::Error::Hardening(_) => TlsError::not_held("the key for the local state", e),
+            _ => TlsError::Envelope(format!("key derivation failed: {e}")),
+        })
 }
 
 /// The key for `salt` from the password. A password krypto refuses (`Format`,
-/// over its length limit) is [`TlsError::Params`] *(0.12.0)*.
+/// over its length limit) is [`TlsError::Params`] *(0.12.0)*. Working memory or
+/// locked memory that cannot be had for the derivation is
+/// [`TlsError::LockedMemory`] *(0.12.0)*.
 fn derive(password: &SecretString, salt: &[u8]) -> Result<SecretBuf, TlsError> {
     krypto::password::derive_key(password, salt, krypto::password::Preset::Interactive).map_err(
         |e| match e {
             krypto::Error::Format(_) => password_not_accepted(e),
+            krypto::Error::Hardening(_) => {
+                TlsError::not_held("the key derived from the password", e)
+            }
             _ => TlsError::Envelope(format!("argon2 derivation failed: {e}")),
         },
     )
@@ -399,6 +417,55 @@ mod tests {
             out.status.success() && stdout.contains("1 passed"),
             "{stdout}{}",
             String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn a_key_derived_from_the_password_that_cannot_be_held_is_locked_memory() {
+        // 0.12.0: not `Envelope`, which says the file is damaged. The test runs
+        // its own binary again with a memlock limit of one page: the password
+        // fits, the key derived from it does not. Skipped where no memlock
+        // limit binds, as above.
+        if !memlock_limit_binds() {
+            eprintln!("skipped: CAP_IPC_LOCK is set, so no memlock limit binds this process");
+            return;
+        }
+        let file = lock(&pw("secret"), b"x").unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "nettls-derive-memory-{}.locked",
+            std::process::id()
+        ));
+        std::fs::write(&path, &file).unwrap();
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(r#"ulimit -S -l "$1" && exec "$0" "$2" --exact --ignored"#)
+            .arg(std::env::current_exe().unwrap())
+            .arg((page_size() / 1024).to_string())
+            .arg("lockbox::tests::derive_under_a_one_page_memlock_limit")
+            .env(LOCKED_FILE_ENV, &path)
+            .output()
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    #[ignore = "run by a_key_derived_from_the_password_that_cannot_be_held_is_locked_memory, under a memlock limit of one page"]
+    fn derive_under_a_one_page_memlock_limit() {
+        let path = std::env::var_os(LOCKED_FILE_ENV).expect(
+            "started by a_key_derived_from_the_password_that_cannot_be_held_is_locked_memory",
+        );
+        let file = std::fs::read(path).unwrap();
+        let err = unlock(&pw("secret"), &file).unwrap_err();
+        assert!(matches!(err, TlsError::LockedMemory(_)), "{err:?}");
+        assert!(
+            format!("{err}").contains("the key derived from the password"),
+            "{err}"
         );
     }
 
