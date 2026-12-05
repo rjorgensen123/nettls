@@ -8,7 +8,11 @@
 //! [`Pending`]), the anchor handed to the consumer ([`TlsMaterial::anchor_pkcs8`]),
 //! the PEM read from disk, the PEM unlocked from `material.locked`, whose
 //! chain and key are parsed where they lie *(0.12.0)*, and the PEM written to
-//! disk.
+//! disk. What the announcer locks, and the previous-key file, are built in one
+//! buffer of their exact size, never reallocated, which `SecretBuf::from_vec`
+//! wipes as it takes it over, and they are sealed or written from locked
+//! memory; the previous key read back from `previous-key.json` goes into one
+//! buffer reserved once at that file's bound, and is wiped *(0.12.0)*.
 //!
 //! **The honest limit.** Two copies are outside our fence, and no amount of
 //! wrapping here changes that:

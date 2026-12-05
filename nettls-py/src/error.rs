@@ -15,13 +15,13 @@ pyo3::create_exception!(
     nettls_py,
     IoError,
     TlsError,
-    "`TlsError::Io`: file I/O failed; also a file or directory of the announcer's whose content it cannot use as it stands (0.12.0)."
+    "`TlsError::Io`: a file or directory could not be used: file I/O failed, or it is not what it should be (0.12.0); also a file or directory of the announcer's whose content it cannot use as it stands (0.12.0)."
 );
 pyo3::create_exception!(
     nettls_py,
     PemError,
     TlsError,
-    "`TlsError::Pem`: the PEM could not be parsed."
+    "`TlsError::Pem`: the PEM could not be parsed, or the private key in it could not be loaded: damaged, or of a kind the provider does not take (0.12.0)."
 );
 pyo3::create_exception!(
     nettls_py,

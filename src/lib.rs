@@ -141,6 +141,7 @@ pub mod signature;
 pub mod status;
 pub mod transport; // 0.8.3: the TLS channel's cipher, and its versions and key-exchange groups (0.12.0) — the consumer's choice (§6.0b)
 
+mod files; // 0.12.0: nettls' own files, the one module that touches the file system for them
 mod fingerprint;
 pub mod pem; // pub since 0.8.1: PEM building is TLS domain and lives here
 mod pkcs8;

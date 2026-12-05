@@ -62,7 +62,11 @@ fingerprint changes every time — and everyone who recognized you no longer doe
 > is often a manual change gone wrong, and the operator needs to know. To start over, remove both
 > files. What an interrupted save left beside them is settled before they are read: a save that
 > put nothing in place is cleaned up, and one that stopped between the certificate and the key is
-> finished when the key belongs to the certificate *(0.12.0)*.
+> finished when the key belongs to the certificate *(0.12.0)*. A key left there that does not
+> belong, or has no certificate beside it, is reported and left untouched, since it may be the only
+> copy of a key; `repaired()` lists what was done *(0.12.0)*. The two files are nettls' own: a
+> symbolic link in their place is an error, while the files you give `CertSource::files` may be
+> links *(0.12.0)*.
 >
 > ⚠ **An expired stored certificate is reused too** — marked `ReusedExpired`. The service comes
 > up, and clients complain about the date; a nettls client refuses it with an expiry error unless

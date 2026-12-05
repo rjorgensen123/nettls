@@ -36,8 +36,9 @@ material = nettls.TlsMaterial.load(nettls.CertSource.auto("/tls", params))
 print(material.origin(), material.fingerprint_sha256(), material.days_until_expiry())
 ```
 
-Log `origin()` at startup, for the reason Usage gives. A stored identity that cannot be loaded is
-an error, not a reason for a new one.
+Log `origin()` at startup, for the reason Usage gives, and `repaired()`, the list of what the load
+repaired in the directory *(0.12.0)*. A stored identity that cannot be loaded is an error, not a
+reason for a new one.
 
 The connection is `nettls_py.stream`, which exists only in Python, as does `nettls_py.sslcontext`
 (below): Rust consumers drive rustls themselves, and Python has nothing that can. A caller with its
@@ -194,8 +195,8 @@ changing nothing: that is why the receipt goes first *(0.12.0)*.
 
 **The side that rotates** binds a `RotatingResolver` once and lets the `Announcer` drive it. The
 announcer keeps its own keys on disk, locked with the password, and picks up where it was after a
-restart. With `None` for the password it stores them in cleartext, and `keys_locked()` says which
-*(0.12.0)*:
+restart. With `None` for the password it stores them in cleartext, and `keys_locked()` says which,
+and `repaired()` lists what the start repaired in its directory *(0.12.0)*:
 
 ```python
 from nettls_py import announcer as an

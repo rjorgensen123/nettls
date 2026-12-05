@@ -406,6 +406,20 @@ typically a server that also answers browsers, writes it with
 policy that cannot work is refused when it is made. `spec/THREAT-MODEL.md` is
 at 0.3.
 
+### ⚠ Changed — one file layer handles every file nettls owns *(2026-12-05)*
+
+All reading, writing and removing of nettls' own files goes through one module,
+with the goal written in `spec/SPEC-files.md`: a file that is a link or not a
+regular file is refused (files the caller points at may still be links),
+leftovers from an interrupted write are settled at start, a directory that
+vanished is reported and not made again, and what a start repaired is listed
+by the new `TlsMaterial::repaired()` and `Announcer::repaired()`. An `Io` error
+now begins «could not use {path}: …», a key that cannot be loaded is `Pem` and
+no longer `KeyMismatch`, an oversized locked file is `Io` and no longer
+`Envelope`, and a leftover `key.tmp` that an interrupted save cannot explain
+stops the start and is left untouched. No file format, name or mode changes: a
+directory written by an earlier nettls is read as before.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

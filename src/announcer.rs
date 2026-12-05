@@ -44,10 +44,12 @@
 //! timing follows `now` alone.
 
 use std::collections::BTreeSet;
-use zeroize::Zeroize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use zeroize::Zeroizing;
 
 use crate::announcement::{Announcement, Handled, Receipt};
 use crate::error::{TlsError, to_hex};
+use crate::files::{self, Whose};
 use crate::fingerprint::same_fingerprint;
 
 /// Seconds in a day.
@@ -426,6 +428,10 @@ impl Schedule {
     }
 }
 
+/// The directory in the announcer's directory that holds the announced pair
+/// from announcement to switch.
+const NEW_DIR: &str = "new";
+
 impl Announcer {
     /// The file name the locked material is stored under.
     const LOCKED_FILE: &'static str = "material.locked";
@@ -441,59 +447,129 @@ impl Announcer {
     /// Without a password we fall back to `save_pem`, i.e. cleartext. That is
     /// not a shortcut: it is the mode 1 path, where the operator owns the file.
     /// But the choice is made in one place, not spread across the call sites.
+    ///
+    /// `dir` must be there: a directory that vanished while it was in use is
+    /// [`TlsError::Io`] naming it, and nothing is created *(0.12.0)*.
     fn save(&self, m: &TlsMaterial, dir: &std::path::Path) -> Result<(), TlsError> {
         let Some(pw) = &self.password else {
-            return m.save_pem(dir);
+            return m.save_pair(dir, crate::material::Setup::DirMustExist);
         };
         // Built and locked in memory, then written once *(0.11.0)*. The key is
         // never on disk in cleartext — up to 0.10 it went through a staging
         // directory, `.tmp-material`, where a crash could leave it.
         let (cert, key) = m.pem_pair()?;
         // The PEM pair and the combined cleartext stay in locked memory until
-        // `lock` has produced the blob. The layout is the one `load` splits:
-        // the chain, a newline, the key.
+        // `lock` has produced the blob, apart from one buffer of the exact
+        // size of the combined cleartext, which is never reallocated and is
+        // wiped as it is moved into locked memory *(0.12.0)*. The layout is
+        // the one `load` splits: the chain, a newline, the key.
+        let path = dir.join(Self::LOCKED_FILE);
         let combined = key.expose(|k| {
-            let mut s = cert;
-            s.extend_from_slice(b"\n");
+            let len = cert.len().saturating_add(1).saturating_add(k.len());
+            let mut s = Zeroizing::new(Vec::new());
+            s.try_reserve_exact(len)
+                .map_err(|_| files::no_memory_to_write(&path, len))?;
+            s.extend_from_slice(&cert);
+            s.push(b'\n');
             s.extend_from_slice(k);
-            crate::secret::hold(s)
+            crate::secret::hold(std::mem::take(&mut *s))
         })?;
-        let locked = combined.expose(|b| crate::lockbox::lock(pw, b))?;
-        crate::pem::create_private_dir(dir)?;
-        crate::pem::write_atomic(&dir.join(Self::LOCKED_FILE), &locked, 0o600)
+        let locked = crate::lockbox::lock_secret(pw, &combined)?;
+        files::write(
+            &path,
+            "the locked file",
+            crate::lockbox::MAX_FILE_LEN,
+            &locked,
+            0o600,
+        )
     }
 
     /// Removes a staging directory up to 0.10 could leave behind with a
     /// cleartext key in it, if a crash came between writing and deleting it
-    /// *(0.11.0)*. "Not there" is fine; anything else is an error, because a
-    /// key we could not remove is one the operator must know about.
-    fn remove_old_staging(dir: &std::path::Path) -> Result<(), TlsError> {
+    /// *(0.11.0)*, and adds what was done to `repaired`. "Not there" is fine;
+    /// anything else is an error, because a key we could not remove is one the
+    /// operator must know about.
+    fn remove_old_staging(
+        dir: &std::path::Path,
+        repaired: &mut Vec<String>,
+    ) -> Result<(), TlsError> {
         let staging = dir.join(".tmp-material");
-        match std::fs::remove_dir_all(&staging) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(TlsError::io(&staging, e)),
+        if files::remove_dir(
+            &staging,
+            "it may hold a private key in cleartext, and an operator must remove it",
+        )? {
+            repaired.push(format!(
+                "removed {}, a staging directory nettls does not use, which may hold a private \
+                 key in cleartext: nothing depends on it",
+                staging.display()
+            ));
         }
+        Ok(())
+    }
+
+    /// Settles at start what an interrupted write left in the directory and
+    /// in `new/` *(0.12.0)*, and adds what was done to
+    /// [`Announcer::repaired`]: the old staging directory is removed, the temp
+    /// file of each single file is removed, and the pair `cert.pem` + `key.pem`
+    /// is settled by the rule of [`CertSource::auto`], with or without a
+    /// password. A `new/` that is not a real directory is an error, found
+    /// before anything in it is touched.
+    fn settle_at_start(&mut self) -> Result<(), TlsError> {
+        let repaired = &mut self.repaired;
+        // A cleartext key a crash under 0.10 or earlier left behind goes
+        // first, before anything is read (0.11.0).
+        Self::remove_old_staging(&self.dir, repaired)?;
+        let new_dir = self.dir.join(NEW_DIR);
+        let has_new = files::exists_dir(&new_dir)?;
+        if has_new {
+            Self::remove_old_staging(&new_dir, repaired)?;
+        }
+        // `previous-key.locked` and `previous-key.json` share the temp file;
+        // the one this setup writes is named.
+        let previous = self.dir.join(if self.password.is_some() {
+            Self::PREVIOUS_LOCKED_FILE
+        } else {
+            Self::PREVIOUS_CLEARTEXT_FILE
+        });
+        for target in [
+            self.dir.join(Self::LOCKED_FILE),
+            previous,
+            self.dir.join(PENDING_FILE),
+        ] {
+            files::settle_temp(&target, repaired)?;
+        }
+        crate::material::settle_interrupted_save(&self.dir, repaired)?;
+        if has_new {
+            files::settle_temp(&new_dir.join(Self::LOCKED_FILE), repaired)?;
+            crate::material::settle_interrupted_save(&new_dir, repaired)?;
+        }
+        Ok(())
     }
 
     /// Read the material back, locked or not.
     ///
-    /// Without a password, what an interrupted save left in `dir` is settled
-    /// first, by the rule of [`CertSource::auto`] *(0.12.0)*. With one, a
-    /// `material.locked` longer than [`lockbox::unlock`](crate::lockbox::unlock)
-    /// takes is refused before it is read *(0.12.0)*.
+    /// What an interrupted save left was settled at start, by
+    /// [`Announcer::settle_at_start`], and is settled before every save. With
+    /// a password, a `material.locked` longer than
+    /// [`lockbox::unlock`](crate::lockbox::unlock)
+    /// takes is refused with [`TlsError::Io`] before it is read *(0.12.0)*.
+    /// Each file must be a regular file of nettls' own; one that is missing is
+    /// [`TlsError::Io`] naming it, and an error about the content names the
+    /// file it was read from *(0.12.0)*.
     fn load(&self, dir: &std::path::Path) -> Result<TlsMaterial, TlsError> {
         let Some(pw) = &self.password else {
-            crate::material::settle_interrupted_save(dir)?;
-            return TlsMaterial::load(&CertSource::files(
-                dir.join(crate::material::CERT_FILE),
-                dir.join(crate::material::KEY_FILE),
-            ));
+            return crate::material::load_own_pair(dir)?
+                .ok_or_else(|| files::missing(&dir.join(crate::material::CERT_FILE)));
         };
         let path = dir.join(Self::LOCKED_FILE);
-        let mut f = std::fs::File::open(&path).map_err(|e| TlsError::io(&path, e))?;
-        let file = crate::lockbox::read_locked_file(&mut f, &path)?;
-        let out = crate::lockbox::unlock(pw, &file)?;
+        let file = files::read(
+            &path,
+            "the locked file",
+            crate::lockbox::MAX_FILE_LEN,
+            Whose::Own,
+        )?
+        .ok_or_else(|| files::missing(&path))?;
+        let out = crate::lockbox::unlock(pw, &file).map_err(|e| files::in_file(e, &path))?;
         out.expose(|b| {
             // Split on the raw bytes, and parse both parts where they lie in
             // locked memory: no copy of the key on the way *(0.12.0)*. The
@@ -511,6 +587,7 @@ impl Announcer {
                 crate::material::CertOrigin::Pem,
             )
         })
+        .map_err(|e| files::in_file(e, &path))
     }
 
     /// The path the `previous` key is stored under. The name follows from whether we lock.
@@ -545,32 +622,37 @@ impl Announcer {
     ) -> Result<(), TlsError> {
         let path = self.previous_path();
         let (fp, pkcs8) = previous;
-        // The on-disk struct needs a `Vec<u8>` for serde; it is wiped the
-        // moment the JSON exists.
-        let json = {
-            let on_disk = PreviousOnDisk {
-                fingerprint: fp.clone(),
-                pkcs8: pkcs8.expose(|b| b.to_vec()),
-                current: Some(current.to_string()),
+        // The key is serialized from where it lies in locked memory, into one
+        // buffer of the exact length of the JSON, counted first, so it is
+        // never reallocated; `from_vec` wipes it as it moves the JSON into a
+        // SecretBuf *(0.12.0)*. The bytes are the ones the file has always had.
+        let secret = pkcs8.expose(|key| {
+            let on_disk = PreviousToDisk {
+                fingerprint: fp,
+                pkcs8: key,
+                current: Some(current),
                 rolled_at: Some(rolled_at),
             };
-            serde_json::to_vec(&on_disk)
-        }
-        .map_err(|e| TlsError::Encode(format!("the previous key as JSON: {e}")))?;
+            let encode =
+                |e: serde_json::Error| TlsError::Encode(format!("the previous key as JSON: {e}"));
+            let mut count = ByteCount(0);
+            serde_json::to_writer(&mut count, &on_disk).map_err(encode)?;
+            let mut json = Zeroizing::new(Vec::new());
+            json.try_reserve_exact(count.0)
+                .map_err(|_| files::no_memory_to_write(&path, count.0))?;
+            serde_json::to_writer(&mut *json, &on_disk).map_err(encode)?;
+            krypto::SecretBuf::from_vec(std::mem::take(&mut *json))
+                .map_err(|e| TlsError::not_held("the previous key", e))
+        })?;
 
-        // The cleartext goes into a SecretBuf: `from_vec` zeroizes the source,
-        // and the buffer zeroizes itself when it goes out of scope. It contains
-        // a private key, and must not be left lying around in memory.
-        let secret = krypto::SecretBuf::from_vec(json)
-            .map_err(|e| TlsError::not_held("the previous key", e))?;
-
+        const WHAT: &str = "the previous-key file";
         match &self.password {
             Some(pw) => {
-                let out = secret.expose(|b| crate::lockbox::lock(pw, b))?;
-                crate::pem::write_atomic(&path, &out, 0o600)
+                let out = crate::lockbox::lock_secret(pw, &secret)?;
+                files::write(&path, WHAT, crate::lockbox::MAX_FILE_LEN, &out, 0o600)
             }
             // Written straight from locked memory, with no copy beside it.
-            None => secret.expose(|b| crate::pem::write_atomic(&path, b, 0o600)),
+            None => secret.expose(|b| files::write(&path, WHAT, MAX_STATE_FILE_LEN, b, 0o600)),
         }
     }
 
@@ -612,9 +694,10 @@ impl Announcer {
     /// [`canonical::require_fingerprint`](crate::canonical::require_fingerprint),
     /// and its `pkcs8` an ECDSA P-256 private key krypto can sign with. Any of
     /// these faults is [`TlsError::Proof`], with the file's path in the text,
-    /// refused before the material in the directory is loaded or anything is
-    /// written *(0.12.0)*.
-    fn restore_material(&self) -> Result<bool, TlsError> {
+    /// refused before the material in the directory is loaded or written;
+    /// only what [`Announcer::settle_at_start`] settled may have changed
+    /// before, and the error says what that was *(0.12.0)*.
+    fn restore_material(&mut self) -> Result<bool, TlsError> {
         let Some(mut read_back) = self.read_previous()? else {
             return Ok(false);
         };
@@ -633,7 +716,7 @@ impl Announcer {
         };
         // The previous key signs the next announcement, so its fingerprint
         // and its key are checked here, before the material in the directory
-        // is loaded or anything is written *(0.12.0)*. So is `current`, which
+        // is loaded or written *(0.12.0)*. So is `current`, which
         // the errors below show *(0.12.0)*.
         crate::canonical::require_fingerprint(&read_back.fingerprint, "`fingerprint`").map_err(
             |e| match e {
@@ -646,7 +729,7 @@ impl Announcer {
             other => other,
         })?;
         // `hold` zeroizes the deserialized Vec as it moves it into the lock.
-        let previous_key = crate::secret::hold(std::mem::take(&mut read_back.pkcs8))?;
+        let previous_key = crate::secret::hold(std::mem::take(&mut *read_back.pkcs8))?;
         require_p256_key(&previous_key, "`pkcs8`").map_err(|r| previous_unusable(&path, &r))?;
 
         // `current` is derived from the material actually on disk — that is
@@ -657,10 +740,12 @@ impl Announcer {
             Ok(m) => {
                 let fp = to_hex(
                     "the certificate fingerprint",
-                    &krypto::sha256(m.cert_chain()[0].as_ref()),
+                    &krypto::sha256(m.leaf_der()?),
                 )?;
                 if self.switch_stopped(&read_back.fingerprint, &fp, c) {
-                    self.finish_switch(&read_back.fingerprint, c)?
+                    let finished = self.finish_switch(&read_back.fingerprint, c)?;
+                    self.repaired.push(self.finished_text(c));
+                    finished
                 } else {
                     (m, fp)
                 }
@@ -675,14 +760,16 @@ impl Announcer {
                     .current
                     .0
                     .clone();
-                if !(self.no_material() && self.switch_stopped(&read_back.fingerprint, &anchor, c))
+                if !(self.no_material()? && self.switch_stopped(&read_back.fingerprint, &anchor, c))
                 {
                     return Err(e);
                 }
-                self.finish_switch(&read_back.fingerprint, c)?
+                let finished = self.finish_switch(&read_back.fingerprint, c)?;
+                self.repaired.push(self.finished_text(c));
+                finished
             }
         };
-        let der = material.cert_chain()[0].as_ref().to_vec();
+        let der = material.leaf_der()?.to_vec();
         let current_pkcs8 = crate::pkcs8::pkcs8_p256(material.key_der(), &der)?;
 
         if same_fingerprint(&read_back.fingerprint, &current_fp) {
@@ -736,11 +823,11 @@ impl Announcer {
     /// that is missing. Material that cannot be loaded is the load's own
     /// error.
     fn restore_without_previous(&self) -> Result<bool, TlsError> {
-        if self.no_material() {
+        if self.no_material()? {
             return Ok(false);
         }
         let material = self.load(&self.dir)?;
-        let der = material.cert_chain()[0].as_ref().to_vec();
+        let der = material.leaf_der()?.to_vec();
         let fp = to_hex("the certificate fingerprint", &krypto::sha256(&der))?;
         let anchor = self
             .material
@@ -783,17 +870,32 @@ impl Announcer {
 
     /// Reads the previous-key file. `None` when there is none.
     ///
-    /// The file is checked against its bound before it is read *(0.12.0)*:
-    /// `previous-key.locked` against the longest file
-    /// [`lockbox::unlock`](crate::lockbox::unlock) takes, with
-    /// [`TlsError::Envelope`], and `previous-key.json` against
-    /// [`MAX_STATE_FILE_LEN`], with [`TlsError::Io`]. `previous-key.json` is
-    /// read into locked memory *(0.12.0)*.
+    /// The file is checked against its bound before it is read, with
+    /// [`TlsError::Io`] *(0.12.0)*: `previous-key.locked` against the longest
+    /// file [`lockbox::unlock`](crate::lockbox::unlock) takes, and
+    /// `previous-key.json` against [`MAX_STATE_FILE_LEN`]. `previous-key.json`
+    /// is read into locked memory *(0.12.0)*.
     fn read_previous(&self) -> Result<Option<PreviousOnDisk>, TlsError> {
         let path = self.previous_path();
-        let mut f = match std::fs::File::open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        let cleartext = match &self.password {
+            Some(pw) => files::read(
+                &path,
+                "the previous-key file",
+                crate::lockbox::MAX_FILE_LEN,
+                Whose::Own,
+            )?
+            .map(|raw| crate::lockbox::unlock(pw, &raw).map_err(|e| files::in_file(e, &path)))
+            .transpose()?,
+            None => files::read_secret(
+                &path,
+                "the previous-key file",
+                MAX_STATE_FILE_LEN,
+                Whose::Own,
+            )?,
+        };
+        let cleartext = match cleartext {
+            Some(c) => c,
+            None => {
                 // If the OTHER form is there, the setup has changed under our
                 // feet — a password added or removed. Then the chain is
                 // unreadable, and that must be said out loud.
@@ -802,7 +904,7 @@ impl Announcer {
                 } else {
                     Self::PREVIOUS_LOCKED_FILE
                 });
-                if other_form.exists() {
+                if files::exists(&other_form)? {
                     return Err(TlsError::Io {
                         path: Some(other_form.clone()),
                         detail: format!(
@@ -822,27 +924,20 @@ impl Announcer {
                 }
                 return Ok(None);
             }
-            Err(e) => return Err(TlsError::io(&path, e)),
-        };
-
-        let cleartext = match &self.password {
-            Some(pw) => {
-                let raw = crate::lockbox::read_locked_file(&mut f, &path)?;
-                crate::lockbox::unlock(pw, &raw)?
-            }
-            None => crate::pem::read_capped_secret(
-                &mut f,
-                MAX_STATE_FILE_LEN,
-                |e| TlsError::io(&path, e),
-                |len| {
-                    crate::pem::over_bound(&path, "the previous-key file", MAX_STATE_FILE_LEN, len)
-                },
-            )?,
         };
         let read_back: PreviousOnDisk =
             cleartext
                 .expose(|b| serde_json::from_slice(b))
                 .map_err(|e| {
+                    if e.to_string().starts_with(PKCS8_NO_MEMORY) {
+                        return TlsError::Io {
+                            path: Some(path.clone()),
+                            detail: format!(
+                                "the memory for the key in it, {MAX_STATE_FILE_LEN} bytes, could \
+                                 not be reserved; the key was not taken from it"
+                            ),
+                        };
+                    }
                     TlsError::Proof(format!(
                         "the previous key in {} could not be parsed: {}. It cannot be used. An \
                          operator must put a good copy of the file back, or start the announcer \
@@ -860,11 +955,11 @@ impl Announcer {
     /// its fingerprint. A switch uses it, and so does a start that finishes a
     /// stopped switch *(0.12.0)*.
     fn load_announced(&self, announced_fp: &str) -> Result<(TlsMaterial, String), TlsError> {
-        let new_dir = self.dir.join("new");
+        let new_dir = self.dir.join(NEW_DIR);
         let fresh = self.load(&new_dir)?;
         let new_fp = to_hex(
             "the certificate fingerprint",
-            &krypto::sha256(fresh.cert_chain()[0].as_ref()),
+            &krypto::sha256(fresh.leaf_der()?),
         )?;
         // What is installed must be what was announced. The
         // material in `new/` is our own, but it is read back from disk: a
@@ -875,7 +970,8 @@ impl Announcer {
                 path: Some(new_dir.clone()),
                 detail: format!(
                     "the certificate in {} is {new_fp}, but {announced_fp} was announced. The \
-                     switch is refused, and the current certificate stays",
+                     switch is refused, and the current certificate stays; this must be cleaned \
+                     up by an operator",
                     new_dir.display()
                 ),
             });
@@ -920,18 +1016,34 @@ impl Announcer {
         Ok((fresh, new_fp))
     }
 
+    /// What [`Announcer::repaired`] says after a start finished the switch to
+    /// `current`.
+    fn finished_text(&self, current: &str) -> String {
+        format!(
+            "finished the switch to {current}, which stopped after {} was written and before the \
+             material was: the promise in {} announces that certificate, and the pair in {} is \
+             it, so the switch could only be completed",
+            self.previous_path().display(),
+            self.dir.join(PENDING_FILE).display(),
+            self.dir.join(NEW_DIR).display()
+        )
+    }
+
     /// Whether the announcer has no material in its directory: none of the
     /// files [`Announcer::save`] writes it to is there. Until the first switch
-    /// it has written none, and the anchor stands for it *(0.12.0)*.
-    fn no_material(&self) -> bool {
-        let files: &[&str] = match self.password {
+    /// it has written none, and the anchor stands for it *(0.12.0)*. A path
+    /// that is not a regular file, or cannot be looked at, is an error.
+    fn no_material(&self) -> Result<bool, TlsError> {
+        let names: &[&str] = match self.password {
             Some(_) => &[Self::LOCKED_FILE],
             None => &[crate::material::CERT_FILE, crate::material::KEY_FILE],
         };
-        files.iter().all(|f| {
-            matches!(std::fs::symlink_metadata(self.dir.join(f)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-        })
+        for name in names {
+            if files::exists(&self.dir.join(name))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Reads back what a switch wrote and checks it (0.10.0).
@@ -939,7 +1051,7 @@ impl Announcer {
         let m = self.load(&self.dir)?;
         let on_disk = to_hex(
             "the certificate fingerprint",
-            &krypto::sha256(m.cert_chain()[0].as_ref()),
+            &krypto::sha256(m.leaf_der()?),
         )?;
         let chain_ok = self.read_previous()?.is_some_and(|p| {
             same_fingerprint(&p.fingerprint, previous)
@@ -959,51 +1071,38 @@ impl Announcer {
         })
     }
 
-    /// Removes the promise and `new/` once the switch to `current` is done.
-    fn clean_up_switch(&self, current: &str) -> Result<(), TlsError> {
-        let gone = |r: std::io::Result<()>| match r {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(e),
-            _ => None,
-        };
+    /// Removes `new/` and then the promise once the switch to `current` is
+    /// done *(0.12.0)*. In that order a start always finds what is left: while
+    /// the promise is there and names the current certificate, a start removes
+    /// both.
+    ///
+    /// Returns the paths it removed, `new/` first.
+    fn clean_up_switch(&self, current: &str) -> Result<Vec<std::path::PathBuf>, TlsError> {
         let promise = self.dir.join(PENDING_FILE);
-        let new_dir = self.dir.join("new");
-        for (path, err) in [
-            (&promise, gone(std::fs::remove_file(&promise))),
-            (&new_dir, gone(std::fs::remove_dir_all(&new_dir))),
-        ] {
-            if let Some(e) = err {
-                return Err(TlsError::Io {
-                    path: Some(path.clone()),
-                    detail: format!(
-                        "{e}; the switch to {current} is done, and the next start removes it"
-                    ),
-                });
-            }
+        let new_dir = self.dir.join(NEW_DIR);
+        let mut removed = Vec::new();
+        if files::remove_dir(
+            &new_dir,
+            &format!(
+                "the switch to {current} is done, and the next start removes it, together with {}",
+                promise.display()
+            ),
+        )? {
+            removed.push(new_dir);
         }
-        Ok(())
+        if files::remove(
+            &promise,
+            &format!("the switch to {current} is done, and the next start removes it"),
+        )? {
+            removed.push(promise);
+        }
+        Ok(removed)
     }
 }
 
 /// The longest cleartext state file the announcer reads, `previous-key.json`
 /// and `pending-rotation.json`, in bytes *(0.12.0)*.
 const MAX_STATE_FILE_LEN: usize = 1024 * 1024;
-
-/// Reads the open cleartext state file `f`, found at `path` and named `what`.
-/// A file over [`MAX_STATE_FILE_LEN`] is [`TlsError::Io`], refused before it
-/// is read, and so is one that grows past the bound while it is read
-/// *(0.12.0)*.
-fn read_state_file(
-    f: &mut std::fs::File,
-    path: &std::path::Path,
-    what: &str,
-) -> Result<Vec<u8>, TlsError> {
-    crate::pem::read_capped(
-        f,
-        MAX_STATE_FILE_LEN,
-        |e| TlsError::io(path, e),
-        |len| crate::pem::over_bound(path, what, MAX_STATE_FILE_LEN, len),
-    )
-}
 
 /// Checks that `pkcs8` is an ECDSA P-256 private key krypto can sign with.
 /// When it is not, the error names `field` and gives krypto's reason, for the
@@ -1037,9 +1136,9 @@ fn json_fault(e: &serde_json::Error) -> String {
 /// what is wrong with it *(0.12.0)*.
 fn previous_unusable(path: &std::path::Path, reason: &str) -> TlsError {
     TlsError::Proof(format!(
-        "the previous-key file {} cannot be used: {reason}. Nothing was changed. An operator \
-         must put a good copy of the file back, or start the announcer over with an empty \
-         directory and a new anchor",
+        "the previous-key file {} cannot be used: {reason}. The material was not loaded or \
+         written. An operator must put a good copy of the file back, or start the announcer \
+         over with an empty directory and a new anchor",
         path.display()
     ))
 }
@@ -1113,13 +1212,16 @@ fn readable_time(t: i64) -> String {
     }
 }
 
-/// The previous generation's key, as it lies on disk. A JSON key the type
-/// does not know is refused when the file is read *(0.12.0)*.
-#[derive(serde::Serialize, serde::Deserialize)]
+/// The previous generation's key, as it is read from disk. A JSON key the
+/// type does not know is refused when the file is read *(0.12.0)*.
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PreviousOnDisk {
     fingerprint: String,
-    pkcs8: Vec<u8>,
+    /// Read into one buffer, reserved once and never reallocated, and wiped
+    /// when it is dropped *(0.12.0)*.
+    #[serde(deserialize_with = "pkcs8_reserved_once")]
+    pkcs8: Zeroizing<Vec<u8>>,
     /// The fingerprint of the `current` this `previous` belongs to. Files
     /// written before 0.10.0 do not have it, and such a file is refused at
     /// start *(0.12.0)*.
@@ -1131,10 +1233,70 @@ struct PreviousOnDisk {
     rolled_at: Option<i64>,
 }
 
-impl Drop for PreviousOnDisk {
-    fn drop(&mut self) {
-        self.pkcs8.zeroize();
+/// The previous generation's key, as it is written to disk: the fields of
+/// [`PreviousOnDisk`] in the same order, borrowed, so the key is serialized
+/// from where it lies *(0.12.0)*. A `&[u8]` is written as a `Vec<u8>` is, as a
+/// list of numbers.
+#[derive(serde::Serialize)]
+struct PreviousToDisk<'a> {
+    fingerprint: &'a str,
+    pkcs8: &'a [u8],
+    current: Option<&'a str>,
+    rolled_at: Option<i64>,
+}
+
+/// Counts the bytes written to it and keeps none: the length a serialization
+/// will have.
+struct ByteCount(usize);
+
+impl std::io::Write for ByteCount {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
     }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The message [`pkcs8_reserved_once`] gives serde when the memory for the key
+/// cannot be reserved; `read_previous` turns it into [`TlsError::Io`] for the
+/// file.
+const PKCS8_NO_MEMORY: &str = "the memory for `pkcs8` could not be reserved";
+
+/// Reads `pkcs8` of the previous-key file into one buffer reserved once at
+/// [`MAX_STATE_FILE_LEN`] bytes, the bound of the file, so it never grows and
+/// leaves no copy behind *(0.12.0)*. A longer list is refused.
+fn pkcs8_reserved_once<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Zeroizing<Vec<u8>>, D::Error> {
+    struct Bytes;
+    impl<'de> serde::de::Visitor<'de> for Bytes {
+        type Value = Zeroizing<Vec<u8>>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "a list of at most {MAX_STATE_FILE_LEN} bytes")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            use serde::de::Error;
+            let mut out = Zeroizing::new(Vec::new());
+            out.try_reserve_exact(MAX_STATE_FILE_LEN)
+                .map_err(|_| A::Error::custom(PKCS8_NO_MEMORY))?;
+            while let Some(b) = seq.next_element::<u8>()? {
+                if out.len() == MAX_STATE_FILE_LEN {
+                    return Err(A::Error::invalid_length(out.len().saturating_add(1), &self));
+                }
+                out.push(b);
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_seq(Bytes)
 }
 
 /// An announcement we have published and are awaiting acknowledgement for.
@@ -1931,10 +2093,17 @@ pub struct Announcer {
     schedule: Arc<RwLock<Schedule>>,
     /// The announcement awaiting acknowledgement, with its key material.
     pending: Arc<RwLock<Option<Pending>>>,
+    /// What the start repaired in the directory, one sentence each
+    /// *(0.12.0)*. Read through [`Announcer::repaired`].
+    repaired: Vec<String>,
     /// Whether the start found no previous-key file and took the material in
     /// `dir`, another certificate than the anchor, as current *(0.12.0)*.
     /// Read through [`Announcer::previous_key_missing`].
     adopted_without_previous: bool,
+    /// Whether the announcer's directory has been there for it: at start, or
+    /// since its first save made it *(0.12.0)*. Only that first save creates
+    /// the directory.
+    dir_set_up: AtomicBool,
 }
 
 impl Announcer {
@@ -1956,8 +2125,8 @@ impl Announcer {
     ///    chain that exists but cannot be read is a fault, not an absence. A
     ///    previous-key file whose fingerprint, `current` field or key cannot
     ///    be used is refused too, with [`TlsError::Proof`] naming the file,
-    ///    before the material in `dir` is loaded or anything is written
-    ///    *(0.12.0)*.
+    ///    before the material in `dir` is loaded or written; what the start
+    ///    settled before, it says in the error *(0.12.0)*.
     /// 3. The previous-key file is missing, and `dir` holds the material of
     ///    another certificate than the anchor → that certificate becomes
     ///    current, with no previous, and is put into the resolver; material
@@ -1985,6 +2154,18 @@ impl Announcer {
     /// and the promise announces the certificate the file names as current,
     /// `new/` is checked as the switch checks it, written and read back. The
     /// gate is not asked.
+    ///
+    /// Before anything is read, what an interrupted write left in `dir` and
+    /// `new/` is settled *(0.12.0)*: temp files are removed, and `cert.tmp`
+    /// and `key.tmp` are settled by the rule of [`CertSource::auto`]. The
+    /// files the announcer keeps are nettls' own: `material.locked`,
+    /// `cert.pem` and `key.pem`, the previous-key file and
+    /// `pending-rotation.json` in `dir`, the pair in `new/`, and their temp
+    /// files; and `new/` itself. A symbolic link, or anything else that is not
+    /// a regular file, or for `new/` a real directory, is [`TlsError::Io`]
+    /// naming it. What the start repaired is listed by
+    /// [`repaired`](Self::repaired); when the start fails after repairing
+    /// something, the error says what *(0.12.0)*.
     ///
     /// `name` must be a component name, by
     /// [`canonical::require_component_name`](crate::canonical::require_component_name),
@@ -2030,17 +2211,27 @@ impl Announcer {
             material: Arc::new(RwLock::new(anchor)),
             schedule: Arc::new(RwLock::new(schedule)),
             pending: Arc::new(RwLock::new(None)),
+            repaired: Vec::new(),
             adopted_without_previous: false,
+            dir_set_up: AtomicBool::new(false),
         };
-        // A cleartext key a crash under 0.10 or earlier left behind goes
-        // first, before anything is read (0.11.0).
-        Self::remove_old_staging(&s.dir)?;
-        Self::remove_old_staging(&s.dir.join("new"))?;
-        if !s.restore_material()? {
-            s.adopted_without_previous = s.restore_without_previous()?;
+        // What the start repaired before it failed is said in the error
+        // (0.12.0).
+        match s.start() {
+            Ok(()) => Ok(s),
+            Err(e) => Err(files::after_repairs(e, &s.repaired)),
         }
-        s.restore_pending()?;
-        Ok(s)
+    }
+
+    /// The part of [`Announcer::new`] that reads and settles the directory.
+    fn start(&mut self) -> Result<(), TlsError> {
+        *self.dir_set_up.get_mut() = files::dir_is_there(&self.dir)?;
+        self.settle_at_start()?;
+        if !self.restore_material()? {
+            self.adopted_without_previous = self.restore_without_previous()?;
+        }
+        self.restore_pending()?;
+        Ok(())
     }
 
     /// Whether the private keys the announcer stores in its directory are
@@ -2049,6 +2240,19 @@ impl Announcer {
     /// anchor the consumer keeps itself.
     pub fn keys_locked(&self) -> bool {
         self.password.is_some()
+    }
+
+    /// What the start repaired in the announcer's directory, one plain
+    /// sentence each with the path: what was done, and why it was the only
+    /// right answer *(0.12.0)*. Listed: temp files an interrupted write left,
+    /// removed; a symbolic link where a temp file goes, removed; an
+    /// interrupted save of `cert.pem` + `key.pem` settled, by the rule of
+    /// [`CertSource::auto`]; a staging directory nettls does not use,
+    /// removed; a switch that stopped after the previous-key file was written,
+    /// finished; and the promise and `new/` removed when the promise names the
+    /// certificate already in use. Empty when the start repaired nothing.
+    pub fn repaired(&self) -> &[String] {
+        &self.repaired
     }
 
     /// A read-only view of our own generation triple — fingerprints, never
@@ -2106,6 +2310,11 @@ impl Announcer {
     /// One that is not is [`TlsError::Sign`], naming the key, before anything
     /// is made or written. An announcer that signs with an anchor key of
     /// another kind starts and serves, but cannot rotate *(0.12.0)*.
+    ///
+    /// The announcer's first save of its material, here, creates `dir` when
+    /// it is not there, and `new/` in it. A `dir` that was there at start, or
+    /// was made by that first save, and is gone now is [`TlsError::Io`]
+    /// naming it, and nothing is created *(0.12.0)*.
     pub fn prepare(&self, now: i64) -> Result<Announcement, TlsError> {
         // A poisoned lock is an error here, before anything is written
         // (0.12.0). Read as "nothing is out", it would put a new certificate
@@ -2146,11 +2355,21 @@ impl Announcer {
         }
 
         let fresh = TlsMaterial::load(&CertSource::self_signed(self.params.clone()))?;
-        let new_dir = self.dir.join("new");
-        crate::pem::create_private_dir(&new_dir)?;
+        // The announcer's first save of its material sets its directory up; a
+        // directory that vanished after that is found, not made again
+        // (0.12.0).
+        if !files::dir_is_there(&self.dir)? {
+            if self.dir_set_up.load(Ordering::SeqCst) {
+                return Err(files::dir_missing(&self.dir));
+            }
+            files::make_dir(&self.dir, Whose::Caller)?;
+        }
+        self.dir_set_up.store(true, Ordering::SeqCst);
+        let new_dir = self.dir.join(NEW_DIR);
+        files::make_dir(&new_dir, Whose::Own)?;
         self.save(&fresh, &new_dir)?;
 
-        let der = fresh.cert_chain()[0].as_ref().to_vec();
+        let der = fresh.leaf_der()?.to_vec();
         let pem = String::from_utf8(crate::pem::encode("CERTIFICATE", &der)?)
             .map_err(|e| TlsError::Pem(e.to_string()))?;
         let new_pkcs8 = crate::pkcs8::pkcs8_p256(fresh.key_der(), &der)?;
@@ -2364,7 +2583,8 @@ impl Announcer {
     ///
     /// What is read back from `new/` must be the certificate that was
     /// announced. If it is not, the switch is refused with
-    /// [`TlsError::Io`] for `new/` and nothing moves *(0.12.0)*.
+    /// [`TlsError::Io`] for `new/` and nothing moves *(0.12.0)*; the error
+    /// says that an operator must clean it up *(0.12.0)*.
     ///
     /// That certificate must also be valid by the system clock, the clock
     /// [`TlsMaterial::is_valid_now`] reads, and not by `now`. One that is not
@@ -2427,11 +2647,24 @@ impl Announcer {
         };
         // The key signed with from now on is that of the pair just read and
         // checked, built before anything is written (0.12.0).
-        let der = fresh.cert_chain()[0].as_ref().to_vec();
+        let der = fresh.leaf_der()?.to_vec();
         let new_pkcs8 = crate::pkcs8::pkcs8_p256(fresh.key_der(), &der)?;
         self.save_previous(&previous, &new_fp, now)?;
-        self.save(&fresh, &self.dir)?;
-        self.verify_switch(&new_fp, &previous.0)?;
+        // From here the previous-key file names the new certificate as
+        // current; a failure says what is in place and what comes next
+        // (0.12.0).
+        self.save(&fresh, &self.dir)
+            .and_then(|()| self.verify_switch(&new_fp, &previous.0))
+            .map_err(|e| {
+                files::with_note(
+                    e,
+                    &format!(
+                        "; {} is written, and the certificate in use is unchanged; once the \
+                         cause is gone, the next call, or the next start, finishes the switch",
+                        self.previous_path().display()
+                    ),
+                )
+            })?;
 
         let old = self.resolver.swap(&fresh)?;
         // Exactly two are kept: the old `previous` is dropped here.
@@ -2851,17 +3084,12 @@ impl Announcer {
             // Nothing to store: remove any old file so a restart does not
             // think a promise is lying there. "Not there" is fine; a failure
             // is said, with what it means *(0.11.0)* — it used to be ignored.
-            return match std::fs::remove_file(&path) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(TlsError::Io {
-                    path: Some(path),
-                    detail: format!(
-                        "{e}; nothing is pending, but the next start would read this file \
-                         as a promised rotation — remove it"
-                    ),
-                }),
-            };
+            return files::remove(
+                &path,
+                "nothing is pending, but the next start would read this file as a promised \
+                 rotation — remove it",
+            )
+            .map(|_| ());
         };
         let r = self
             .schedule
@@ -2874,8 +3102,14 @@ impl Announcer {
             first_announced: r.first_announced().unwrap_or(0),
         };
         let text = serde_json::to_string_pretty(&on_disk)
-            .map_err(|e| TlsError::Proof(format!("could not serialize: {e}")))?;
-        crate::pem::write_atomic(&path, text.as_bytes(), 0o600)
+            .map_err(|e| TlsError::Encode(format!("the pending rotation as JSON: {e}")))?;
+        files::write(
+            &path,
+            "the pending file",
+            MAX_STATE_FILE_LEN,
+            text.as_bytes(),
+            0o600,
+        )
     }
 
     /// Read a promise back after a restart.
@@ -2894,11 +3128,13 @@ impl Announcer {
     /// A file over [`MAX_STATE_FILE_LEN`] is [`TlsError::Io`], refused before
     /// it is read, and a `new_cert_pem` in it over
     /// [`MAX_CERT_PEM_LEN`](crate::announcement::MAX_CERT_PEM_LEN) bytes is
-    /// [`TlsError::Proof`] *(0.12.0)*. A pair in `new/` that cannot be loaded
+    /// [`TlsError::Proof`] *(0.12.0)*. Content that is not JSON of the right
+    /// form, not UTF-8 included, is [`TlsError::Proof`] naming the file, in
+    /// fixed words that do not show the content *(0.12.0)*. A pair in `new/` that cannot be loaded
     /// is [`TlsError::Io`] for `new/`, with the load's error in the text, and
     /// locked memory that cannot be had while it is loaded is
     /// [`TlsError::LockedMemory`] *(0.12.0)*.
-    fn restore_pending(&self) -> Result<bool, TlsError> {
+    fn restore_pending(&mut self) -> Result<bool, TlsError> {
         let Some((on_disk, k)) = self.read_promise()? else {
             return Ok(false);
         };
@@ -2910,10 +3146,19 @@ impl Announcer {
             .0
             .clone();
         if same_fingerprint(k.new_fingerprint(), &current) {
-            self.clean_up_switch(&current)?;
+            let removed = self.clean_up_switch(&current)?;
+            if !removed.is_empty() {
+                let removed: Vec<String> =
+                    removed.iter().map(|p| p.display().to_string()).collect();
+                self.repaired.push(format!(
+                    "removed {}: the promise announces {current}, the certificate already in use, \
+                     so the switch was done and only its cleanup was left",
+                    removed.join(" and ")
+                ));
+            }
             return Ok(false);
         }
-        let new_dir = self.dir.join("new");
+        let new_dir = self.dir.join(NEW_DIR);
         let m = self.load(&new_dir).map_err(|e| match e {
             // Locked memory that cannot be had says nothing about the files.
             TlsError::LockedMemory(_) => e,
@@ -2922,11 +3167,11 @@ impl Announcer {
                 detail: format!(
                     "the pending file promises a rotation, but the key material in «new/» is \
                      missing or damaged ({e}). The promise cannot be kept — this must be cleaned \
-                     up by an operator."
+                     up by an operator"
                 ),
             },
         })?;
-        let der = m.cert_chain()[0].as_ref().to_vec();
+        let der = m.leaf_der()?.to_vec();
         let new_pkcs8 = crate::pkcs8::pkcs8_p256(m.key_der(), &der)?;
 
         *self
@@ -2951,30 +3196,25 @@ impl Announcer {
     /// there is none *(0.12.0)*.
     fn read_promise(&self) -> Result<Option<(PendingOnDisk, Announcement)>, TlsError> {
         let path = self.dir.join(PENDING_FILE);
-        let mut file = match std::fs::File::open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(TlsError::io(&path, e)),
+        let Some(bytes) = files::read(&path, "the pending file", MAX_STATE_FILE_LEN, Whose::Own)?
+        else {
+            return Ok(None);
         };
-        let text = String::from_utf8(read_state_file(&mut file, &path, "the pending file")?)
-            .map_err(|_| {
-                TlsError::io(
-                    &path,
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "stream did not contain valid UTF-8",
-                    ),
-                )
-            })?;
-        let on_disk: PendingOnDisk = serde_json::from_str(&text)
-            .map_err(|e| TlsError::Proof(format!("the pending file could not be parsed: {e}")))?;
+        let on_disk: PendingOnDisk = serde_json::from_slice(&bytes).map_err(|e| {
+            TlsError::Proof(format!(
+                "the pending file {} could not be parsed: {}",
+                path.display(),
+                json_fault(&e)
+            ))
+        })?;
         crate::announcement::check_cert_pem_len(
             "new_cert_pem in the pending file",
             &on_disk.new_cert_pem,
         )
-        .map_err(TlsError::params_as_proof)?;
+        .map_err(|e| files::in_file(e.params_as_proof(), &path))?;
 
-        let k = Announcement::from_json(&on_disk.announcement)?;
+        let k =
+            Announcement::from_json(&on_disk.announcement).map_err(|e| files::in_file(e, &path))?;
         Ok(Some((on_disk, k)))
     }
 }
@@ -3310,18 +3550,29 @@ mod bound_tests {
     #[test]
     fn a_locked_file_over_the_bound_is_refused_before_it_is_read() {
         // 0.12.0: `lockbox::unlock` refuses such a file too, but only once it
-        // has been read whole; this refusal says it was not read.
+        // has been read whole; this refusal says it was not read. A file over
+        // its bound is `Io`, as every file of nettls' own is.
         let d = scratch("locked");
         let anchor = anchor();
         let max = crate::lockbox::MAX_FILE_LEN;
-        let text = format!("is too long: {} bytes, at most {max}", max + 1);
+        let text = |what: &str| {
+            format!(
+                "{what} is {} bytes, over the bound of {max} bytes; it was not read",
+                max + 1
+            )
+        };
 
         let previous = d.join(Announcer::PREVIOUS_LOCKED_FILE);
         set_len(&previous, max + 1);
         let err = refused(announcer(&d, &anchor, Some("secret")));
-        assert!(matches!(err, TlsError::Envelope(_)), "{err:?}");
-        assert!(err.to_string().contains(&text), "{err}");
-        assert!(err.to_string().contains("it was not read"), "{err}");
+        match &err {
+            TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(previous.as_path())),
+            other => panic!("expected Io, got {other:?}"),
+        }
+        assert!(
+            err.to_string().contains(&text("the previous-key file")),
+            "{err}"
+        );
         std::fs::remove_file(&previous).unwrap();
 
         // The locked pair in `new/` is read when a promised rotation is
@@ -3336,8 +3587,7 @@ mod bound_tests {
             TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(d.join("new").as_path())),
             other => panic!("expected Io, got {other:?}"),
         }
-        assert!(err.to_string().contains(&text), "{err}");
-        assert!(err.to_string().contains("it was not read"), "{err}");
+        assert!(err.to_string().contains(&text("the locked file")), "{err}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -3375,6 +3625,389 @@ mod bound_tests {
         assert!(
             err.to_string()
                 .contains("the pending file is 1048577 bytes, over the bound of 1048576 bytes"),
+            "{err}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_of_the_announcer_that_is_a_link_is_refused_at_start() {
+        // 0.12.0: nettls' own files are never links.
+        let d = scratch("link");
+        let anchor = anchor();
+        let elsewhere = d.join("elsewhere");
+        std::fs::write(&elsewhere, b"not ours").unwrap();
+        let locked = d.join(Announcer::LOCKED_FILE);
+        std::os::unix::fs::symlink(&elsewhere, &locked).unwrap();
+        let err = refused(announcer(&d, &anchor, Some("secret")));
+        match &err {
+            TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(locked.as_path())),
+            other => panic!("expected Io, got {other:?}"),
+        }
+        assert!(err.to_string().contains("is a symbolic link"), "{err}");
+
+        // `new/` is a directory of nettls' own.
+        std::fs::remove_file(&locked).unwrap();
+        std::fs::create_dir(d.join("elsewhere-dir")).unwrap();
+        std::os::unix::fs::symlink(d.join("elsewhere-dir"), d.join(NEW_DIR)).unwrap();
+        let err = refused(announcer(&d, &anchor, Some("secret")));
+        match &err {
+            TlsError::Io { path, .. } => {
+                assert_eq!(path.as_deref(), Some(d.join(NEW_DIR).as_path()))
+            }
+            other => panic!("expected Io, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_start_removes_what_interrupted_writes_left_and_says_so() {
+        // 0.12.0: every temp file, in the directory and in `new/`.
+        let d = scratch("settle-at-start");
+        std::fs::create_dir(d.join(NEW_DIR)).unwrap();
+        let left = [
+            d.join("material.tmp"),
+            d.join("previous-key.tmp"),
+            d.join("pending-rotation.tmp"),
+            d.join(NEW_DIR).join("material.tmp"),
+            d.join(NEW_DIR).join("cert.tmp"),
+        ];
+        for path in &left {
+            std::fs::write(path, b"half").unwrap();
+        }
+        let a = announcer(&d, &anchor(), None).unwrap();
+        for path in &left {
+            assert!(!path.exists(), "{} is left", path.display());
+        }
+        assert_eq!(a.repaired().len(), left.len(), "{:?}", a.repaired());
+        for (said, path) in a.repaired().iter().zip(&left) {
+            assert!(
+                said.starts_with(&format!("removed {}", path.display())),
+                "{said}"
+            );
+        }
+        // Without a password the previous key is in `previous-key.json`.
+        assert!(
+            a.repaired()[1].contains(&format!(
+                "an interrupted write of {}",
+                d.join(Announcer::PREVIOUS_CLEARTEXT_FILE).display()
+            )),
+            "{:?}",
+            a.repaired()
+        );
+        // Nothing left: nothing repaired.
+        assert!(
+            announcer(&d, &anchor(), None)
+                .unwrap()
+                .repaired()
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_directory_where_a_temp_file_goes_stops_the_start_and_is_named() {
+        // 0.12.0: not a temp file nettls wrote, so it is left as it is.
+        let d = scratch("temp-dir-at-start");
+        let tmp = d.join("pending-rotation.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        let err = refused(announcer(&d, &anchor(), None));
+        match &err {
+            TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(tmp.as_path())),
+            other => panic!("expected Io, got {other:?}"),
+        }
+        assert!(tmp.is_dir());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_clean_up_stopped_between_new_and_the_promise_is_finished_by_the_next_start() {
+        // 0.12.0: `new/` is removed first; a switch that stops before the
+        // promise is removed leaves the promise, naming the certificate in
+        // use, and no `new/`.
+        let d = scratch("clean-up-order");
+        let anchor = anchor();
+        let a = announcer(&d, &anchor, None).unwrap();
+        let announced = a.prepare(100).unwrap();
+        let seed = krypto::SecretBuf::from_vec(vec![3u8; 32]).unwrap();
+        let key = krypto::sign::ed25519_public(&seed).unwrap().to_vec();
+        let rc = Receipt::new(
+            "service",
+            "gateway",
+            announced.new_fingerprint(),
+            100,
+            &seed,
+        )
+        .unwrap();
+        a.acked("service", &rc, &key).unwrap();
+        let promise = std::fs::read(d.join(PENDING_FILE)).unwrap();
+        a.roll_if_ready(200).unwrap().expect("the switch");
+        assert!(!d.join(NEW_DIR).exists() && !d.join(PENDING_FILE).exists());
+        std::fs::write(d.join(PENDING_FILE), promise).unwrap();
+
+        let b = announcer(&d, &anchor, None).unwrap();
+        assert!(!d.join(PENDING_FILE).exists(), "the promise is left");
+        assert_eq!(
+            b.own_trio().unwrap().current_fingerprint,
+            announced.new_fingerprint()
+        );
+        assert_eq!(b.repaired().len(), 1, "{:?}", b.repaired());
+        assert!(
+            b.repaired()[0].contains("so the switch was done and only its cleanup was left"),
+            "{:?}",
+            b.repaired()
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_previous_key_file_is_written_byte_for_byte_as_it_always_was() {
+        // 0.12.0: the key is serialized from locked memory through one buffer
+        // of the exact size, and the bytes on disk are those the owned struct
+        // with a `Vec<u8>` gives.
+        #[derive(serde::Serialize)]
+        struct AsBefore {
+            fingerprint: String,
+            pkcs8: Vec<u8>,
+            current: Option<String>,
+            rolled_at: Option<i64>,
+        }
+        let d = scratch("previous-bytes");
+        let anchor = anchor();
+        let a = announcer(&d, &anchor, None).unwrap();
+        let key = anchor.anchor_pkcs8().unwrap();
+        let (fp, current) = (anchor.fingerprint_sha256(), "ab".repeat(32));
+        a.save_previous(
+            &(fp.clone(), crate::secret::copy(&key).unwrap()),
+            &current,
+            200,
+        )
+        .unwrap();
+        let before = AsBefore {
+            fingerprint: fp,
+            pkcs8: key.expose(|b| b.to_vec()),
+            current: Some(current.clone()),
+            rolled_at: Some(200),
+        };
+        assert_eq!(
+            std::fs::read(d.join(Announcer::PREVIOUS_CLEARTEXT_FILE)).unwrap(),
+            serde_json::to_vec(&before).unwrap()
+        );
+        let back = a.read_previous().unwrap().unwrap();
+        assert_eq!(&back.pkcs8[..], &before.pkcs8[..]);
+        assert_eq!(back.current.as_deref(), Some(current.as_str()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_removal_of_new_after_a_switch_keeps_the_promise_for_the_next_start() {
+        // 0.12.0: `new/` is removed before the promise, so a failure there
+        // leaves the promise, and the next start finishes the cleanup.
+        use std::os::unix::fs::PermissionsExt;
+        let d = scratch("clean-up-fails");
+        let anchor = anchor();
+        let a = announcer(&d, &anchor, None).unwrap();
+        let announced = a.prepare(100).unwrap();
+        let seed = krypto::SecretBuf::from_vec(vec![3u8; 32]).unwrap();
+        let key = krypto::sign::ed25519_public(&seed).unwrap().to_vec();
+        let rc = Receipt::new(
+            "service",
+            "gateway",
+            announced.new_fingerprint(),
+            100,
+            &seed,
+        )
+        .unwrap();
+        a.acked("service", &rc, &key).unwrap();
+        let new_dir = d.join(NEW_DIR);
+        // What is in `new/` can be read, but not removed.
+        std::fs::set_permissions(&new_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let rolled = a.roll_if_ready(200);
+        std::fs::set_permissions(&new_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let err = match rolled {
+            Err(e) => e,
+            // Root removes past the mode, and then there is nothing to test.
+            Ok(_) => {
+                eprintln!("skipped: new/ could be removed despite its mode");
+                let _ = std::fs::remove_dir_all(&d);
+                return;
+            }
+        };
+        match &err {
+            TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(new_dir.as_path())),
+            other => panic!("expected Io, got {other:?}"),
+        }
+        assert!(
+            err.to_string().contains(&format!(
+                "the switch to {} is done",
+                announced.new_fingerprint()
+            )),
+            "{err}"
+        );
+        assert!(d.join(PENDING_FILE).exists(), "the promise is gone");
+
+        let b = announcer(&d, &anchor, None).unwrap();
+        assert!(!new_dir.exists() && !d.join(PENDING_FILE).exists());
+        assert_eq!(b.repaired().len(), 1, "{:?}", b.repaired());
+        assert!(
+            b.repaired()[0].starts_with(&format!(
+                "removed {} and {}",
+                new_dir.display(),
+                d.join(PENDING_FILE).display()
+            )),
+            "{:?}",
+            b.repaired()
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_temp_key_the_save_cannot_explain_stops_the_start_and_says_what_was_repaired_before() {
+        // 0.12.0: without a password, a lone `key.tmp` that does not belong is
+        // reported and left; what the start repaired before is in the error.
+        let d = scratch("stray-key-at-start");
+        let anchor = anchor();
+        announcer(&d, &anchor, None)
+            .unwrap()
+            .save(&anchor, &d)
+            .unwrap();
+        let other = scratch("stray-key-at-start-other");
+        TlsMaterial::load(&CertSource::self_signed(SelfSignedParams::default()))
+            .unwrap()
+            .save_pem(&other)
+            .unwrap();
+        let stray = std::fs::read(other.join(crate::material::KEY_FILE)).unwrap();
+        let key_tmp = d.join("key.tmp");
+        std::fs::write(&key_tmp, &stray).unwrap();
+        let pending_tmp = d.join("pending-rotation.tmp");
+        std::fs::write(&pending_tmp, b"half").unwrap();
+
+        let err = refused(announcer(&d, &anchor, None));
+        match &err {
+            TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(key_tmp.as_path())),
+            other => panic!("expected Io, got {other:?}"),
+        }
+        let text = err.to_string();
+        assert!(
+            text.contains(&format!(
+                "could not use {}: it holds a key that does not belong to the certificate in {}; \
+                 an interrupted save cannot leave that, so nettls left it untouched; remove it to \
+                 start",
+                key_tmp.display(),
+                d.join(crate::material::CERT_FILE).display()
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("; before this, removed {}", pending_tmp.display())),
+            "{text}"
+        );
+        assert_eq!(std::fs::read(&key_tmp).unwrap(), stray);
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&other);
+    }
+
+    /// Acknowledges `announced` for "service", the one peer of [`announcer`].
+    fn ack(a: &Announcer, announced: &Announcement) {
+        let seed = krypto::SecretBuf::from_vec(vec![3u8; 32]).unwrap();
+        let key = krypto::sign::ed25519_public(&seed).unwrap().to_vec();
+        let rc = Receipt::new(
+            "service",
+            "gateway",
+            announced.new_fingerprint(),
+            100,
+            &seed,
+        )
+        .unwrap();
+        a.acked("service", &rc, &key).unwrap();
+    }
+
+    #[test]
+    fn a_directory_that_vanished_while_in_use_is_found_and_not_made_again() {
+        // 0.12.0: the announcer's first save sets its directory up; after
+        // that, a write into it finds it gone and creates nothing.
+        let root = scratch("vanished");
+        let d = root.join("announcer");
+        let a = announcer(&d, &anchor(), None).unwrap();
+        a.prepare(100).unwrap();
+        assert!(d.join(NEW_DIR).is_dir());
+        std::fs::remove_dir_all(&d).unwrap();
+        for err in [a.save_pending().unwrap_err(), a.prepare(101).unwrap_err()] {
+            match &err {
+                TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(d.as_path())),
+                other => panic!("expected Io, got {other:?}"),
+            }
+            assert!(
+                err.to_string()
+                    .contains("it is not there; nothing was written"),
+                "{err}"
+            );
+        }
+        assert!(!d.exists());
+
+        // With nothing pending, `prepare` makes a new certificate, and still
+        // finds the directory gone.
+        std::fs::create_dir(&d).unwrap();
+        let b = announcer(&d, &anchor(), None).unwrap();
+        assert!(b.pending().unwrap().is_none());
+        std::fs::remove_dir(&d).unwrap();
+        let err = b.prepare(100).unwrap_err();
+        match &err {
+            TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(d.as_path())),
+            other => panic!("expected Io, got {other:?}"),
+        }
+        assert!(
+            err.to_string()
+                .contains("it is not there; nothing was written"),
+            "{err}"
+        );
+        assert!(!d.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_switch_that_fails_after_the_previous_key_file_says_what_is_in_place() {
+        // 0.12.0: the material cannot be saved; the next call finishes.
+        let d = scratch("switch-fails");
+        let anchor = anchor();
+        let a = announcer(&d, &anchor, None).unwrap();
+        let announced = a.prepare(100).unwrap();
+        ack(&a, &announced);
+        std::fs::create_dir(d.join("cert.tmp")).unwrap();
+        let err = a.roll_if_ready(200).unwrap_err();
+        assert!(
+            err.to_string().ends_with(&format!(
+                "; {} is written, and the certificate in use is unchanged; once the cause is \
+                 gone, the next call, or the next start, finishes the switch",
+                d.join(Announcer::PREVIOUS_CLEARTEXT_FILE).display()
+            )),
+            "{err}"
+        );
+        assert_eq!(
+            a.own_trio().unwrap().current_fingerprint,
+            anchor.fingerprint_sha256()
+        );
+        std::fs::remove_dir(d.join("cert.tmp")).unwrap();
+        assert!(a.roll_if_ready(201).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_pending_file_that_is_not_utf8_is_proof_naming_it() {
+        // 0.12.0: content that cannot be parsed, in fixed words.
+        let d = scratch("pending-not-utf8");
+        let anchor = anchor();
+        let path = d.join(PENDING_FILE);
+        std::fs::write(&path, b"{\"announcement\": \"\xff\"}").unwrap();
+        let err = refused(announcer(&d, &anchor, None));
+        assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
+        assert!(
+            err.to_string().contains(&format!(
+                "the pending file {} could not be parsed",
+                path.display()
+            )),
             "{err}"
         );
         let _ = std::fs::remove_dir_all(&d);
@@ -3739,6 +4372,14 @@ mod bound_tests {
 
             let b = announcer(&d, &anchor, password).unwrap();
             assert_switched(&b, &d, &anchor, &new_fp);
+            // The caller can ask what was done (0.12.0).
+            assert!(
+                b.repaired()
+                    .iter()
+                    .any(|r| r.starts_with(&format!("finished the switch to {new_fp}"))),
+                "{:?}",
+                b.repaired()
+            );
             let _ = std::fs::remove_dir_all(&d);
         }
     }

@@ -291,6 +291,17 @@ fn the_next_load_finishes_a_save_stopped_between_the_renames() {
     let m = TlsMaterial::load(&CertSource::auto(dir.path(), params())).unwrap();
     assert_eq!(m.fingerprint_sha256(), new.fingerprint_sha256());
     assert!(!dir.path().join(KEY_TMP).exists());
+    // The caller can ask what was done (0.12.0).
+    assert_eq!(m.repaired().len(), 1, "{:?}", m.repaired());
+    assert!(
+        m.repaired()[0].starts_with(&format!(
+            "put {} in place as {}",
+            dir.path().join(KEY_TMP).display(),
+            dir.path().join(KEY_FILE).display()
+        )),
+        "{:?}",
+        m.repaired()
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -316,19 +327,111 @@ fn leftover_temp_files_beside_a_whole_pair_are_removed() {
     assert_eq!(m.fingerprint_sha256(), stored.fingerprint_sha256());
     assert!(!dir.path().join(CERT_TMP).exists());
     assert!(!dir.path().join(KEY_TMP).exists());
+    assert_eq!(m.repaired().len(), 1, "{:?}", m.repaired());
+    assert!(
+        m.repaired()[0].contains("left by a save of the pair that stopped before anything"),
+        "{:?}",
+        m.repaired()
+    );
+    // Nothing left: nothing repaired.
+    let m = TlsMaterial::load(&CertSource::auto(dir.path(), params())).unwrap();
+    assert!(m.repaired().is_empty(), "{:?}", m.repaired());
 }
 
 #[test]
-fn a_temp_key_that_does_not_belong_to_the_certificate_is_removed() {
-    // 0.12.0
+fn a_temp_key_the_save_cannot_explain_is_reported_and_left() {
+    // 0.12.0: it may be the only copy of a key.
     let dir = TempDir::new("stray-key");
-    let stored = TlsMaterial::load(&CertSource::auto(dir.path(), params())).unwrap();
+    TlsMaterial::load(&CertSource::auto(dir.path(), params())).unwrap();
     let (other, _) = another_pair("stray-key-other");
-    fs::copy(other.path().join(KEY_FILE), dir.path().join(KEY_TMP)).unwrap();
+    let key_tmp = dir.path().join(KEY_TMP);
+    let stray = fs::read(other.path().join(KEY_FILE)).unwrap();
+    fs::write(&key_tmp, &stray).unwrap();
+    let left = |e: nettls::TlsError, found: &str| {
+        assert!(
+            matches!(&e, nettls::TlsError::Io { path: Some(p), .. } if *p == key_tmp),
+            "{e}"
+        );
+        let text = e.to_string();
+        assert!(text.contains(found), "{text}");
+        assert!(
+            text.contains("an interrupted save cannot leave that, so nettls left it untouched; remove it to start"),
+            "{text}"
+        );
+        assert_eq!(fs::read(&key_tmp).unwrap(), stray);
+    };
 
-    let m = TlsMaterial::load(&CertSource::auto(dir.path(), params())).unwrap();
-    assert_eq!(m.fingerprint_sha256(), stored.fingerprint_sha256());
-    assert!(!dir.path().join(KEY_TMP).exists());
+    // A key that does not belong to the certificate in place.
+    left(
+        TlsMaterial::load(&CertSource::auto(dir.path(), params())).unwrap_err(),
+        "it holds a key that does not belong to the certificate in",
+    );
+    // A key with no certificate beside it.
+    fs::remove_file(dir.path().join(CERT_FILE)).unwrap();
+    left(
+        TlsMaterial::load(&CertSource::auto(dir.path(), params())).unwrap_err(),
+        "it holds a key, and no certificate is in place beside it",
+    );
+}
+
+#[test]
+fn a_damaged_key_or_certificate_is_reported_as_what_it_is_not_as_a_mismatch() {
+    // 0.12.0: only a key that does not belong is `KeyMismatch`. A key cut
+    // short is `Pem`, and a certificate cut short is `Certificate`; both name
+    // the files.
+    let dir = TempDir::new("damaged");
+    let m = TlsMaterial::load(&CertSource::self_signed(params())).unwrap();
+    m.save_pem(dir.path()).unwrap();
+    let (cert, key) = (dir.path().join(CERT_FILE), dir.path().join(KEY_FILE));
+    let files = CertSource::files(&cert, &key);
+    let good_key = fs::read(&key).unwrap();
+    let key_der = m.anchor_pkcs8().unwrap().expose(|k| k.to_vec());
+    fs::write(
+        &key,
+        nettls::pem::encode("PRIVATE KEY", &key_der[..key_der.len() - 8]).unwrap(),
+    )
+    .unwrap();
+    let e = TlsMaterial::load(&files).unwrap_err();
+    assert!(matches!(e, nettls::TlsError::Pem(_)), "{e:?}");
+    assert!(
+        e.to_string()
+            .contains("the private key could not be loaded"),
+        "{e}"
+    );
+    assert!(e.to_string().contains(&key.display().to_string()), "{e}");
+
+    fs::write(&key, &good_key).unwrap();
+    let cert_der = m.cert_chain()[0].as_ref();
+    fs::write(
+        &cert,
+        nettls::pem::encode("CERTIFICATE", &cert_der[..cert_der.len() - 8]).unwrap(),
+    )
+    .unwrap();
+    let e = TlsMaterial::load(&files).unwrap_err();
+    assert!(matches!(e, nettls::TlsError::Certificate(_)), "{e:?}");
+    assert!(e.to_string().contains(&cert.display().to_string()), "{e}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_where_auto_keeps_its_pair_is_refused_and_files_follows_it() {
+    // 0.12.0: the pair in an `auto` directory is nettls' own; the files a
+    // caller points at may be links.
+    let dir = TempDir::new("auto-link");
+    let (other, m) = another_pair("auto-link-other");
+    for name in [CERT_FILE, KEY_FILE] {
+        std::os::unix::fs::symlink(other.path().join(name), dir.path().join(name)).unwrap();
+    }
+    let e = TlsMaterial::load(&CertSource::auto(dir.path(), params())).unwrap_err();
+    assert!(
+        matches!(&e, nettls::TlsError::Io { path: Some(p), .. } if p.ends_with(CERT_FILE)),
+        "{e}"
+    );
+    assert!(e.to_string().contains("is a symbolic link"), "{e}");
+
+    let files = CertSource::files(dir.path().join(CERT_FILE), dir.path().join(KEY_FILE));
+    let loaded = TlsMaterial::load(&files).unwrap();
+    assert_eq!(loaded.fingerprint_sha256(), m.fingerprint_sha256());
 }
 
 #[test]

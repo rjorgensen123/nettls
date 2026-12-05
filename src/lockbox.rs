@@ -45,38 +45,8 @@ const SALT_LEN: usize = 32;
 const KEY_ID: [u8; 16] = *b"nettls-local-st1";
 /// The longest file [`unlock`] takes: header, salt and the largest blob krypto
 /// opens *(0.12.0)*. A locked file the announcer reads is checked against it
-/// before it is read, through [`read_locked_file`].
+/// before it is read.
 pub(crate) const MAX_FILE_LEN: usize = MAGIC.len() + SALT_LEN + crate::KRYPTO_MAX_BLOB_BYTES;
-
-/// Reads the open locked file `f`, found at `path`, for [`unlock`]. A file
-/// longer than [`MAX_FILE_LEN`] is [`TlsError::Envelope`], refused before it is
-/// read, as `unlock` would refuse it after; one that grows past the bound while
-/// it is read is refused too *(0.12.0)*. A failed read is [`TlsError::Io`].
-pub(crate) fn read_locked_file(
-    f: &mut std::fs::File,
-    path: &std::path::Path,
-) -> Result<Vec<u8>, TlsError> {
-    crate::pem::read_capped(
-        f,
-        MAX_FILE_LEN,
-        |e| TlsError::io(path, e),
-        |len| {
-            TlsError::Envelope(match len {
-                Some(len) => format!(
-                    "the locked file {} is too long: {len} bytes, at most {MAX_FILE_LEN} \
-                     (header, salt and krypto's largest blob); it was not read",
-                    path.display()
-                ),
-                None => format!(
-                    "the locked file {} grew past {MAX_FILE_LEN} bytes, the most it can hold \
-                     (header, salt and krypto's largest blob), while it was read; what was read \
-                     was not used",
-                    path.display()
-                ),
-            })
-        },
-    )
-}
 
 /// Locks content with a password — with the default AEAD,
 /// **AEGIS-256** (SPEC-nettls §6.0b: at rest there is no cross-reading —
@@ -104,6 +74,28 @@ pub fn lock(password: &SecretString, plaintext: &[u8]) -> Result<Vec<u8>, TlsErr
 /// for [`lock`] *(0.12.0)*.
 pub fn lock_with(password: &SecretString, plaintext: &[u8], alg: Alg) -> Result<Vec<u8>, TlsError> {
     check_password_len(password)?;
+    let plaintext = SecretBuf::from_vec(plaintext.to_vec())
+        .map_err(|e| TlsError::not_held("the plaintext", e))?;
+    lock_held(password, &plaintext, alg)
+}
+
+/// [`lock`] for content already in locked memory, which is sealed where it
+/// lies, with no copy *(0.12.0)*. What the announcer locks goes through here.
+pub(crate) fn lock_secret(
+    password: &SecretString,
+    plaintext: &SecretBuf,
+) -> Result<Vec<u8>, TlsError> {
+    check_password_len(password)?;
+    lock_held(password, plaintext, Alg::Aegis256)
+}
+
+/// Locks `plaintext`, held in locked memory, with `alg`: a fresh salt, the
+/// header and the blob.
+fn lock_held(
+    password: &SecretString,
+    plaintext: &SecretBuf,
+    alg: Alg,
+) -> Result<Vec<u8>, TlsError> {
     // `random_bytes` and not `SecretBuf::random`: the salt is stored in
     // cleartext right in front of the blob — it is public by design.
     let salt = krypto::random_bytes(SALT_LEN).map_err(|e| TlsError::Random(e.to_string()))?;
@@ -170,16 +162,14 @@ pub fn unlock(password: &SecretString, file: &[u8]) -> Result<SecretBuf, TlsErro
 fn seal(
     password: &SecretString,
     salt: &[u8],
-    plaintext: &[u8],
+    plaintext: &SecretBuf,
     alg: Alg,
 ) -> Result<Vec<u8>, TlsError> {
     let key = derive(password, salt)?;
     let dk = krypto::MasterKey::from_bytes(key)
         .and_then(|mk| mk.derive(b"nettls/local-state/v1", salt))
         .map_err(|e| TlsError::Envelope(format!("key derivation failed: {e}")))?;
-    let pt = SecretBuf::from_vec(plaintext.to_vec())
-        .map_err(|e| TlsError::not_held("the plaintext", e))?;
-    krypto::seal(&dk, &KEY_ID, &pt, alg)
+    krypto::seal(&dk, &KEY_ID, plaintext, alg)
         .map_err(|e| TlsError::Envelope(format!("sealing failed: {e}")))
 }
 

@@ -2,7 +2,6 @@
 //! Certificate + key: where it comes from, and what we can say about it.
 
 use std::fmt;
-use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,6 +13,7 @@ use x509_parser::prelude::FromDer;
 use zeroize::Zeroizing;
 
 use crate::error::{TlsError, to_hex};
+use crate::files::{self, Target, Whose};
 use crate::pem;
 use crate::provider::provider;
 use crate::transport::TransportPolicy;
@@ -263,8 +263,17 @@ impl CertSource {
     /// What an interrupted save left in the directory is settled before the
     /// pair is looked at *(0.12.0)*: temp files from a save that put nothing in
     /// place are removed, and a key left between the two renames is put in
-    /// place if it belongs to the certificate there, and removed if not. A temp
-    /// file that cannot be read or removed is an error that names it.
+    /// place if it belongs to the certificate there. A key left there that does
+    /// not belong to it, or has no certificate beside it, is an error that names
+    /// it, and it is left untouched: it may be the only copy of a key. A temp
+    /// file that cannot be read or removed is an error that names it. What was
+    /// done is listed by [`TlsMaterial::repaired`]; when the load fails after
+    /// it has repaired something, the error ends with "; before this, " and
+    /// those sentences, and keeps its class.
+    ///
+    /// `cert.pem` and `key.pem` in `dir` are nettls' own files: each must be a
+    /// regular file, not a symbolic link or anything else, and is refused with
+    /// [`TlsError::Io`] when it is not *(0.12.0)*.
     ///
     /// If the generated pair cannot be saved, for any reason, the certificate
     /// is used from memory and [`TlsMaterial::origin`] becomes
@@ -296,6 +305,8 @@ pub struct TlsMaterial {
     not_after: i64,
     sans: Vec<String>,
     subject: String,
+    /// What the load repaired in the directory, one sentence each.
+    repaired: Vec<String>,
 }
 
 impl fmt::Debug for TlsMaterial {
@@ -326,28 +337,21 @@ impl TlsMaterial {
                 cert_path,
                 key_path,
             } => {
-                let cert_pem = read_cert_file(cert_path)?;
+                let cert_pem = files::read(
+                    cert_path,
+                    "the certificate file",
+                    MAX_MATERIAL_LEN,
+                    Whose::Caller,
+                )?
+                .ok_or_else(|| files::missing(cert_path))?;
                 // Straight into locked memory, through a buffer that is never
                 // reallocated and is wiped.
-                let mut key_file =
-                    fs::File::open(key_path).map_err(|e| TlsError::io(key_path, e))?;
-                let key_pem = pem::read_capped_secret(
-                    &mut key_file,
-                    MAX_MATERIAL_LEN,
-                    |e| TlsError::io(key_path, e),
-                    |len| pem::over_bound(key_path, "the key file", MAX_MATERIAL_LEN, len),
-                )?;
+                let key_pem =
+                    files::read_secret(key_path, "the key file", MAX_MATERIAL_LEN, Whose::Caller)?
+                        .ok_or_else(|| files::missing(key_path))?;
                 key_pem
                     .expose(|k| Self::from_pem(&cert_pem, k, CertOrigin::Files))
-                    .map_err(|e| match e {
-                        // Which two files did not match (0.12.0).
-                        TlsError::KeyMismatch(s) => TlsError::KeyMismatch(format!(
-                            "{s}; the certificate was read from {} and the key from {}",
-                            cert_path.display(),
-                            key_path.display()
-                        )),
-                        other => other,
-                    })
+                    .map_err(|e| in_pair(e, cert_path, key_path))
             }
             Kind::Pem { cert_pem, key_pem } => Self::from_pem(cert_pem, key_pem, CertOrigin::Pem),
             Kind::SelfSigned(params) => {
@@ -358,47 +362,47 @@ impl TlsMaterial {
         }
     }
 
+    /// [`CertSource::auto`]. What was repaired in `dir` is kept for
+    /// [`TlsMaterial::repaired`], and is added to the error when the load
+    /// fails after it *(0.12.0)*.
     fn load_auto(dir: &Path, params: &SelfSignedParams) -> Result<Self, TlsError> {
-        let cert_path = dir.join(CERT_FILE);
-        let key_path = dir.join(KEY_FILE);
-
-        settle_interrupted_save(dir)?;
-        match (present(&cert_path)?, present(&key_path)?) {
-            (false, false) => {}
-            (true, true) => match Self::load(&CertSource::files(&cert_path, &key_path)) {
-                Ok(mut m) => {
-                    // Valid → reuse. Expired → reuse ANYWAY, but mark it.
-                    //
-                    // We deliberately do NOT replace the certificate automatically on
-                    // expiry: a new certificate has a new fingerprint, and would have
-                    // silently broken every pinned pairing. The operator would then see
-                    // an inexplicable 502 instead of a date error she can act on.
-                    // Regenerating is a deliberate action — see `CertOrigin::ReusedExpired`.
-                    m.origin = if m.is_valid_now() {
-                        CertOrigin::Reused
-                    } else {
-                        CertOrigin::ReusedExpired
-                    };
-                    return Ok(m);
-                }
-                // The pair is one identity: a fault in either is reported, never
-                // replaced (0.10.0).
-                Err(e) => return Err(left_untouched(e, dir)),
-            },
-            (cert, _) => {
-                let (there, missing) = if cert {
-                    (CERT_FILE, &key_path)
-                } else {
-                    (KEY_FILE, &cert_path)
-                };
-                return Err(TlsError::Io {
-                    path: Some(missing.clone()),
-                    detail: format!(
-                        "missing while {there} is there; the identity in {} is incomplete and was left untouched",
-                        dir.display()
-                    ),
-                });
+        let mut repaired = Vec::new();
+        match Self::settle_and_load_auto(dir, params, &mut repaired) {
+            Ok(mut m) => {
+                m.repaired = repaired;
+                Ok(m)
             }
+            Err(e) => Err(files::after_repairs(e, &repaired)),
+        }
+    }
+
+    /// [`TlsMaterial::load_auto`], with what was repaired added to `repaired`.
+    fn settle_and_load_auto(
+        dir: &Path,
+        params: &SelfSignedParams,
+        repaired: &mut Vec<String>,
+    ) -> Result<Self, TlsError> {
+        settle_interrupted_save(dir, repaired)?;
+        match load_own_pair(dir) {
+            Ok(None) => {}
+            Ok(Some(mut m)) => {
+                // Valid → reuse. Expired → reuse ANYWAY, but mark it.
+                //
+                // We deliberately do NOT replace the certificate automatically on
+                // expiry: a new certificate has a new fingerprint, and would have
+                // silently broken every pinned pairing. The operator would then see
+                // an inexplicable 502 instead of a date error she can act on.
+                // Regenerating is a deliberate action — see `CertOrigin::ReusedExpired`.
+                m.origin = if m.is_valid_now() {
+                    CertOrigin::Reused
+                } else {
+                    CertOrigin::ReusedExpired
+                };
+                return Ok(m);
+            }
+            // The pair is one identity: a fault in either is reported, never
+            // replaced (0.10.0).
+            Err(e) => return Err(left_untouched(e, dir)),
         }
 
         let (chain, key) = generate(params)?;
@@ -469,9 +473,9 @@ impl TlsMaterial {
         // key type". A wrong pair gives `InconsistentKeys(KeyMismatch)`. No
         // separate check needed.
         rustls::sign::CertifiedKey::from_der(chain.clone(), key.clone_key(), &provider())
-            .map_err(|e| key_mismatch(e, chain.first()))?;
+            .map_err(|e| pair_refused(e, chain.first()))?;
 
-        let leaf = &chain[0];
+        let leaf = chain.first().ok_or_else(no_certificate)?;
         let fingerprint = to_hex("the certificate fingerprint", &sha256(leaf.as_ref()))?;
         let (not_before, not_after, sans, subject) = inspect(leaf)?;
 
@@ -484,6 +488,7 @@ impl TlsMaterial {
             not_after,
             sans,
             subject,
+            repaired: Vec::new(),
         })
     }
 
@@ -543,9 +548,29 @@ impl TlsMaterial {
         self.origin
     }
 
+    /// What loading the material repaired in its directory, one plain
+    /// sentence each with the path: what was done, and why it was the only
+    /// right answer *(0.12.0)*. Only [`CertSource::auto`] repairs anything,
+    /// when it settles what an interrupted save left; empty otherwise, and
+    /// when nothing was left. A load that fails after it has repaired
+    /// something says so in its error.
+    pub fn repaired(&self) -> &[String] {
+        &self.repaired
+    }
+
     /// The cert chain in DER, leaf first.
     pub fn cert_chain(&self) -> &[CertificateDer<'static>] {
         &self.chain
+    }
+
+    /// The leaf certificate's DER *(0.12.0)*. A `TlsMaterial` always has
+    /// one, since a chain without it is refused when the material is made;
+    /// this access says so with [`TlsError::Certificate`] rather than panic.
+    pub(crate) fn leaf_der(&self) -> Result<&[u8], TlsError> {
+        self.chain
+            .first()
+            .map(|c| c.as_ref())
+            .ok_or_else(no_certificate)
     }
 
     /// Chain + key as rustls' `CertifiedKey`.
@@ -557,7 +582,7 @@ impl TlsMaterial {
     pub fn certified_key(&self) -> Result<Arc<rustls::sign::CertifiedKey>, TlsError> {
         rustls::sign::CertifiedKey::from_der(self.chain.clone(), self.key.clone_key(), &provider())
             .map(Arc::new)
-            .map_err(|e| key_mismatch(e, self.chain.first()))
+            .map_err(|e| pair_refused(e, self.chain.first()))
     }
 
     /// The identity anchor as PKCS#8 — for the anchor of
@@ -576,7 +601,7 @@ impl TlsMaterial {
     /// only through `expose` — the secret-types rule applied to our own
     /// crossing.
     pub fn anchor_pkcs8(&self) -> Result<krypto::SecretBuf, TlsError> {
-        let der = self.cert_chain()[0].as_ref().to_vec();
+        let der = self.leaf_der()?.to_vec();
         crate::pkcs8::pkcs8_p256(self.key_der(), &der)
     }
 
@@ -658,36 +683,47 @@ impl TlsMaterial {
     /// after the first rename or the key's rename fails, the new certificate is
     /// in place, its key is left in the temp file, and the error says so. What
     /// an earlier, interrupted save left in `dir` is settled first, by the rule
-    /// of [`CertSource::auto`].
+    /// of [`CertSource::auto`]. A symbolic link, or anything else that is not a
+    /// regular file, where `cert.pem` or `key.pem` goes is refused with
+    /// [`TlsError::Io`] *(0.12.0)*.
     ///
     /// A chain or a key whose PEM would be over 1 MiB, which the next load
     /// refuses, is [`TlsError::Params`], and nothing is written or changed on
     /// disk *(0.12.0)*.
     pub fn save_pem(&self, dir: &Path) -> Result<(), TlsError> {
-        // Both PEMs are built before the directory or either file is touched,
-        // so a failure here leaves the stored pair as it was.
+        self.save_pair(dir, Setup::CreateDir)
+    }
+
+    /// [`TlsMaterial::save_pem`], which creates `dir` when `setup` says so;
+    /// otherwise a `dir` that is not there is [`TlsError::Io`] naming it, and
+    /// nothing is created *(0.12.0)*. The announcer saves through it, and
+    /// creates its directory only when it sets the directory up.
+    pub(crate) fn save_pair(&self, dir: &Path, setup: Setup) -> Result<(), TlsError> {
+        // Both PEMs are built and checked before the directory or either file
+        // is touched, so a failure here leaves the stored pair as it was.
         let (cert_pem, key_pem) = self.pem_pair()?;
-        for (what, len) in [
-            ("the certificate chain", cert_pem.len()),
-            ("the key", key_pem.len()),
-        ] {
-            if len > MAX_MATERIAL_LEN {
-                return Err(TlsError::Params(format!(
-                    "{what} is {len} bytes as PEM, over the bound of {MAX_MATERIAL_LEN} bytes; \
-                     nothing was written"
-                )));
-            }
+        let (cert_path, key_path) = (dir.join(CERT_FILE), dir.join(KEY_FILE));
+        files::check_fits(&cert_path, CHAIN, cert_pem.len(), MAX_MATERIAL_LEN)?;
+        files::check_fits(&key_path, KEY, key_pem.len(), MAX_MATERIAL_LEN)?;
+        if setup == Setup::CreateDir {
+            files::make_dir(dir, Whose::Caller)?;
         }
-        pem::create_private_dir(dir)?;
-        settle_interrupted_save(dir)?;
+        settle_interrupted_save(dir, &mut Vec::new())?;
         key_pem.expose(|k| {
-            pem::write_pair(
-                &dir.join(CERT_FILE),
-                &cert_pem,
-                0o644,
-                &dir.join(KEY_FILE),
-                k,
-                0o600,
+            files::write_pair(
+                Target {
+                    path: &cert_path,
+                    what: CHAIN,
+                    bytes: &cert_pem,
+                    mode: 0o644,
+                },
+                Target {
+                    path: &key_path,
+                    what: KEY,
+                    bytes: k,
+                    mode: 0o600,
+                },
+                MAX_MATERIAL_LEN,
             )
         })
     }
@@ -723,24 +759,88 @@ impl TlsMaterial {
     }
 }
 
-/// Whether `path` holds a file. `false` only when nothing is there: a path that
-/// cannot be looked at, or is not a regular file, is an error.
-fn present(path: &Path) -> Result<bool, TlsError> {
-    match fs::metadata(path) {
-        Ok(m) if m.is_file() => Ok(true),
-        Ok(_) => Err(TlsError::Io {
-            path: Some(path.to_path_buf()),
-            detail: "is there but is not a regular file".to_string(),
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(TlsError::io(path, e)),
+/// Whether a save may create the directory it writes to *(0.12.0)*: only the
+/// operations that set a directory up do; a write into a directory that
+/// vanished while it was in use finds it gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Setup {
+    /// Create the directory, and any missing parent, when it is not there.
+    CreateDir,
+    /// The directory must be there.
+    DirMustExist,
+}
+
+/// The [`TlsError::Certificate`] for a chain that holds no certificate.
+fn no_certificate() -> TlsError {
+    TlsError::Certificate("the chain holds no certificate".to_string())
+}
+
+/// How `save_pem` names the certificate chain and the key in its errors.
+const CHAIN: &str = "the certificate chain";
+/// How `save_pem` names the key in its errors.
+const KEY: &str = "the key";
+
+/// `e`, an error from parsing the pair read from `cert` and `key`, with both
+/// paths added to its text; its class is kept. An error about memory is
+/// returned as it is.
+fn in_pair(e: TlsError, cert: &Path, key: &Path) -> TlsError {
+    let at = |s: String| {
+        format!(
+            "{s}; the certificate was read from {} and the key from {}",
+            cert.display(),
+            key.display()
+        )
+    };
+    match e {
+        TlsError::Pem(s) => TlsError::Pem(at(s)),
+        TlsError::Certificate(s) => TlsError::Certificate(at(s)),
+        TlsError::KeyMismatch(s) => TlsError::KeyMismatch(at(s)),
+        TlsError::Params(s) => TlsError::Params(at(s)),
+        TlsError::Sign(s) => TlsError::Sign(at(s)),
+        TlsError::Encode(s) => TlsError::Encode(at(s)),
+        other => other,
+    }
+}
+
+/// Loads the pair `cert.pem` + `key.pem` in `dir`, a directory nettls writes
+/// to itself *(0.12.0)*. `None` when neither is there; one without the other is
+/// [`TlsError::Io`] naming the missing one. Each must be a regular file of
+/// nettls' own and is read with the bound of [`MAX_MATERIAL_LEN`], the key into
+/// locked memory. A parse error names both files.
+pub(crate) fn load_own_pair(dir: &Path) -> Result<Option<TlsMaterial>, TlsError> {
+    let cert_path = dir.join(CERT_FILE);
+    let key_path = dir.join(KEY_FILE);
+    let cert = files::read(
+        &cert_path,
+        "the certificate file",
+        MAX_MATERIAL_LEN,
+        Whose::Own,
+    )?;
+    let key = files::read_secret(&key_path, "the key file", MAX_MATERIAL_LEN, Whose::Own)?;
+    match (cert, key) {
+        (None, None) => Ok(None),
+        (Some(cert), Some(key)) => key
+            .expose(|k| TlsMaterial::from_pem(&cert, k, CertOrigin::Files))
+            .map(Some)
+            .map_err(|e| in_pair(e, &cert_path, &key_path)),
+        (cert, _) => {
+            let (there, missing) = if cert.is_some() {
+                (CERT_FILE, &key_path)
+            } else {
+                (KEY_FILE, &cert_path)
+            };
+            Err(TlsError::Io {
+                path: Some(missing.clone()),
+                detail: format!("it is missing while {there} is there, so the pair is incomplete"),
+            })
+        }
     }
 }
 
 /// Settles what an interrupted [`TlsMaterial::save_pem`] left in `dir`, by one
-/// rule *(0.12.0)*. A save writes `cert.tmp` and `key.tmp` in full and syncs
-/// the directory, then renames
-/// the certificate into place, then the key, and syncs the directory after each
+/// rule *(0.12.0)*, and adds what was done to `repaired`. A save writes
+/// `cert.tmp` and `key.tmp` in full and syncs the directory, then renames the
+/// certificate into place, then the key, and syncs the directory after each
 /// rename, so what is left tells how far it came:
 ///
 /// - No temp file: nothing was interrupted, and nothing is done.
@@ -750,90 +850,122 @@ fn present(path: &Path) -> Result<bool, TlsError> {
 /// - Only a temp key: the save stopped between the two renames, so the new
 ///   certificate is in place and its key is not. If the temp key belongs to the
 ///   certificate in place, by the check every load of a pair makes, it is
-///   renamed into place and the directory is synced. If it does not, or no
-///   certificate is in place, it is removed.
+///   given mode 0600 and renamed into place, and the directory is synced. If it
+///   does not, or no certificate is in place, the save cannot explain it: it is
+///   an error that names it, and it is left untouched, since it may be the only
+///   copy of a key.
 ///
 /// A temp entry that is a symbolic link is removed and never read through. A
 /// temp entry that is not a regular file, or that cannot be read or removed, is
 /// an error that names it, and so is a certificate in place that cannot be
 /// read. A temp key, or a certificate in place, over 1 MiB is such an error
-/// too, and is not read *(0.12.0)*. Called before every save of the pair, and
-/// wherever nettls loads a pair from a directory it writes to itself.
-pub(crate) fn settle_interrupted_save(dir: &Path) -> Result<(), TlsError> {
+/// too, and is not read. Called before every save of the pair, by
+/// [`CertSource::auto`] before it loads the pair, and by `Announcer::new` at
+/// start.
+pub(crate) fn settle_interrupted_save(
+    dir: &Path,
+    repaired: &mut Vec<String>,
+) -> Result<(), TlsError> {
     let cert_path = dir.join(CERT_FILE);
     let key_path = dir.join(KEY_FILE);
-    let cert_tmp = pem::temp_path(&cert_path);
-    let key_tmp = pem::temp_path(&key_path);
-    let cert_left = pem::regular_temp_file(&cert_tmp)?;
-    let key_left = pem::regular_temp_file(&key_tmp)?;
+    let cert_tmp = files::temp_path(&cert_path);
+    let key_tmp = files::temp_path(&key_path);
+    let cert_left = files::temp_file(&cert_tmp, repaired)?;
+    let key_left = files::temp_file(&key_tmp, repaired)?;
     match (cert_left, key_left) {
         (None, None) => Ok(()),
-        (Some(_), _) => {
+        (Some(_), key_left) => {
             // The key first, so a crash in between cannot leave a lone temp key.
-            pem::remove_temp(&key_tmp)?;
-            pem::remove_temp(&cert_tmp)
+            if key_left.is_some() {
+                files::remove_temp(&key_tmp)?;
+            }
+            files::remove_temp(&cert_tmp)?;
+            let removed = if key_left.is_some() {
+                format!("{} and {}", cert_tmp.display(), key_tmp.display())
+            } else {
+                cert_tmp.display().to_string()
+            };
+            repaired.push(format!(
+                "removed {removed}, left by a save of the pair that stopped before anything was \
+                 put in place: the pair in place is the one from before that save"
+            ));
+            Ok(())
         }
         (None, Some(seen)) => {
-            if !temp_key_belongs(&cert_path, &key_tmp, &seen)? {
-                return pem::remove_temp(&key_tmp);
+            let unexplained = |found: String| TlsError::Io {
+                path: Some(key_tmp.clone()),
+                detail: format!(
+                    "{found}; an interrupted save cannot leave that, so nettls left it \
+                     untouched; remove it to start"
+                ),
+            };
+            let Some(cert) = files::read(
+                &cert_path,
+                "the certificate file",
+                MAX_MATERIAL_LEN,
+                Whose::Own,
+            )?
+            else {
+                return Err(unexplained(format!(
+                    "it holds a key, and no certificate is in place beside it at {}",
+                    cert_path.display()
+                )));
+            };
+            let key = files::read_temp(
+                &key_tmp,
+                &seen,
+                "the temp key file an interrupted save left",
+                MAX_MATERIAL_LEN,
+            )?;
+            match key.expose(|k| TlsMaterial::from_pem(&cert, k, CertOrigin::Files)) {
+                Ok(_) => {}
+                Err(TlsError::KeyMismatch(_)) => {
+                    return Err(unexplained(format!(
+                        "it holds a key that does not belong to the certificate in {}",
+                        cert_path.display()
+                    )));
+                }
+                Err(e) => {
+                    return Err(unexplained(format!(
+                        "it holds a key that cannot be put in place beside the certificate in \
+                         {}: {e}",
+                        cert_path.display()
+                    )));
+                }
             }
             // A key is put in place for the owner only, whatever mode the temp
             // file was left with.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&key_tmp, fs::Permissions::from_mode(0o600))
-                    .map_err(|e| TlsError::io(&key_tmp, e))?;
-            }
-            fs::rename(&key_tmp, &key_path).map_err(|e| TlsError::Io {
-                path: Some(key_path.clone()),
-                detail: format!(
-                    "{e}; the key an interrupted save left in {} belongs to {} but could not be \
-                     put in place",
-                    key_tmp.display(),
-                    cert_path.display()
-                ),
-            })?;
-            pem::sync_dir(&key_path, &format!("{} is in place", key_path.display()))
+            files::place_temp(&key_tmp, &seen, &key_path, 0o600)?;
+            repaired.push(format!(
+                "put {} in place as {}: a save of the pair stopped between its two renames, and \
+                 the key belongs to the certificate in place",
+                key_tmp.display(),
+                key_path.display()
+            ));
+            Ok(())
         }
     }
 }
 
-/// Whether the temp key at `key_tmp`, found as `seen`, belongs to the
-/// certificate at `cert_path`, by the check [`TlsMaterial::load`] makes. No
-/// certificate there means it does not *(0.12.0)*.
-fn temp_key_belongs(
-    cert_path: &Path,
-    key_tmp: &Path,
-    seen: &fs::Metadata,
-) -> Result<bool, TlsError> {
-    let mut cert_file = match fs::File::open(cert_path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(TlsError::io(cert_path, e)),
-    };
-    let cert_pem = read_open_cert_file(&mut cert_file, cert_path)?;
-    let key_pem = pem::read_temp(key_tmp, seen)?;
-    Ok(key_pem
-        .expose(|k| TlsMaterial::from_pem(&cert_pem, k, CertOrigin::Files))
-        .is_ok())
-}
-
-/// Reads the certificate file at `path`. A file over [`MAX_MATERIAL_LEN`] is
-/// [`TlsError::Io`] and is not read *(0.12.0)*.
-fn read_cert_file(path: &Path) -> Result<Vec<u8>, TlsError> {
-    let mut f = fs::File::open(path).map_err(|e| TlsError::io(path, e))?;
-    read_open_cert_file(&mut f, path)
-}
-
-/// [`read_cert_file`] for a file already opened.
-fn read_open_cert_file(f: &mut fs::File, path: &Path) -> Result<Vec<u8>, TlsError> {
-    pem::read_capped(
-        f,
-        MAX_MATERIAL_LEN,
-        |e| TlsError::io(path, e),
-        |len| pem::over_bound(path, "the certificate file", MAX_MATERIAL_LEN, len),
-    )
+/// The error for a chain and key rustls would not take together, by what
+/// rustls found *(0.12.0)*: a key that does not belong to the certificate is
+/// [`TlsError::KeyMismatch`]; a leaf certificate that cannot be read is
+/// [`TlsError::Certificate`]; a key that cannot be loaded, damaged or of a kind
+/// the provider does not take, is [`TlsError::Pem`], the class for the content
+/// of the key's PEM. rustls' reason is in fixed words and shows no key.
+fn pair_refused(reason: rustls::Error, leaf: Option<&CertificateDer<'_>>) -> TlsError {
+    match reason {
+        rustls::Error::InconsistentKeys(_) => key_mismatch(reason, leaf),
+        rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented => {
+            TlsError::Certificate(format!(
+                "the leaf certificate is damaged or cannot be used ({reason})"
+            ))
+        }
+        _ => TlsError::Pem(format!(
+            "the private key could not be loaded: it is damaged, or of a kind the provider does \
+             not take ({reason})"
+        )),
+    }
 }
 
 /// [`TlsError::KeyMismatch`] with rustls' reason and the SHA-256 fingerprint of
@@ -1249,6 +1381,7 @@ pub fn cert_fingerprint_sha256(cert_der: &[u8]) -> Result<String, TlsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     /// A self-signed P-256 certificate and its key as PEM, with the rcgen
     /// parameters changed by `edit`. `SelfSignedParams` refuses the names
@@ -1317,7 +1450,7 @@ mod tests {
         // certificate in place.
         let auto = CertSource::auto(&d, SelfSignedParams::default());
         fs::write(&key, &key_pem).unwrap();
-        let key_tmp = pem::temp_path(&key);
+        let key_tmp = files::temp_path(&key);
         fs::write(&key_tmp, &key_pem).unwrap();
         set_len(&key_tmp, over);
         refused(
@@ -1393,8 +1526,9 @@ mod tests {
         assert!(matches!(err, TlsError::Params(_)), "{err:?}");
         assert!(
             err.to_string().contains(&format!(
-                "the certificate chain is {total} bytes as PEM, over the bound of 1048576 bytes; \
-                 nothing was written"
+                "the certificate chain is {total} bytes, over the bound of 1048576 bytes {} is \
+                 read back with; nothing was written",
+                d.join(CERT_FILE).display()
             )),
             "{err}"
         );

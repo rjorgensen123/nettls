@@ -487,6 +487,12 @@ impl Announcer {
         self.inner.keys_locked()
     }
 
+    /// What the start repaired in the announcer's directory, one sentence
+    /// each (0.12.0).
+    fn repaired(&self) -> Vec<String> {
+        self.inner.repaired().to_vec()
+    }
+
     fn own_trio(&self) -> PyResult<OwnTrio> {
         self.inner.own_trio().map(OwnTrio::from_rust).map_err(err)
     }

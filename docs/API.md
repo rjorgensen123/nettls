@@ -131,7 +131,9 @@ Where the certificate came from. **Log this.**
 > returned as an error, and the files are left untouched *(0.10.0)*. The error names the
 > directory, also when it is `Params`, `LockedMemory` or `Encode` *(0.12.0)*.
 > What an interrupted save left in the directory is settled first, as described under
-> `TlsMaterial` below *(0.12.0)*.
+> `TlsMaterial` below, and `repaired()` lists what was done *(0.12.0)*. `cert.pem` and `key.pem`
+> in the directory are nettls' own files: a symbolic link, or anything else that is not a regular
+> file, where one of them lies is `Io` naming it *(0.12.0)*.
 
 ### `SelfSignedParams`
 
@@ -173,13 +175,15 @@ impl CertSource {
 
 `files` and `pem` need at least one CERTIFICATE block, the first being the leaf the key is checked
 against, and a PRIVATE KEY, RSA PRIVATE KEY or EC PRIVATE KEY block; a missing or unreadable
-block is `Pem` at `load`. A key that does not belong to the leaf, or that the provider does not
-take, is `KeyMismatch`.
+block is `Pem` at `load`, and so is a key that cannot be loaded, damaged or of a kind the
+provider does not take *(0.12.0)*. A key that does not belong to the leaf is `KeyMismatch`, and a
+leaf certificate that cannot be read is `Certificate` *(0.12.0)*.
 
 Each file of `files` is at most 1 MiB: a longer one is `Io` at `load`, refused before it is read,
 and so is a file that grows past 1 MiB while it is read. The certificate PEM and the key PEM given
 to `pem` are each at most 1 MiB; a longer one is `Params` at `load`, refused before it is parsed
-*(0.12.0)*.
+*(0.12.0)*. The files of `files` are the caller's and may be symbolic links; a missing one is `Io`
+naming it, and an error about their content names both files *(0.12.0)*.
 
 ### `TlsMaterial`
 
@@ -196,6 +200,7 @@ impl TlsMaterial {
     pub fn sans(&self) -> &[String];
     pub fn subject(&self) -> &str;
     pub fn origin(&self) -> CertOrigin;
+    pub fn repaired(&self) -> &[String];             // what loading it repaired, one sentence each (0.12.0)
     pub fn cert_chain(&self) -> &[CertificateDer<'static>];
 
     // use
@@ -218,18 +223,33 @@ apply to a certificate that is loaded.
 `cert.tmp` and `key.tmp`, and syncs the directory, before either is put in place; then it renames the certificate and
 syncs the directory, then renames the key and syncs the directory again, so the certificate's
 rename is on disk before the key's is made. A failure before the first rename leaves the stored
-pair as it was. If the sync after the first rename or the key's rename fails, the new certificate
+pair as it was and removes the temp files it made; if one cannot be removed, the error says so.
+If the sync after the first rename or the key's rename fails, the new certificate
 is in place, its key is left in `key.tmp`, and the error says so. If only the last sync fails,
 the error says that the files are in place. What an interrupted save left is settled before
-every save, and before `auto`, or an `Announcer` without a password, loads the pair: `cert.tmp`,
+every save, before `auto` loads the pair, and when an `Announcer` starts: `cert.tmp`,
 with or without `key.tmp`, means nothing was put in place, and both are removed; `key.tmp` alone
-is put in place when it belongs to the certificate in place, by the same check `load` makes, and
-removed when it does not. A temp file that is a symbolic link is removed and never read; one that
-is not a regular file, or cannot be read or removed, is an error that names it. A `key.tmp`, or the
-certificate in place it is checked against, over 1 MiB is `Io` and is not read *(0.12.0)*. `save_pem` creates
-`dir` and any missing parent with mode 0700; an existing directory keeps its mode. A private key
-form it cannot write as PEM is `Pem`. A chain or a key whose PEM would be over 1 MiB, which the
-next load refuses, is `Params`, and nothing is written or changed on disk *(0.12.0)*.
+is given mode 0600 and put in place when it belongs to the certificate in place, by the same
+check `load` makes. A `key.tmp` alone that does not belong to it, or has no certificate beside
+it, is `Io` naming it: the save cannot explain it, so it is left untouched, since it may be the
+only copy of a key, and removing it is the operator's. A temp file that is a symbolic link is
+removed and never read; one that is not a regular file, or cannot be read or removed, is an
+error that names it. A `key.tmp`, or the certificate in place it is checked against, over 1 MiB
+is `Io` and is not read *(0.12.0)*. `save_pem` creates `dir` and any missing parent with mode
+0700, set explicitly so the umask does not change it; an existing directory keeps its mode. A
+symbolic link, or anything else that is not a regular file, where `cert.pem` or `key.pem` goes is
+`Io`, and nothing is written. A private key form it cannot write as PEM is `Pem`. A chain or a
+key whose PEM would be over 1 MiB, which the next load refuses, is `Params`, and nothing is
+written or changed on disk *(0.12.0)*.
+
+**What a load repaired** *(0.12.0)*. `repaired()` lists what loading the material repaired in its
+directory, one plain sentence each with the path: what was done, and why it was the only right
+answer. Only `auto` repairs anything: temp files of a save that put nothing in place, removed;
+a `key.tmp` that belongs to the certificate in place, put in place; a symbolic link where a temp
+file goes, removed. For any other source, and when nothing was left, the list is empty. When
+`auto` fails after it has repaired something, the error ends with "; before this, " and those
+sentences, and keeps its class. What `save_pem` settles before it writes is not listed: it
+returns nothing but its error.
 
 **`anchor_pkcs8` (0.8.1)** is the ONE documented place the key crosses from the TLS domain into
 the §6 domain: it feeds `Announcer::new`'s anchor, so announcements are signed with the same
@@ -246,13 +266,14 @@ Any other key, an RSA PRIVATE KEY, is `Sign`.
 `OwnMaterial`/`Pending`, the anchor above, PEM read from or written to disk — is a `SecretBuf`.
 Short-lived buffers that cannot be (the key PEM handed in via `CertSource::pem`, the base64 inside
 `pem::encode`, a leftover `key.tmp` as it is read back) are `zeroize::Zeroizing` — guaranteed
-wipe, no lock. What nettls does not wipe:
+wipe, no lock. What the announcer locks, and the previous-key file it writes, are built in one
+buffer of their exact size, never reallocated, which is wiped as its content is moved into locked
+memory; the previous key read back from `previous-key.json` goes into one buffer reserved once
+at that file's bound of 1 MiB, and is wiped *(0.12.0)*. What nettls does not wipe:
 
-- The previous key as it is written to JSON and read back from it, with or without a password.
-  It is held in an ordinary `Vec<u8>` that is wiped on drop, but the JSON buffer grows as it is
-  written and the key vector grows as it is read, and the buffers they outgrow are freed without
-  being wiped. Without a password the cleartext JSON is written to `previous-key.json` from a
-  `SecretBuf`, and the file is read back into one *(0.12.0)*.
+- The digits `serde_json` formats or reads for each byte of the previous key, on its stack, as
+  the key is written to JSON and read back from it, with or without a password. The buffers
+  themselves are the ones named above, and are wiped *(0.12.0)*.
 - The copies of the key `TlsMaterial` hands to rustls (`clone_key()`); rustls' provider
   (aws-lc-rs) loads them under `Zeroizing`.
 - The base64 buffer inside the PEM reader of `rustls-pki-types`.
@@ -473,8 +494,9 @@ impl RotatingResolver {
 }
 ```
 Implements `ResolvesServerCert`. **Build the config once** — it is live, and `swap` takes effect
-on it. `Clone` shares state. `swap` validates before switching: a rejected certificate
-(`KeyMismatch`) never replaces one that works.
+on it. `Clone` shares state. `swap` validates before switching: a rejected pair (`KeyMismatch`,
+or `Certificate` or `Pem` for a certificate or a key rustls cannot use *(0.12.0)*) never replaces
+one that works.
 
 ---
 
@@ -578,12 +600,14 @@ pub fn der_from_pem(pem: &str) -> Result<Vec<u8>, TlsError>;   // exactly ONE CE
 pub const MAX_CERT_PEM_LEN: usize = 16 * 1024;      // DoS cap on incoming PEM
 pub const ARCHIVE_FILE: &str = "announcements.jsonl";
 pub fn archive(dir: &Path, k: &Announcement) -> Result<(), TlsError>;             // append-only audit
-        // created 0600; one write per record (0.12.0); Proof if it cannot be serialized
+        // created 0600; a missing `dir` → Io, nothing created; one write per record, synced (0.12.0)
         // a record over 64 KiB → Params; nothing is written, the file is not opened (0.12.0)
+        // past 64 MiB → Io, nothing is written; a link → Io; Encode if it cannot be serialized (0.12.0)
 pub fn read_archive(dir: &Path) -> Result<(Vec<Announcement>, usize), TlsError>;  // → (read, skipped)
         // form-checked only, nothing verified; a line that is not UTF-8 is skipped too (0.12.0)
         // no file → (empty, 0); a line of only ASCII whitespace is ignored and not counted
         // over 64 MiB → Io, not read; a line over 64 KiB is skipped and counted (0.12.0)
+        // a link, or anything else that is not a regular file → Io (0.12.0)
 ```
 
 `der_from_pem` refuses a PEM over `MAX_CERT_PEM_LEN` (16 KiB) with `Params`, before it is parsed
@@ -592,8 +616,15 @@ goes through it: `fingerprint_from_pem`, `Announcement::new` and `verify`, `Gene
 and the reading of an `IdentityJson`. `read_archive` refuses an archive over 64 MiB, and one that
 grows past 64 MiB while it is read, with `Io`. `archive` refuses a record longer than the 64 KiB
 `read_archive` reads with `Params`, and writes nothing, so it never writes a line `read_archive`
-skips *(0.12.0)*. The file itself has no bound when written, so the consumer replaces it before it
-reaches 64 MiB.
+skips *(0.12.0)*. A record that would take the file past the 64 MiB `read_archive` reads is `Io`
+naming the file, and nothing is written, so the consumer replaces the archive before it is full
+*(0.12.0)*. The archive is one of nettls' own files: `archive` creates it with mode 0600, set
+explicitly; a file that exists keeps its mode. A `dir` that is not there is `Io` naming it, and
+nothing is created. Each record
+is synced. When the file does not end in a line break, as when a record was cut short, the next
+record is written after one, so the piece that was cut short stays a line of its own, which
+`read_archive` skips and counts. A symbolic link, or anything else that is not a regular file,
+where the archive lies is `Io` for both calls *(0.12.0)*.
 
 ### `Announcement`
 
@@ -954,6 +985,7 @@ impl Announcer {
         // previous and nothing is pending (0.12.0)
 
     pub fn keys_locked(&self) -> bool;   // whether the keys it stores in `dir` are locked with a password (0.12.0)
+    pub fn repaired(&self) -> &[String]; // what the start repaired in `dir`, one sentence each (0.12.0)
     pub fn own_trio(&self) -> Result<OwnTrio, TlsError>;
     pub fn prepare(&self, now: i64) -> Result<Announcement, TlsError>;   // create + persist + announce; idempotent
         // Io for the previous-key file while the previous key is missing and nothing is pending (0.12.0)
@@ -1002,7 +1034,9 @@ writes the file with the previous key, then the new pair, and reads them back be
 memory moves: if one of these steps fails, nothing in memory moves and the next call tries again,
 but nothing already written is undone: the file with the previous key may be written, and the new
 pair may be in place, or, without a password, only the new certificate, with its key left in
-`key.tmp`. A start finishes a switch that stopped between the two writes *(0.12.0)*: when the file
+`key.tmp`. A failure after the file with the previous key is written says so: it names that file,
+and says that the certificate in use is unchanged and that the next call, or the next start,
+finishes the switch *(0.12.0)*. A start finishes a switch that stopped between the two writes *(0.12.0)*: when the file
 with the previous key names as previous the pair in `dir`, or the anchor when no file of the
 current pair is in `dir`, and the promise announces the certificate that file names as current,
 another one than the previous, it checks `new/` as a switch does, writes the new pair and reads
@@ -1030,9 +1064,10 @@ certificate it belongs to and when the pair came about. One that lacks either, a
 before 0.10.0 do, is refused at start *(0.12.0)*. Its `fingerprint` and `current` must each be 64
 lowercase hex characters, and its `pkcs8` an ECDSA P-256 private key krypto can sign with; any of
 these faults is `Proof`, naming the previous-key file and the field, refused before the pair in
-`dir` is loaded or anything is written. The text says that nothing was changed, and that an
-operator must put a good copy of the file back, or start the announcer over with an empty
-directory and a new anchor *(0.12.0)*.
+`dir` is loaded or written. The text says that the material was not loaded or written, and that
+an operator must put a good copy of the file back, or start the announcer over with an empty
+directory and a new anchor; what the start had repaired before it follows after "; before this, "
+*(0.12.0)*.
 
 A start without the previous-key file *(0.12.0)*: with no file of the current pair in `dir`, or the
 anchor's own, the anchor is current, as before. The pair of another certificate becomes current,
@@ -1044,7 +1079,7 @@ start the announcer cannot rotate: `Status::previous_key_missing` is `true`, and
 for the previous-key file, before anything is made or written.
 
 `Announcer::new` passes an error from opening `material.locked` or `previous-key.locked` through
-as `lockbox::unlock` gives it, not as `Chain`; any error loading the pair in `new/` to restore a
+as `lockbox::unlock` gives it, with the file's path added to the text *(0.12.0)*, not as `Chain`; any error loading the pair in `new/` to restore a
 promised rotation at start is `Io` naming `new/`, with the load's error in the text, except locked
 memory that cannot be had, which is `LockedMemory`; one while it finishes a stopped switch is passed
 through as the load gives it *(0.12.0)*. It
@@ -1061,21 +1096,44 @@ before the password and before anything on disk is read or written; a value outs
 | `new/` | the announced pair: `material.locked`, or `cert.pem` + `key.pem` | 0700 |
 
 The previous-key file and `pending-rotation.json` refuse a JSON key they do not know when they are
-read at start *(0.12.0)*. Each file is checked against its bound before it is read *(0.12.0)*:
-`material.locked` and `previous-key.locked` against the longest file `lockbox::unlock` takes
-(header, salt and krypto's largest blob), with `Envelope`, saying the file was not read;
-`previous-key.json` and `pending-rotation.json` against 1 MiB, with `Io`. A file that grows past
+read at start *(0.12.0)*. Each file is checked against its bound before it is read, with `Io`
+saying the file was not read *(0.12.0)*: `material.locked` and `previous-key.locked` against the
+longest file `lockbox::unlock` takes (header, salt and krypto's largest blob), and
+`previous-key.json` and `pending-rotation.json` against 1 MiB. A file that grows past
 its bound while it is read is refused the same way. The pair in `new/` read while a promised
 rotation is restored at start is the exception: the caller gets `Io` naming `new/`, carrying the
-`Envelope` text of `new/material.locked` or the `Io` text of `new/cert.pem` or `new/key.pem`
-*(0.12.0)*. A `new_cert_pem` in `pending-rotation.json`
+text of `new/material.locked`, `new/cert.pem` or `new/key.pem` *(0.12.0)*.
+`pending-rotation.json` that is not JSON of its form, not UTF-8 included, is `Proof` naming the
+file, in fixed words that do not show the content *(0.12.0)*. A `new_cert_pem` in `pending-rotation.json`
 over `MAX_CERT_PEM_LEN` is `Proof` *(0.12.0)*. The locked and JSON files are written through a temp file beside each (`material.tmp`,
 `previous-key.tmp`, `pending-rotation.tmp`, `new/material.tmp`), created 0600; a leftover one is
 removed before the next write. `cert.pem` and `key.pem` go through `cert.tmp` and `key.tmp`, as
-under `save_pem`. A directory a save creates is made 0700. After a switch, `pending-rotation.json`
-and `new/` are removed; a failure there is `Io`, saying the switch is done. `Announcer::new`
-removes the `.tmp-material` staging directories in `dir` and `new/`, and removes the promise and
-`new/` when the promised certificate is already the current one.
+under `save_pem`. Only the announcer's first save of its material, in `prepare`, creates `dir`
+when it is not there, and `prepare` creates `new/` in it, each with mode 0700, set explicitly. Any
+other write into a directory that is not there, as when it vanished while the announcer was
+running, is `Io` naming the directory, saying it is not there, and nothing is created *(0.12.0)*.
+The material
+save, the previous-key save and `save_pending` each refuse content over the bound the file is read
+back with as `Params`, and write nothing *(0.12.0)*. The files in the table, the pair in `new/` and
+the temp files beside them are nettls' own, and `new/` must be a real directory: a symbolic link,
+or anything else that is not a regular file, or for `new/` a real directory, is `Io` naming it,
+and so is a file of the pair that is missing where the other is there *(0.12.0)*. At start,
+`Announcer::new` settles what an interrupted write left in `dir` and in `new/`, before anything is
+read, and before anything in `new/` is touched it checks that `new/` is a real directory: each
+temp file of a single file is removed, and `cert.tmp` and `key.tmp` are settled by the rule under
+`save_pem`, with or without a password; a temp path that holds a directory or anything else that
+is not a regular file is `Io` naming it *(0.12.0)*. After a switch, `new/` and then `pending-rotation.json` are
+removed *(0.12.0)*; a failure there is `Io`, saying the switch is done. In that order a stop
+between the two leaves the promise, naming the certificate in use, and the next start removes
+what is left. `Announcer::new` removes the `.tmp-material` staging directories in `dir` and
+`new/`, and removes `new/` and the promise when the promised certificate is already the current
+one. `repaired()` lists what the start repaired, one plain sentence each with the path: what was
+done, and why it was the only right answer: a temp file removed; a symbolic link where a temp
+file goes removed; the pair settled; a staging directory removed; a switch that stopped after the
+previous-key file was written finished; and `new/` and the promise, as far as they were still
+there, removed after a switch that was done. When the start fails after it has repaired
+something, the error ends with "; before this, " and those sentences, and keeps its class
+*(0.12.0)*.
 
 `password: None` means **key material in cleartext on disk**. That is right for mode 1, where the
 operator owns the certificate; for mode 2 the material must be locked. It is a choice, and it must
@@ -1420,30 +1478,30 @@ pub enum TlsError {
     LockedMemory(String),    // a secret could not be held in locked memory (0.11.0)
     Random(String),          // random numbers could not be obtained; the message says why (0.11.0)
     LockPoisoned(String),    // a thread panicked holding a lock — a bug (0.11.0)
-    Encode(String),          // a value could not be encoded as hex, base64 or PEM (0.12.0); the previous key as JSON at a switch (0.12.0)
+    Encode(String),          // a value could not be encoded as hex, base64 or PEM (0.12.0); the previous key, the pending rotation or an archive record as JSON (0.12.0)
 }
 ```
 
 | Variant | When |
 |---|---|
-| `Io` | file/directory; also a file over its bound, refused before it is read *(0.12.0)*; also `Announcer::prepare` while the previous key is missing and nothing is pending, for the previous-key file *(0.12.0)*; also `Announcer::new` for `new/` when the pair there cannot be loaded to restore a promised rotation, whatever the error but locked memory that cannot be had *(0.12.0)*; also `Announcer::new` for the previous-key file when the previous key in it has the fingerprint of the material in `dir`, or the file names another certificate than that material as current, and for a previous-key file in the other form than the password setup *(0.12.0)*; also, at a switch or at a start that finishes one, for `new/` when the certificate there is not the one that was announced, or is not valid yet or has expired by the system clock, and for `dir` when what was written does not read back as written: another certificate or previous key, or no previous-key file (a read-back that fails to load gives that load's own error) *(0.12.0)* |
-| `Pem` | the PEM could not be read |
-| `KeyMismatch` | the key does not belong to the certificate; the message gives the certificate's SHA-256 fingerprint, and both file names when the pair was read from files *(0.12.0)* |
-| `Certificate` | the certificate could not be parsed; also, at a switch or at a start that finishes one, a certificate in `new/` whose validity dates cannot be read *(0.12.0)* |
+| `Io` | file/directory, the message reading "could not use {path}: …" *(0.12.0)*; also a file over its bound, refused before it is read *(0.12.0)*; also a file or directory of nettls' own that is a symbolic link or anything else it should not be, that was replaced between being looked at and being opened, or that is missing where it must be there, a directory a write goes into that is not there (only `save_pem` and the announcer's first save create one), memory that could not be reserved to read a file or to build what is written to it, naming the file and the size, a path nettls cannot tell is there or not, a `key.tmp` an interrupted save cannot explain, left untouched, an archive record that would take the archive past 64 MiB, and a removal that fails, saying what is still there *(0.12.0)*; also `Announcer::prepare` while the previous key is missing and nothing is pending, for the previous-key file *(0.12.0)*; also `Announcer::new` for `new/` when the pair there cannot be loaded to restore a promised rotation, whatever the error but locked memory that cannot be had *(0.12.0)*; also `Announcer::new` for the previous-key file when the previous key in it has the fingerprint of the material in `dir`, or the file names another certificate than that material as current, and for a previous-key file in the other form than the password setup *(0.12.0)*; also, at a switch or at a start that finishes one, for `new/` when the certificate there is not the one that was announced, or is not valid yet or has expired by the system clock, and for `dir` when what was written does not read back as written: another certificate or previous key, or no previous-key file (a read-back that fails to load gives that load's own error) *(0.12.0)* |
+| `Pem` | the PEM could not be read; also a private key that cannot be loaded, damaged or of a kind the provider does not take *(0.12.0)* |
+| `KeyMismatch` | the key does not belong to the certificate, and only that *(0.12.0)*; the message gives the certificate's SHA-256 fingerprint, and both file names when the pair was read from files *(0.12.0)* |
+| `Certificate` | the certificate could not be parsed; also a leaf certificate rustls cannot read when it checks the key against it *(0.12.0)*; also, at a switch or at a start that finishes one, a certificate in `new/` whose validity dates cannot be read *(0.12.0)* |
 | `Generate` | generation failed |
 | `Rustls` | rustls rejected the config |
 | `Params` | invalid parameters the program gives in; the same check on a value read with `from_json` or `verify` is `Proof` *(0.12.0)*; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; also an announcement to verify without a current generation *(0.12.0)*; except that any error loading the pair in `new/` to restore a promised rotation at start is `Io` naming `new/` *(0.12.0)* |
 | `Fingerprint` | the fingerprint has the wrong shape |
-| `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json`, an announcement `verify` finds naming one certificate twice, the statement's `component` and `supported` in `SupportStatement::verify`, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both, or whose `fingerprint`, `current` or `pkcs8` cannot be used, with the file's path in the text *(0.12.0)* |
+| `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json`, an announcement `verify` finds naming one certificate twice, the statement's `component` and `supported` in `SupportStatement::verify`, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a `pending-rotation.json` that cannot be parsed, not UTF-8 included, with the file's path in the text, in fixed words *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both, or whose `fingerprint`, `current` or `pkcs8` cannot be used, with the file's path in the text *(0.12.0)* |
 | `ProofInvalid` | parsed fine but does not hold |
 | `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous), or an approval signed with a key not in the registry |
 | `Sign` | signing failed; also `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is not a usable ECDSA P-256 key *(0.12.0)* |
 | `Negotiation` | no *authenticated* common AEAD — the connection must fail, never silently weaken *(0.8.2)* |
-| `Envelope` | the sealed envelope or the password lock failed: too short, wrong format, or a key, derivation or sealing step *(0.11.0)*; too long for krypto's largest blob *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)* |
+| `Envelope` | the sealed envelope or the password lock failed: too short, wrong format, or a key, derivation or sealing step *(0.11.0)*; too long for krypto's largest blob *(0.12.0)*, except a locked file on disk, which is `Io` before it is read *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)* |
 | `LockedMemory` | a secret could not be held in locked memory (`mlock`, `RLIMIT_MEMLOCK`) *(0.11.0)*, also while the pair in `new/` is loaded to restore a promised rotation at start *(0.12.0)*; a secret over krypto's size limit is `Params` *(0.12.0)*, but `Io` naming `new/` in that load |
 | `Random` | random numbers could not be obtained; the message says why *(0.11.0)* |
 | `LockPoisoned` | a thread panicked while holding one of the crate's locks — a bug, not an input error *(0.11.0)* |
-| `Encode` | a value could not be encoded as hex, base64 or PEM: it is over krypto's size limit, or the memory for the text could not be reserved *(0.12.0)*; also the previous key a switch cannot serialize as JSON *(0.12.0)* |
+| `Encode` | a value could not be encoded as hex, base64 or PEM: it is over krypto's size limit, or the memory for the text could not be reserved *(0.12.0)*; also the previous key a switch cannot serialize as JSON, and the pending rotation or an archive record that cannot be serialized as JSON *(0.12.0)* |
 
 The `Proof` / `ProofInvalid` split is worth noting: the first is a shape error, the second is a
 signature that does not hold. Only the second is a security finding. `#[non_exhaustive]` — new

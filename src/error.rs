@@ -17,21 +17,31 @@ use std::path::PathBuf;
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum TlsError {
-    /// File I/O failed. `path` is included when we know which file it concerned.
+    /// A file or a directory could not be used: file I/O failed, or it is not
+    /// what it should be. `path` is included when we know which file it
+    /// concerned. The message reads "could not use {path}: …" *(0.12.0)*. Also
+    /// memory that could not be reserved to read a file or to build what is
+    /// written to it, naming the file and the size *(0.12.0)*.
     /// Also a file or directory of the announcer's whose content it cannot use
-    /// as it stands, named by `path` *(0.12.0)*.
+    /// as it stands, named by `path` *(0.12.0)*. Also a file or directory of
+    /// nettls' own that is not what it should be, was replaced while it was
+    /// opened, is over its bound or is missing where it must be there, and a
+    /// path nettls cannot tell is there or not *(0.12.0)*.
     Io {
         /// The file the operation concerned, if known.
         path: Option<PathBuf>,
         /// What went wrong.
         detail: String,
     },
-    /// The PEM could not be parsed (empty file, wrong block type, truncated base64 …).
+    /// The PEM could not be parsed (empty file, wrong block type, truncated base64 …),
+    /// or the private key in it could not be loaded: damaged, or of a kind the
+    /// provider does not take *(0.12.0)*.
     Pem(String),
-    /// The private key does not belong to the certificate, or the provider does
-    /// not support it. This is the classic upload error. The message gives the
-    /// certificate's SHA-256 fingerprint, and both file names when the pair was
-    /// read from files *(0.12.0)*.
+    /// The private key does not belong to the certificate. This is the classic
+    /// upload error. The message gives the certificate's SHA-256 fingerprint,
+    /// and both file names when the pair was read from files *(0.12.0)*. A key
+    /// that cannot be loaded, damaged or of a kind the provider does not take,
+    /// is [`TlsError::Pem`] *(0.12.0)*.
     KeyMismatch(String),
     /// The certificate could not be parsed as X.509.
     Certificate(String),
@@ -79,7 +89,8 @@ pub enum TlsError {
     /// format, or a key, derivation or sealing step that did not succeed
     /// *(0.11.0)*, or an input too long for krypto's largest blob *(0.12.0)*,
     /// or content krypto refuses as too large after opening *(0.12.0)*. A
-    /// wrong key or password is [`TlsError::ProofInvalid`].
+    /// wrong key or password is [`TlsError::ProofInvalid`]. A locked file on
+    /// disk over the bound is [`TlsError::Io`], before it is read *(0.12.0)*.
     Envelope(String),
     /// A secret could not be held in locked memory — typically `mlock` against
     /// a low `RLIMIT_MEMLOCK` *(0.11.0)*.
@@ -91,7 +102,9 @@ pub enum TlsError {
     LockPoisoned(String),
     /// A value could not be encoded as hex, base64 or PEM: it is over krypto's
     /// size limit, or the memory for the text could not be reserved *(0.12.0)*.
-    /// Also the announcer's previous key, which could not be serialized as JSON
+    /// Also the announcer's previous key, its pending rotation or an archive
+    /// record, which could not be serialized as JSON *(0.12.0)*. Memory that
+    /// cannot be reserved to read or write a file is [`TlsError::Io`]
     /// *(0.12.0)*.
     Encode(String),
 }
@@ -103,9 +116,9 @@ impl fmt::Display for TlsError {
                 path: Some(p),
                 detail,
             } => {
-                write!(f, "file I/O failed for {}: {detail}", p.display())
+                write!(f, "could not use {}: {detail}", p.display())
             }
-            TlsError::Io { path: None, detail } => write!(f, "file I/O failed: {detail}"),
+            TlsError::Io { path: None, detail } => write!(f, "could not use a file: {detail}"),
             TlsError::Pem(s) => write!(f, "the PEM could not be parsed: {s}"),
             TlsError::KeyMismatch(s) => {
                 write!(f, "key and certificate do not belong together: {s}")
@@ -235,6 +248,19 @@ mod tests {
             krypto::Error::Hardening("mlock failed".into()),
         );
         assert!(matches!(e, TlsError::LockedMemory(_)), "{e:?}");
+    }
+
+    /// `Io` says it could not use the path, and then why (0.12.0).
+    #[test]
+    fn io_says_it_could_not_use_the_path() {
+        let e = TlsError::io(
+            "state/cert.pem",
+            std::io::Error::from(std::io::ErrorKind::NotFound),
+        );
+        assert!(
+            e.to_string().starts_with("could not use state/cert.pem: "),
+            "{e}"
+        );
     }
 
     /// `Encode` says what could not be encoded, and how (0.12.0).

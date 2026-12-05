@@ -192,6 +192,12 @@ impl TlsMaterial {
         CertOrigin::from_rust(self.inner.origin())
     }
 
+    /// What loading the material repaired in its directory, one sentence
+    /// each (0.12.0).
+    fn repaired(&self) -> Vec<String> {
+        self.inner.repaired().to_vec()
+    }
+
     /// The chain as DER, leaf first.
     fn cert_chain(&self) -> Vec<Bytes> {
         self.inner

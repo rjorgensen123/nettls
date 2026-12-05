@@ -395,12 +395,15 @@ def test_mode_is_never_negotiated():
     assert str(A.Mode.Pinning) == "pinning"
 
 
-def test_mode2_lifetime_is_thirty_days_and_backdated_one_hour():
+def test_mode2_lifetime_is_thirty_days_and_backdated_one_hour(tmp_path):
     assert A.MODE2_LIFETIME_DAYS == 30
     params = A.mode2_params("x", ["x"])
     assert params.valid_days == 30
     m = nettls.TlsMaterial.load(nettls.CertSource.self_signed(params))
     assert m.not_after() - m.not_before() == 30 * A.DAY_S + 3600
+    # 0.12.0: a clean load through `auto` repaired nothing.
+    loaded = nettls.TlsMaterial.load(nettls.CertSource.auto(tmp_path / "tls", params))
+    assert loaded.repaired() == []
 
 
 def test_mode1_warns_at_thirty_days_left():
@@ -693,6 +696,8 @@ def test_the_announcer_says_whether_its_keys_are_locked(tmp_path, capfd):
         None,
     )
     assert cleartext.keys_locked() is False
+    # 0.12.0: a clean start repaired nothing.
+    assert cleartext.repaired() == []
     assert capfd.readouterr().err == ""
 
 

@@ -1506,16 +1506,26 @@ pub const ARCHIVE_FILE: &str = "announcements.jsonl";
 /// We do not enforce it in the filesystem — that belongs in operations — but the
 /// code here never writes anywhere but at the end.
 ///
-/// The file is created for the owner only (0600), like the other state files;
-/// a file that exists keeps the mode it has. Each record is written in one
-/// call, so two calls at the same time give two whole lines *(0.12.0)*.
+/// The file is created for the owner only (0600), like the other state files,
+/// with the mode set explicitly; a file that exists keeps the mode it has. A
+/// `dir` that is not there is [`TlsError::Io`] naming it, and nothing is
+/// created *(0.12.0)*. Each record is written in one call, so
+/// two calls at the same time give two whole lines *(0.12.0)*, and is synced
+/// *(0.12.0)*. When the file does not end in a line break, as when a record was
+/// cut short, the record is written after one, so the piece that was cut short
+/// stays a line of its own, which [`read_archive`] skips and counts *(0.12.0)*.
+/// The archive is one of nettls' own files: a symbolic link, or anything else
+/// that is not a regular file, where it lies is refused with
+/// [`TlsError::Io`] *(0.12.0)*.
 ///
 /// A record longer than [`read_archive`] reads, 64 KiB, is [`TlsError::Params`],
-/// and nothing is written; the file is not even opened *(0.12.0)*.
+/// and nothing is written; the file is not even opened *(0.12.0)*. A record that
+/// would take the file past the 64 MiB [`read_archive`] reads is
+/// [`TlsError::Io`] naming the file, and nothing is written *(0.12.0)*. A
+/// record that cannot be serialized is [`TlsError::Encode`] *(0.12.0)*.
 pub fn archive(dir: &std::path::Path, k: &Announcement) -> Result<(), TlsError> {
-    use std::io::Write;
     let mut line = serde_json::to_string(&k.to_json()?)
-        .map_err(|e| TlsError::Proof(format!("could not serialize the announcement: {e}")))?;
+        .map_err(|e| TlsError::Encode(format!("the announcement as JSON: {e}")))?;
     if line.len() > MAX_ARCHIVE_LINE_LEN {
         return Err(TlsError::Params(format!(
             "the archive record is {} bytes, over the bound of {MAX_ARCHIVE_LINE_LEN} bytes a \
@@ -1524,20 +1534,14 @@ pub fn archive(dir: &std::path::Path, k: &Announcement) -> Result<(), TlsError> 
         )));
     }
     line.push('\n');
-    let path = dir.join(ARCHIVE_FILE);
-    let mut open = std::fs::OpenOptions::new();
-    open.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        open.mode(0o600);
-    }
-    let mut f = open.open(&path).map_err(|e| TlsError::io(&path, e))?;
     // The record and its line break go in one write. The file is opened for
     // appending, so the system puts each write at the end as one piece.
-    f.write_all(line.as_bytes())
-        .map_err(|e| TlsError::io(&path, e))?;
-    Ok(())
+    crate::files::append(
+        &dir.join(ARCHIVE_FILE),
+        "the archive",
+        MAX_ARCHIVE_LEN,
+        line.as_bytes(),
+    )
 }
 
 /// The longest archive [`read_archive`] reads, in bytes *(0.12.0)*.
@@ -1557,20 +1561,20 @@ const MAX_ARCHIVE_LINE_LEN: usize = 64 * 1024;
 ///
 /// An archive over 64 MiB is [`TlsError::Io`], refused before it is read, and
 /// so is one that grows past 64 MiB while it is read. A line over 64 KiB is
-/// skipped and counted without being parsed *(0.12.0)*.
+/// skipped and counted without being parsed *(0.12.0)*. A symbolic link, or
+/// anything else that is not a regular file, where the archive lies is refused
+/// with [`TlsError::Io`] *(0.12.0)*.
 pub fn read_archive(dir: &std::path::Path) -> Result<(Vec<Announcement>, usize), TlsError> {
     let path = dir.join(ARCHIVE_FILE);
-    let mut file = match std::fs::File::open(&path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
-        Err(e) => return Err(TlsError::io(&path, e)),
-    };
-    let bytes = crate::pem::read_capped(
-        &mut file,
+    let Some(bytes) = crate::files::read(
+        &path,
+        "the archive",
         MAX_ARCHIVE_LEN,
-        |e| TlsError::io(&path, e),
-        |len| crate::pem::over_bound(&path, "the archive", MAX_ARCHIVE_LEN, len),
-    )?;
+        crate::files::Whose::Own,
+    )?
+    else {
+        return Ok((Vec::new(), 0));
+    };
     let mut out = Vec::new();
     let mut skipped = 0usize;
     for line in bytes
@@ -1682,6 +1686,67 @@ mod archive_tests {
         let (v, skipped) = read_archive(&d).unwrap();
         assert_eq!(v.len(), 2, "the valid lines must be read");
         assert_eq!(skipped, 2, "and the broken ones must be counted");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_record_cut_short_is_skipped_and_the_next_one_is_read() {
+        // 0.12.0: the next record starts on a line of its own.
+        let d = tmpdir("torn");
+        archive(&d, &announcement("a")).unwrap();
+        let path = d.join(ARCHIVE_FILE);
+        let whole = std::fs::read(&path).unwrap();
+        std::fs::write(&path, [&whole[..], &whole[..whole.len() / 2]].concat()).unwrap();
+        archive(&d, &announcement("b")).unwrap();
+        let (v, skipped) = read_archive(&d).unwrap();
+        assert_eq!((v.len(), skipped), (2, 1));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_record_that_would_take_the_archive_past_64_mib_is_io_and_not_written() {
+        // 0.12.0: the file is full; `read_archive` would refuse it.
+        let d = tmpdir("full");
+        let path = d.join(ARCHIVE_FILE);
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_ARCHIVE_LEN as u64 - 10)
+            .unwrap();
+        let err = archive(&d, &announcement("a")).unwrap_err();
+        match &err {
+            TlsError::Io { path: p, .. } => assert_eq!(p.as_deref(), Some(path.as_path())),
+            other => panic!("expected Io, got {other:?}"),
+        }
+        assert!(
+            err.to_string().contains(&format!(
+                "the archive is {} bytes, and the record of",
+                MAX_ARCHIVE_LEN - 10
+            )),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            MAX_ARCHIVE_LEN as u64 - 10
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_archive_that_is_a_link_is_refused() {
+        // 0.12.0: the archive is one of nettls' own files.
+        let d = tmpdir("link");
+        let elsewhere = d.join("elsewhere.jsonl");
+        std::fs::write(&elsewhere, b"").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, d.join(ARCHIVE_FILE)).unwrap();
+        for err in [
+            archive(&d, &announcement("a")).unwrap_err(),
+            read_archive(&d).unwrap_err(),
+        ] {
+            assert!(matches!(err, TlsError::Io { .. }), "{err:?}");
+            assert!(err.to_string().contains("is a symbolic link"), "{err}");
+        }
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), b"");
         let _ = std::fs::remove_dir_all(&d);
     }
 

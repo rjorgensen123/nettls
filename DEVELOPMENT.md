@@ -9,7 +9,7 @@ the [README](README.md) and under [`docs/`](docs/Home.md).
 
 | Path | What it is |
 |---|---|
-| `src/` | The crate. `lib.rs` is the public root; each module is one area: `provider` (the crypto provider), `material` (certificate and key, and what can be said about them), `pin` (fingerprint pinning on the client side), `resolver` (swapping the served certificate without a restart), `announcement` (the announcement, the receipt, the handled message and the archive), `approval` (recognitions), `generations` (the generation pair), `announcer` (the rotation), `canonical` (what gets signed), `signature` (signing and verification), `lockbox` (local state locked with a password), `envelope` (sealed envelopes), `capability` (the signed AEAD support statement), `transport` (the TLS channel's cipher), `aegis` (the AEGIS-256 TLS suite), `status` (the status report), `pem` (PEM out, and writing files), `error`; private: `fingerprint`, `pkcs8`, `secret` (private keys in memory) |
+| `src/` | The crate. `lib.rs` is the public root; each module is one area: `provider` (the crypto provider), `material` (certificate and key, and what can be said about them), `pin` (fingerprint pinning on the client side), `resolver` (swapping the served certificate without a restart), `announcement` (the announcement, the receipt, the handled message and the archive), `approval` (recognitions), `generations` (the generation pair), `announcer` (the rotation), `canonical` (what gets signed), `signature` (signing and verification), `lockbox` (local state locked with a password), `envelope` (sealed envelopes), `capability` (the signed AEAD support statement), `transport` (the TLS channel's cipher), `aegis` (the AEGIS-256 TLS suite), `status` (the status report), `pem` (PEM out), `error`; private: `files` (nettls' own files, the one module that touches the file system), `fingerprint`, `pkcs8`, `secret` (private keys in memory) |
 | `nettls-py/` | The Python binding, built from the same code. `src/` has one file per public nettls module, and `stream.rs`, which only Python has; `python/nettls_py/` is the Python package, with `sslcontext.py`; `tests/` holds the binding's tests |
 | `tests/` | Integration tests, one file per area |
 | `testvectors/` | `canonical.json`, the normative vectors, and `errors.json`, the error corpus |
@@ -46,6 +46,9 @@ the [README](README.md) and under [`docs/`](docs/Home.md).
   beside it.
 - **State on disk is kept in the directories the consumer gives:** the announcer's files, the
   certificate pair and the archive. A peer's state is the consumer's to keep.
+- **nettls' own files go through one module** *(0.12.0)*: `src/files.rs`, by the rules in
+  `spec/SPEC-files.md`. No other module touches the file system. Guard:
+  `no_module_but_this_one_touches_the_file_system` in `src/files.rs`.
 - **The minimum Rust version is `rust-version` in `Cargo.toml`.** CI checks every target with
   exactly that version, and runs the rest on the newest stable Rust. CI runs on Linux; the build,
   test and minimum-version jobs run in the `rust:1-bookworm` container. The Python package

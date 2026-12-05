@@ -1030,6 +1030,11 @@ fn the_switch_refuses_material_that_is_not_what_was_announced() {
         other => panic!("expected Io, got {other:?}"),
     }
     assert!(format!("{err}").contains("was announced"), "{err}");
+    // There is no way out but an operator (0.12.0).
+    assert!(
+        format!("{err}").ends_with("this must be cleaned up by an operator"),
+        "{err}"
+    );
     assert_eq!(resolver.fingerprint_sha256().unwrap(), c0.fp_bar());
     let trio = a.own_trio().unwrap();
     assert_eq!(trio.current_fingerprint, c0.fp_bar());
@@ -1540,13 +1545,20 @@ fn a_cleartext_key_left_by_an_old_crash_is_removed_at_start() {
         std::fs::write(d.join(nettls::KEY_FILE), b"-----BEGIN PRIVATE KEY-----\n").unwrap();
     }
 
-    let _announcer = announcer_with_password(&dir);
+    let announcer = announcer_with_password(&dir);
 
     for d in &left {
         assert!(
             !d.exists(),
             "a cleartext key is still on disk: {}",
             d.display()
+        );
+        // And the caller can ask what was done (0.12.0).
+        let said = format!("removed {}", d.display());
+        assert!(
+            announcer.repaired().iter().any(|r| r.starts_with(&said)),
+            "{:?}",
+            announcer.repaired()
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -1936,7 +1948,15 @@ fn a_pending_file_with_an_unknown_key_is_refused_at_start() {
     .expect("a pending file with an unknown key is refused");
     let _ = std::fs::remove_dir_all(&dir);
     assert!(matches!(err, nettls::TlsError::Proof(_)), "{err:?}");
-    assert!(err.to_string().contains("unknown field `extra`"), "{err}");
+    // In fixed words, with the path (0.12.0).
+    assert!(
+        err.to_string().contains(&format!(
+            "the pending file {} could not be parsed: a value of the wrong type, or an unknown \
+             or missing field",
+            file.display()
+        )),
+        "{err}"
+    );
 }
 
 #[test]
@@ -1979,7 +1999,7 @@ fn a_pending_rotation_whose_pair_in_new_is_missing_is_io_for_new_at_start() {
     );
     assert!(
         err.to_string()
-            .contains("The promise cannot be kept — this must be cleaned up by an operator."),
+            .contains("The promise cannot be kept — this must be cleaned up by an operator"),
         "{err}"
     );
 }
