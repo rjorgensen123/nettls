@@ -13,8 +13,8 @@ version → capabilities lives in `CHANGELOG.md`. Every public name must appear 
 Everything returns `Result<_, TlsError>` where something can fail. The crate does not panic on
 input.
 
-Some signatures name types from the `krypto` crate: `krypto::SecretBuf`, `krypto::SecretString`
-and `krypto::Alg`. They are the types of krypto 0.10 *(0.12.0)*, so a caller that names them
+Some signatures name types from the `krypto` crate: `krypto::SecretBuf`, `krypto::SecretString`,
+`krypto::Alg` and *(0.12.0)* `krypto::hpke::Kem`. They are the types of krypto 0.10 *(0.12.0)*, so a caller that names them
 depends on `krypto = "=0.10.0-rc2"` itself for now.
 
 Two normative rules bind whoever *changes* the surface:
@@ -43,8 +43,8 @@ it is breaking regardless of semver:**
 | JSON field names | all English: `approved_by`, `timestamp`, `mode`, `announcement`, …; a key the type does not know is refused when the JSON is read *(0.12.0)* |
 | Mode values | `"pinning"` and `"rolling"` |
 | File names on disk | `cert.pem` · `key.pem` · `pending-rotation.json` · `announcements.jsonl` · `material.locked` (the material, locked with the password) · `previous-key.locked`, or `previous-key.json` without a password (the previous key) · `new/` (the next identity, before the switch) |
-| Blob magics | `NETTLS\x01\x00` (lockbox) · `NETENV\x01\x00` (envelope) · FAFN (krypto) |
-| KDF labels | `nettls/local-state/v1` (lockbox) · `nettls/envelope/v1` (envelope); the `key_id` in the FAFN header beside them is `nettls-local-st1` (lockbox) · `nettls-envelope1` (envelope), not part of the derivation |
+| Blob magics | `NETTLS\x01\x00` (lockbox) · FAFN (krypto) · `FAFH` (the envelope, which is krypto's HPKE envelope as it is *(0.12.0)*; an envelope in nettls' own earlier form, magic `NETENV\x01\x00`, is not opened) |
+| KDF labels | `nettls/local-state/v1` (lockbox); the `key_id` in the FAFN header beside it is `nettls-local-st1`, not part of the derivation · `nettls/envelope/v2`, the HPKE `info` of the envelope, with no associated data *(0.12.0)* |
 | Test vectors | `testvectors/canonical.json` + `errors.json` — `canonical_hex` values byte-identical since 0.6 |
 
 ---
@@ -279,6 +279,12 @@ at that file's bound of 1 MiB, and is wiped *(0.12.0)*. What nettls does not wip
 - The copies of the key `TlsMaterial` hands to rustls (`clone_key()`); rustls' provider
   (aws-lc-rs) loads them under `Zeroizing`.
 - The base64 buffer inside the PEM reader of `rustls-pki-types`.
+- What krypto expands from a recipient's X-Wing private key each time it opens with it, at
+  `envelope::open` and in the pair check of `RecipientKey::from_bytes` and `from_bytes_with`, and
+  when `generate` or `generate_with` makes an X-Wing pair *(0.12.0)*: the 32-byte key lies on the
+  stack, and X-Wing expands it into the ML-KEM decapsulation key and an X25519 secret in ordinary
+  memory, not locked. X-Wing wipes them when they are dropped, and krypto overwrites the stack
+  afterwards.
 
 **The honest limit:** `TlsMaterial` keeps the
 key as rustls' `PrivateKeyDer` (wrapped in `Zeroizing`, ordinary heap), and rustls holds
@@ -1247,9 +1253,10 @@ the rest of the text alike.
 ## `capability` — the signed AEAD support statement *(new in 0.8.2)*
 
 The decided pattern: **the best algorithm (AEGIS-256) is the default; fallback is an explicit,
-authenticated exception; falling back to nothing does not exist.** `lockbox`/`envelope` already
-default to AEGIS-256 with `_with` variants for an explicit per-call choice — this module is the
-authenticated basis for choosing.
+authenticated exception; falling back to nothing does not exist.** `lockbox` already defaults to
+AEGIS-256 with `lock_with` for an explicit per-call choice — this module is the authenticated basis
+for choosing. The envelope has no AEAD choice: it is AES-256-GCM, the only AEAD of krypto's HPKE
+*(0.12.0)*.
 
 ```rust
 pub const ALGSUPPORT_V1: &str = "nettls-algsupport/v1";        // in `canonical`
@@ -1468,39 +1475,66 @@ An operator key, a `key_id` of the form `op:<name>`, may sign only approvals tha
 
 ```rust
 pub const X25519_LEN: usize = 32;
+pub const XWING_PUBLIC_LEN: usize = 1216;                     // (0.12.0)
 
-impl RecipientKey {                       // Debug: [REDACTED]; the key lives in a SecretBuf
-    pub fn from_bytes(b: krypto::SecretBuf) -> Result<Self, TlsError>;   // consumes — the secret-types rule
-    pub fn generate() -> Result<(Self, Vec<u8>), TlsError>;   // (private, public)
-    pub fn public(&self) -> Result<Vec<u8>, TlsError>;          // Envelope if krypto refuses the key
+impl RecipientKey {                       // Debug: [REDACTED]; the private key lives in a SecretBuf
+    pub fn from_bytes(private: krypto::SecretBuf, public: &[u8]) -> Result<Self, TlsError>;   // X-Wing; consumes — the secret-types rule (0.12.0)
+    pub fn from_bytes_with(private: krypto::SecretBuf, public: &[u8], kem: krypto::hpke::Kem) -> Result<Self, TlsError>;   // (0.12.0)
+    pub fn generate() -> Result<(Self, Vec<u8>), TlsError>;   // X-Wing; (key, public)
+    pub fn generate_with(kem: krypto::hpke::Kem) -> Result<(Self, Vec<u8>), TlsError>;   // (0.12.0)
+    pub fn public(&self) -> &[u8];                             // the public key it was made or given with (0.12.0)
 }
 
-pub fn seal(recipient_public: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, TlsError>;   // AEGIS-256
-pub fn seal_with(recipient_public: &[u8], plaintext: &[u8], alg: krypto::Alg) -> Result<Vec<u8>, TlsError>;
+pub fn seal(recipient_public: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, TlsError>;   // X-Wing only (0.12.0)
+pub fn seal_with(recipient_public: &[u8], plaintext: &[u8], kem: krypto::hpke::Kem) -> Result<Vec<u8>, TlsError>;   // (0.12.0)
 pub fn open(key: &RecipientKey, envelope: &[u8]) -> Result<krypto::SecretBuf, TlsError>;
 ```
 
-Whoever seals holds no key and cannot open. `seal_with(_, _, Alg::Aes256Gcm)` is the interop
-bridge for a recipient without AEGIS; `open` reads the algorithm from the header.
-The key exchange is `krypto::exchange` (0.8.0) — a low-order recipient point is **rejected at
-sealing** (non-contributory result), it no longer yields an envelope.
+*(0.12.0)* The envelope is krypto's HPKE envelope (RFC 9180, base mode, one-shot; section `hpke`
+of krypto's `docs/API.md`): what `seal` returns is krypto's `FAFH` envelope as it is, with
+nettls' `info` label `nettls/envelope/v2` and no associated data. Whoever seals holds no key and
+cannot open.
+
+- **The default KEM is X-Wing**, ML-KEM-768 with X25519. ML-KEM-768 is designed to stand against
+  a quantum computer, so that an envelope recorded today stays closed to whoever has one later;
+  X25519 still protects it against anyone without one, should ML-KEM-768 fail. `generate` and
+  `from_bytes` make and take X-Wing key pairs, and `seal` seals only to an X-Wing public key. A
+  32-byte public key given to `seal` or `from_bytes` is an X25519 key and is `Params`, with the
+  way to use it by choice in the message.
+- **An existing X25519 key is used by choice**: `from_bytes_with(private, public, Kem::X25519)`
+  with its 32 private bytes and the public key `krypto::exchange::x25519_public` gives for them,
+  and `seal_with(public, plaintext, Kem::X25519)` where it is sealed to. `generate_with(Kem::X25519)`
+  makes a new X25519 pair by the same choice. Such an envelope has **no protection against a
+  quantum computer**: one computed recipient key opens every envelope sealed to it.
+- A key opens only envelopes of its own KEM, and nothing is negotiated. `from_bytes` and
+  `from_bytes_with` check that the private and the public key belong together, by sealing a probe
+  to the public key and opening it with the private key; `public()` gives the public key back.
+- Sizes: for X-Wing a 32-byte private key, a 1216-byte public key and an envelope 1147 bytes
+  longer than the plaintext (the 11-byte header, the 1120-byte `enc` and the 16-byte tag); for
+  X25519 32, 32 and 59 bytes.
+- The AEAD is AES-256-GCM. krypto's HPKE has no other, so the envelope has no AEAD choice.
+- krypto states that the HPKE operations run on a thread with a stack of 96 KiB in an optimised
+  build and 192 KiB in a debug build. A thread with less may overflow its stack, which ends the
+  process and is not an error nettls can return.
+- An envelope in nettls' own earlier form (magic `NETENV`) is not opened.
+
 The envelope has **no sender** *(0.11.0)*: anyone with the recipient's public key can seal one,
 and an old one can be delivered again. Who sealed it, and when, must come from the channel or
-the content. Envelope and lock failures are `TlsError::Envelope` (too short: under 40 bytes, the
-header and the salt or ephemeral key; wrong format; key generation, derivation or sealing),
-except: a recipient key of the wrong length, or a low-order
-public key, is `Params`; a wrong key or password, sealed content that was altered, and an invalid
-ephemeral key in `open`, are `ProofInvalid`; a lock whose salt cannot be drawn is `Random`;
-plaintext, or the envelope's key material, that cannot be held in locked memory is
-`LockedMemory`, and *(0.12.0)* so is the key `lock` or `unlock` derives from the password, when the
-memory for it cannot be had; a lock whose nonce cannot be drawn is `Random` *(0.12.0)*; and
-*(0.12.0)* so is the content `open` or `unlock` has opened, or the shared
-secret of the key exchange, when it cannot be held. *(0.12.0)* A plaintext over
-`krypto::MAX_DATA_BYTES`, or a password over `krypto::password::MAX_PASSWORD_BYTES`, is `Params`,
-and a locked file or envelope whose blob is over krypto's limit for a blob
-(`krypto::MAX_DATA_BYTES` + 86 bytes) is `Envelope`, refused before the password or key is used.
-*(0.12.0)* An inner blob that is not a krypto blob, or content krypto refuses as too large after
-opening, is `Envelope`.
+the content.
+
+*(0.12.0)* A public key of the wrong length, one krypto refuses, or one whose X25519 part is
+low-order, a private key of the wrong length, a private and a public key that do not belong
+together, a KEM krypto no longer makes key pairs for or nettls does not know, and a plaintext over
+`krypto::MAX_DATA_BYTES`, are `Params`. An envelope in the earlier form, one that does not start
+with `FAFH`, one over krypto's limit (`krypto::hpke::MAX_HPKE_ENVELOPE_BYTES`, or the smaller
+limit for the KEM it names), and one that names another KEM than the key's, are `Envelope`,
+refused before the key is used. A key generation or seal krypto cannot carry out is `Envelope`,
+with krypto's text, which names what failed: krypto gives a failed random source and locked
+memory that cannot be had as one class, so nettls claims neither. A new pair whose keys do not
+have the KEM's lengths, and a probe that opens to other content than was sealed, are `Envelope`
+too. An envelope not sealed to the key, or altered, cut short or given an unknown version or
+algorithm past its magic, is `ProofInvalid`. A plaintext, a probe or a secret of an opening that
+cannot be held in locked memory is `LockedMemory`.
 
 ## `lockbox` — lock with a password
 
@@ -1512,6 +1546,17 @@ pub fn unlock(password: &krypto::SecretString, file: &[u8]) -> Result<krypto::Se
 
 argon2id + FAFN. No verification hash is stored — a wrong password is an AEAD authentication
 failure, and an unknown format is reported as **wrong format**, not a wrong password.
+Lock failures are `TlsError::Envelope` (too short: under 40 bytes, the header and the salt; wrong
+format; derivation or sealing), except: a wrong password, or sealed content that was altered, is
+`ProofInvalid`; a lock whose salt cannot be drawn is `Random`; plaintext that cannot be held in
+locked memory is `LockedMemory`, and *(0.12.0)* so is the key `lock` or `unlock` derives from the
+password, when the memory for it cannot be had; a lock whose nonce cannot be drawn is `Random`
+*(0.12.0)*; and *(0.12.0)* the content `unlock` has opened, when it cannot be held, is
+`LockedMemory`. *(0.12.0)* A plaintext over `krypto::MAX_DATA_BYTES`, or a password over
+`krypto::password::MAX_PASSWORD_BYTES`, is `Params`, and a locked file whose blob is over krypto's
+limit for a blob (`krypto::MAX_DATA_BYTES` + 86 bytes) is `Envelope`, refused before the password
+is used. *(0.12.0)* An inner blob that is not a krypto blob, or content krypto refuses as too
+large after opening, is `Envelope`.
 
 ---
 
@@ -1529,7 +1574,7 @@ pub enum TlsError {
     Params(String),          // invalid consumer input (empty SAN list, valid_days out of range, …); over krypto's size limit (0.12.0)
     Fingerprint(String),
     Proof(String),           // could not be PARSED — fail-closed; a value read that breaks its rule (0.12.0); also a previous-key file that cannot be parsed, lacks a field, or has a `fingerprint`, `current` or `pkcs8` that cannot be used (0.12.0)
-    ProofInvalid(String),    // parses fine but does NOT hold (signature, wrong identity, replay)
+    ProofInvalid(String),    // read but does NOT hold (signature, wrong identity, replay); a sealed value cut short, or altered so that it no longer authenticates
     Chain(String),           // the chain does not connect — see the table; the system's best-explained error
     Sign(String),
     Negotiation(String),     // no authenticated common AEAD — hard failure (0.8.2)
@@ -1552,11 +1597,11 @@ pub enum TlsError {
 | `Params` | invalid parameters the program gives in; the same check on a value read with `from_json` or `verify` is `Proof` *(0.12.0)*; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; also an announcement to verify without a current generation *(0.12.0)* |
 | `Fingerprint` | the fingerprint has the wrong shape |
 | `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json`, an announcement `verify` finds naming one certificate twice, the statement's `component` and `supported` in `SupportStatement::verify`, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a `pending-rotation.json` that cannot be parsed, not UTF-8 included, with the file's path in the text, in fixed words *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both, or whose `fingerprint`, `current` or `pkcs8` cannot be used, with the file's path in the text *(0.12.0)* |
-| `ProofInvalid` | parsed fine but does not hold |
+| `ProofInvalid` | read but does not hold; also a sealed value, the blob in a locked file or *(0.12.0)* the envelope, that starts with krypto's magic but was cut short, or altered so that it no longer authenticates; an envelope that names another KEM than the key's, or is longer than krypto allows, is `Envelope` |
 | `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous), or an approval signed with a key not in the registry |
 | `Sign` | signing failed; also `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is not a usable ECDSA P-256 key *(0.12.0)* |
 | `Negotiation` | no *authenticated* common AEAD — the connection must fail, never silently weaken *(0.8.2)* |
-| `Envelope` | the sealed envelope or the password lock failed: too short, wrong format, or a key, derivation or sealing step *(0.11.0)*, except, in the password lock, memory for the key, which is `LockedMemory`, and a nonce that cannot be drawn, which is `Random` *(0.12.0)*; too long for krypto's largest blob *(0.12.0)*, except a locked file on disk, which is `Io` before it is read *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)* |
+| `Envelope` | the sealed envelope or the password lock failed: a locked file too short for its header and salt, wrong format, or a key, derivation or sealing step *(0.11.0)*, except, in the password lock, memory for the key, which is `LockedMemory`, and a nonce that cannot be drawn, which is `Random` *(0.12.0)*; longer than krypto allows for a blob or an envelope *(0.12.0)*, except a locked file on disk, which is `Io` before it is read *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)*; an envelope that names another KEM than the key's *(0.12.0)*; a sealed value cut short, or altered so that it no longer authenticates, is `ProofInvalid` |
 | `LockedMemory` | a secret could not be held in locked memory (`mlock`, `RLIMIT_MEMLOCK`) *(0.11.0)*, also while the pair in `new/` is loaded to restore a promised rotation at start *(0.12.0)*; a secret over krypto's size limit is `Params` *(0.12.0)* |
 | `Random` | random numbers could not be obtained; the message says why *(0.11.0)* |
 | `LockPoisoned` | a thread panicked while holding one of the crate's locks — a bug, not an input error *(0.11.0)* |
@@ -1677,7 +1722,7 @@ How the Rust forms read in Python:
 | `Result<T, TlsError>` | `T`, or an exception |
 | `TlsError::Pem`, `TlsError::Params`, … | `PemError`, `ParamsError`, …, all subclasses of `TlsError`, also in `nettls_py.error`. `IoError` has no `path` or `detail` attribute; its message carries them. `TlsError` derives from `Exception`, so `IoError` is not an `OSError`. `RustlsError` is also raised when rustls refuses to start a connection (`Stream`, `TlsConnection`), and `ParamsError` when nettls returns an enum value the binding does not know |
 | `Mode::Rolling`, `ChainState::Idle { attempt_at }`, … | `Mode.Rolling`, `ChainState.Idle(attempt_at=…)`, … — enums with data too |
-| A plain enum: `Alg`, `CertOrigin`, `Drift`, `Expiry`, `Level`, `Mode`, `PeerState`, `Received`, `TransportCipher`, `TransportGroup`, `TransportVersion` | `int()` is the variant's position from 0, and the variant equals that `int`; hashable; `repr()` is `Class.Variant`; `str(Mode.Rolling)` is `"rolling"` |
+| A plain enum: `Alg`, `CertOrigin`, `Drift`, `Expiry`, `Kem` *(0.12.0)*, `Level`, `Mode`, `PeerState`, `Received`, `TransportCipher`, `TransportGroup`, `TransportVersion` | `int()` is the variant's position from 0, and the variant equals that `int`; hashable; `repr()` is `Class.Variant`; `str(Mode.Rolling)` is `"rolling"` |
 | An enum variant with data | Read-only attributes: a named field by its name, a tuple field as `._0` or `[0]` (`ModeCheck.Agree`, `Deviation.InvalidSignature`, `Recognition.Operator`, `Recognition.Schedule`) |
 | A set (`ChainState::Announced`'s `waiting_for`) | A sorted `list`. `==` compares the list as it stands: a `ChainState.Announced` a program builds itself with the names in another order, or with a name twice, is not equal to the one nettls gives |
 | A struct's `pub` fields | Attributes. `SelfSignedParams::valid_days` is both a field and a builder in Rust; in Python it is the field. Read-only: `OwnMaterial.previous` and `.current` (`current` is `(fingerprint, bytes)`, the key a copy, and `previous` the same or `None`; both raise `ValueError` once the `OwnMaterial` has been given to an `Announcer`), `Report.version`, `Summary.version`. Reading an attribute that holds a list or an object gives a copy (`Context.keys`, a function, is given as it is): changing the copy changes nothing; assign the attribute |
@@ -1685,6 +1730,7 @@ How the Rust forms read in Python:
 | `&krypto::SecretBuf`, `krypto::SecretString` taken in | `bytes`, `str`, copied straight into locked memory |
 | `krypto::SecretBuf` handed out (`unlock`, `open`, `anchor_pkcs8`) | `bytes` |
 | `krypto::Alg` | `nettls_py.Alg`: `Aegis256`, `XChaCha20Poly1305`, `Aes256Gcm` |
+| `krypto::hpke::Kem` | `nettls_py.Kem`: `XWing`, `X25519` *(0.12.0)* |
 | A closure (`roll_if_ready_gated`, an approval's key lookup) | A function. An exception it raises fails the call closed, and is raised afterwards. The gate must return a `bool` (PyO3 also takes NumPy's), and a key lookup `None` or what a `Vec<u8>` argument takes; anything else fails the call closed the same way, with the `TypeError` (or `OverflowError`) the conversion gives: nothing is switched, and the key counts as unknown |
 | A value taken by value (`OwnMaterial` into `Announcer::new`) | The `OwnMaterial` is taken; using it afterwards is a `ValueError`. It is taken before `Announcer::new` runs, so a constructor that then fails leaves it used up. A `Schedule` given to `Announcer.new` and `Generations` given to `Trust.from_state` are copied and stay usable, and every other object a call takes by value is copied in |
 | `serde_json` on the JSON types and the status report | `x.dumps()`, and `X.loads(s)` where Rust can read it back. What serde refuses in `loads`, the fingerprint check of `IdentityJson` included, is `ValueError("invalid JSON: …")`. A text over 1 MiB is a `ValueError` too, refused before it is parsed *(0.12.0)* |

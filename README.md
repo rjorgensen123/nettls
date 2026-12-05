@@ -119,7 +119,7 @@ The complete, machine-verified contract is [`docs/API.md`](docs/API.md). The sha
 | `generations` | `Generations` (previous/current/next — two non-overlapping roles), `Trust` (live client config) |
 | `announcer` | `Schedule` (state machine), `Announcer` (binds it all: prepare → acked → `roll_if_ready_gated`), `Mode`/`check_mode`, `Status`, `ClockDrift`, `FallToMode1` |
 | `lockbox` | `lock`/`unlock` local state with a password (argon2id + FAFN; AEGIS-256 default) |
-| `envelope` | sealed X25519 envelopes — the carrier never sees the contents |
+| `envelope` | sealed envelopes to one recipient, krypto's HPKE with X-Wing (ML-KEM-768 with X25519) by default (0.12.0) — the carrier never sees the contents |
 | `canonical` + `signature` | the normative byte forms and the two signature types (ECDSA P-256, Ed25519) |
 | `pem` | `encode(label, der)` — PEM out in RFC 7468 form; reading goes through `rustls-pki-types` |
 | `capability` | `SupportStatement`/`choose` — the signed AEAD support statement: a fallback is an authenticated exception, never a silent one |

@@ -14,7 +14,7 @@
 //! memory; the previous key read back from `previous-key.json` goes into one
 //! buffer reserved once at that file's bound, and is wiped *(0.12.0)*.
 //!
-//! **The honest limit.** Two copies are outside our fence, and no amount of
+//! **The honest limit.** Three copies are outside our fence, and no amount of
 //! wrapping here changes that:
 //!
 //! - **rustls' own key.** `TlsMaterial` keeps the key as rustls'
@@ -25,6 +25,13 @@
 //!   the key into its own structures, which live as long as the config does.
 //! - **rcgen at generation.** The freshly generated key pair passes through
 //!   rcgen's `KeyPair` before it becomes ours.
+//! - **krypto's X-Wing expansion** *(0.12.0)*. Each time krypto opens with a
+//!   recipient's X-Wing private key — `envelope::open`, and the pair check of
+//!   `RecipientKey::from_bytes` and `from_bytes_with` — and when `generate` or
+//!   `generate_with` makes an X-Wing pair, the 32-byte key lies on the stack,
+//!   and X-Wing expands it into the ML-KEM decapsulation key and an X25519
+//!   secret in ordinary memory, not locked. X-Wing wipes them when they are
+//!   dropped, and krypto overwrites the stack afterwards.
 //!
 //! Anything short-lived we cannot put in a `SecretBuf` (PEM handed in by the
 //! consumer) is a `Zeroizing<Vec<u8>>` — guaranteed wipe, no lock. The PKCS#8

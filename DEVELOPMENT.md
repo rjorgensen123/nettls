@@ -135,7 +135,9 @@ new need gets a new version beside the old one. The handled message *(0.12.0)* i
 `nettls-rotate-handled/v1` beside the receipt, `nettls-rotate-ack/v2`. The one who receives an
 announcement it has already handled sends the receipt first and then the handled message, so an
 older node accepts the receipt and refuses the handled message with "unknown message version",
-changing nothing; the one who announces treats a verified handled message as a receipt. Section
+changing nothing; the one who announces treats a verified handled message as a receipt. A format
+may also be replaced: the sealed envelope *(0.12.0)* is krypto's HPKE envelope, and the form
+nettls had before is refused with a text that says so. Section
 numbers such as `§6.5` in comments and docs refer to the specification the crate was built from; it
 is not in this repository.
 

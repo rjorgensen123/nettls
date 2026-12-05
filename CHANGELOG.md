@@ -449,6 +449,17 @@ before, and files written with krypto 0.9.1 open unchanged. krypto marks the
 Ed25519 and ECDSA P-256 functions that nettls signs with as deprecated; nettls
 keeps using them until its signed messages move to krypto's hybrid signature.
 
+### ⚠ Changed — the sealed envelope is krypto's HPKE envelope with X-Wing *(2026-12-05)*
+
+`envelope::seal` and `open` use krypto's HPKE envelope with X-Wing (X25519 with
+ML-KEM-768) and AES-256-GCM, so what is sealed holds against a recorded
+envelope and a later quantum computer. A recipient's public key is 1216 bytes
+(was 32), and an envelope is 1147 bytes longer than its content.
+`RecipientKey::from_bytes` takes the private and the public key, `public()`
+returns the bytes, and `seal_with` takes a `krypto::hpke::Kem` in place of an
+`Alg`: an X25519 key is used only where the caller names it. An envelope sealed
+by an earlier nettls is refused with `Envelope` and must be sealed again.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

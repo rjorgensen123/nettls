@@ -64,12 +64,17 @@ pub enum TlsError {
     /// distinction from [`TlsError::ProofInvalid`] is deliberate: this one never
     /// got as far as checking a signature.
     Proof(String),
-    /// A value parsed cleanly but **does not hold**: a signature that does not
+    /// A value that was read but **does not hold**: a signature that does not
     /// verify against the key it should, a sealed blob that does not authenticate,
     /// or a statement issued for a different party than the one being checked.
+    /// A sealed value, the blob in a locked file or *(0.12.0)* the envelope, that
+    /// starts with krypto's magic but was cut short, or altered so that it no
+    /// longer authenticates, is this too. An envelope that names another KEM than
+    /// the key's, or is longer than krypto allows, is [`TlsError::Envelope`].
     ///
     /// The difference from [`TlsError::Proof`] is where it failed. That one could
-    /// not read the value; this one read it and found it untrue.
+    /// not read the value; this one read it and found it untrue, or could not
+    /// open a sealed value.
     ProofInvalid(String),
     /// **The continuity chain is broken**: the issuer is not among the
     /// fingerprints we currently trust. The message names the state
@@ -85,9 +90,13 @@ pub enum TlsError {
     /// an algorithm the peer has SIGNED that it supports.
     Negotiation(String),
     /// The sealed envelope ([`crate::envelope`]) or the password lock
-    /// ([`crate::lockbox`]) failed: an input that is too short or of the wrong
-    /// format, or a key, derivation or sealing step that did not succeed
-    /// *(0.11.0)*, or an input too long for krypto's largest blob *(0.12.0)*.
+    /// ([`crate::lockbox`]) failed: an input of the wrong format, a locked file
+    /// too short for its header and salt, or a key, derivation or sealing step
+    /// that did not succeed *(0.11.0)*, or an input longer than krypto allows for
+    /// a blob or an envelope *(0.12.0)*, or *(0.12.0)* an envelope that names
+    /// another KEM than the key's. The blob in a locked file, or *(0.12.0)* an envelope,
+    /// that starts with krypto's magic but was cut short, or altered so that it
+    /// no longer authenticates, is [`TlsError::ProofInvalid`].
     /// In the password lock, memory that cannot be had for the key is
     /// [`TlsError::LockedMemory`] and a nonce that cannot be drawn is
     /// [`TlsError::Random`] *(0.12.0)*;

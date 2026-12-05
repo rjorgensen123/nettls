@@ -92,7 +92,7 @@ serde_json = "1"
 # itself: signatures (Ed25519 / ECDSA P-256), X25519 key agreement, canonical
 # hex, SHA-256, ct_eq and CSPRNG bytes. That is why there is no `ring` and no
 # `x25519-dalek` dependency here anymore — nettls implements no primitive of
-# its own, it owns formats (NETENV, the lockbox file, rotation proofs) and the
+# its own, it owns formats (the lockbox file, rotation proofs) and the
 # X.509/TLS domain.
 # Exact: krypto's types are part of nettls' own API, and a release candidate may still change.
 krypto = "=0.10.0-rc2"

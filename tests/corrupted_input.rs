@@ -268,8 +268,8 @@ fn a_corrupted_pin_never_panics() {
 
 #[test]
 fn a_corrupted_envelope_never_panics() {
-    let key = RecipientKey::from_bytes(SecretBuf::from_vec(vec![0x42; 32]).unwrap()).unwrap();
-    let sealed = envelope::seal(&key.public().unwrap(), b"example content").unwrap();
+    let (key, public) = RecipientKey::generate().unwrap();
+    let sealed = envelope::seal(&public, b"example content").unwrap();
     no_panics(feed_all("envelope", &sealed, ITERATIONS, |t| {
         envelope::open(&key, t).is_ok()
     }));

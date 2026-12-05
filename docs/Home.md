@@ -108,8 +108,8 @@ Just as important as what it can:
 | Protocol versions | TLS 1.3 by default; TLS 1.2 where the program allows it, for compatibility *(0.12.0)* |
 | Key type on own certificates | **ECDSA P-256** |
 | Signatures when identity changes | ECDSA P-256 and **Ed25519** — via krypto |
-| Sealing to one recipient | **X25519** — via krypto |
-| Secrets in memory, encryption at rest | **krypto** — nettls's `lock` and `seal` use AEGIS-256 by default, AES-256-GCM as the interop bridge |
+| Sealing to one recipient | **HPKE with X-Wing** (ML-KEM-768 with X25519) — krypto's envelope; an existing X25519 key only by choice *(0.12.0)* |
+| Secrets in memory, encryption at rest | **krypto** — nettls's `lock` uses AEGIS-256 by default, AES-256-GCM as the interop bridge |
 | Max lifetime of an own certificate | 397 days — browsers reject longer |
 | Python | **PyO3** — `nettls-py` runs this same Rust code *(0.11.0)* |
 
@@ -118,12 +118,12 @@ Since 0.8.0 **every cryptographic primitive outside TLS and certificate generati
 longer depends directly on `ring` or `x25519-dalek`. TLS and certificate generation are rustls
 and rcgen on the aws-lc-rs provider, and the AEGIS-256 TLS suite calls the `aegis` crate
 directly. What nettls owns is the TLS domain and its
-**formats**: the envelope, the locked state file and the §6 messages — and, since 0.8.3, the
+**formats**: the locked state file and the §6 messages (the envelope is krypto's *(0.12.0)*) — and, since 0.8.3, the
 seam that puts AEGIS-256 into the TLS record layer (`aegis`).
 
 > **⚠ One-time consequence of the migration:** krypto 0.5.0 fixed a key/nonce swap in the
-> AEGIS-256 layer, and lockbox files and envelopes are AEGIS by default — anything written
-> with krypto ≤ 0.4.4 must be re-created (lock/seal the content again). AES-256-GCM data is
+> AEGIS-256 layer, and lockbox files are AEGIS by default — anything written
+> with krypto ≤ 0.4.4 must be re-created (lock the content again). AES-256-GCM data is
 > unaffected.
 
 **About the choices:** they were made with reasons and should not be "improved" without reading

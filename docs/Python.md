@@ -277,6 +277,13 @@ sealed = envelope.seal(public, b"only the recipient may see")
 assert envelope.open(key, sealed) == b"only the recipient may see"
 ```
 
+The key is X-Wing by default. An existing X25519 key is used only by choice, with
+`envelope.RecipientKey.from_bytes_with(private, public, Kem.X25519)` and
+`envelope.seal_with(public, plaintext, Kem.X25519)`, where `Kem` is `nettls_py.Kem` and the
+public key is what `krypto_py.exchange.x25519_public` gives for the private key (taken as a
+`krypto_py.SecretBuf`). Such an envelope has no protection against a quantum computer
+*(0.12.0)*.
+
 What comes back is `bytes` Python holds, neither locked nor wiped; the keys stay in nettls's
 locked memory. See [what differs](API.md#what-is-guaranteed-and-where-python-differs).
 

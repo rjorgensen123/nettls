@@ -121,7 +121,7 @@ What is in scope here is how the crate uses them:
 - fingerprint pinning: what is compared, and what a successful match actually proves
 - the announcement protocol (§6): the signed forms, the verification order, and what
   a receipt commits its sender to
-- the sealed envelope format and what it authenticates
+- the sealed envelope: how it uses krypto's HPKE envelope, and what it authenticates
 - how private key material is held in memory and written to disk
 
 **Not in scope:** that a chosen algorithm is not the one you would have chosen, that a

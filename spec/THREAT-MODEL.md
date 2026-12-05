@@ -1,6 +1,6 @@
 # THREAT-MODEL (nettls) — post-quantum focus
 
-**Spec version:** 0.4 (2026-12-05) · **Applies from:** nettls 0.12.0
+**Spec version:** 0.5 (2026-12-05) · **Applies from:** nettls 0.12.0
 **Status:** the beginning of nettls' own specification, written with the post-quantum question
 as the focus. Everything else the full specification will cover is left for later, deliberately.
 Changes in 0.2: the post-quantum hybrid key exchange is adopted (§4) — the aws-lc-rs provider
@@ -11,6 +11,8 @@ builds allow TLS 1.3 with X25519MLKEM768 alone, and TLS 1.2 or a classical group
 program's transport policy allows it (§4, §5).
 Changes in 0.4: krypto now carries the hybrid signature and HPKE with a hybrid KEM; nettls has
 not adopted either yet (§4).
+Changes in 0.5: the sealed envelope is krypto's HPKE envelope with X-Wing; an X25519 recipient
+key is used only where the caller names it (§4, §5).
 
 This document says what nettls is meant to withstand, so the design can be judged and not only
 the code. It stands on nettls alone and on public sources (References).
@@ -22,15 +24,15 @@ ECDSA P-256 certificates it generates, SHA-256 fingerprint pinning on the client
 announcement protocol for asynchronous certificate rotation with two-signature continuity. TLS
 and certificate generation are rustls and rcgen on that provider, except the cipher of the
 opt-in AEGIS-256 TLS suite, which is the `aegis` crate. The primitives outside them (signatures,
-the envelope's key agreement, key derivation, encryption at rest) are krypto's; nettls owns the
-X.509/TLS domain and its own formats.
+key derivation, encryption at rest) are krypto's, and so is the sealed envelope as a whole, its
+format included; nettls owns the X.509/TLS domain and its other formats.
 
 ## 2. What is protected
 
 | Ref | Asset | Examples |
 |---|---|---|
 | A1 | Traffic on the TLS channel | confidentiality and integrity of everything sent over it |
-| A2 | Private keys | the keys of the current, the previous and the next serving certificate; the Ed25519 seeds and the envelope recipient's X25519 key, which the caller holds and hands in for a call |
+| A2 | Private keys | the keys of the current, the previous and the next serving certificate; the Ed25519 seeds and the envelope recipient's key (X-Wing, or X25519 where the caller has chosen it), which the caller holds and hands in for a call |
 | A3 | Rotation state | the announcer's own files (its key pairs, the previous-key file, the pending-rotation file), the announcement archive, and the peer state the caller stores |
 
 What nettls holds about a peer is public: a fingerprint, a certificate, or an Ed25519 public key
@@ -75,11 +77,12 @@ the caller hands in.
   on connections made then, not on traffic recorded earlier. krypto carries a hybrid
   signature (ML-DSA-65 with Ed25519) from 0.10; the rotation protocol does not use it yet,
   because moving to it changes the format of every signed message.
-- **The sealed envelope is assembled in this crate today**: an ephemeral X25519 key against the
-  recipient's long-term X25519 key, HKDF and an AEAD. Its post-quantum path is HPKE with a
-  hybrid KEM, which krypto carries from 0.10 and nettls has not adopted yet. Until it has, the
-  envelope's exposure is that of X25519, and one computed recipient key opens every envelope
-  sealed to it.
+- **Against N1/N3 on the sealed envelope, the promise is the hybrid too.** The envelope is
+  krypto's HPKE envelope with X-Wing as its key encapsulation: ML-KEM-768 and X25519 combined,
+  secure as long as either part holds, with AES-256-GCM for the content. An envelope recorded
+  today stays closed to a CRQC. A caller that holds an X25519 recipient key from before can go
+  on using it by naming that choice; an envelope sealed to such a key has the exposure of
+  X25519, and one computed recipient key opens every envelope sealed to it.
 - **At rest, a locked file is argon2id and krypto's AEAD**, AEGIS-256 unless another is chosen:
   about 128 bits against Grover for the cipher, and no stronger than the password the key is
   derived from. Not the urgent exposure. Data at rest follows krypto's rule: the data names its
@@ -100,8 +103,8 @@ the caller hands in.
 - Accepting the build-time cost of the C-based provider (aws-lc-sys), which is the price of the
   hybrid key exchange. The provider is the crate's choice; which of its key-exchange groups and
   TLS versions a config allows is the caller's, through the transport policy, and the default
-  is TLS 1.3 with X25519MLKEM768 alone. The HPKE envelope comes with the version of the crate
-  that carries it (§4).
+  is TLS 1.3 with X25519MLKEM768 alone. The envelope's key encapsulation is the caller's choice
+  in the same way: X-Wing unless the caller names X25519 (§4).
 - Acting on alarms, operator approval (the anchor), calling the rotation when the crate says
   it is time, protecting the directory nettls keeps its keys in, and storing the peer state.
 

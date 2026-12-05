@@ -67,7 +67,8 @@ const STREAM: &str =
     "the TLS connection over a Python socket: Rust consumers drive rustls themselves";
 const TLS_CONNECTION: &str =
     "the TLS connection for a Python event loop: Rust consumers drive rustls themselves";
-const ALG: &str = "krypto::Alg, which lockbox, envelope and capability take";
+const ALG: &str = "krypto::Alg, which lockbox and capability take";
+const KEM: &str = "krypto::hpke::Kem, which envelope takes";
 const SERDE: &str = "what serde_json does with the type in Rust";
 
 /// Names only Python has, and why.
@@ -80,6 +81,9 @@ const PYTHON_ONLY: &[(&str, &str)] = &[
     ("Alg.Aegis256", ALG),
     ("Alg.XChaCha20Poly1305", ALG),
     ("Alg.Aes256Gcm", ALG),
+    ("Kem", KEM),
+    ("Kem.XWing", KEM),
+    ("Kem.X25519", KEM),
     ("stream", STREAM),
     ("stream.MAX_READ", STREAM),
     ("stream.ClientConfig", STREAM),

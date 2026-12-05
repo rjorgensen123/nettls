@@ -131,8 +131,8 @@ fn lock_unpoisoned<T>(m: &Mutex<T>) -> Result<MutexGuard<'_, T>, nettls::TlsErro
         .map_err(|_| nettls::TlsError::LockPoisoned("this object's lock".to_owned()))
 }
 
-/// `krypto::Alg`, which `lockbox`, `envelope` and `capability` take. nettls
-/// does not re-export it, so in Python it lives at the root.
+/// `krypto::Alg`, which `lockbox` and `capability` take. nettls does not
+/// re-export it, so in Python it lives at the root.
 #[pyclass(
     eq,
     eq_int,
@@ -174,6 +174,32 @@ impl Alg {
     }
 }
 
+/// `krypto::hpke::Kem`, which `envelope` takes (0.12.0). nettls does not
+/// re-export it, so in Python it lives at the root, as `Alg` does.
+#[pyclass(
+    eq,
+    eq_int,
+    frozen,
+    hash,
+    from_py_object,
+    module = "nettls_py",
+    name = "Kem"
+)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Kem {
+    XWing,
+    X25519,
+}
+
+impl From<Kem> for krypto::hpke::Kem {
+    fn from(k: Kem) -> Self {
+        match k {
+            Kem::XWing => krypto::hpke::Kem::XWing,
+            Kem::X25519 => krypto::hpke::Kem::X25519,
+        }
+    }
+}
+
 /// The submodule `nettls_py.<name>`: an attribute of the parent, and importable.
 fn submodule<'py>(
     parent: &Bound<'py, PyModule>,
@@ -194,6 +220,7 @@ fn nettls_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("VERSION", nettls::VERSION)?;
     m.add("__version__", nettls::VERSION)?;
     m.add_class::<Alg>()?;
+    m.add_class::<Kem>()?;
 
     // The root re-exports, as `src/lib.rs` has them.
     error::register(m)?;

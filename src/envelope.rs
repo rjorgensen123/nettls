@@ -35,46 +35,57 @@
 //!
 //! ## The construction
 //!
-//! Ephemeral X25519 + HKDF + AEAD, i.e. the classic sealed-box form. No crypto
-//! of our own: since krypto 0.5 every primitive is `krypto`'s — the key
-//! exchange is `krypto::exchange` (which also **rejects a non-contributory
-//! result**: a low-order peer point that would force an all-zero shared secret
-//! is an error, not an envelope), the derivation is krypto's HKDF, and the
-//! AEAD is the same FAFN blob used everywhere else. The `NETENV` container
-//! format — magic, layout, and the binding of both public keys into the
-//! derivation — is this crate's, by the boundary agreed with `krypto`: krypto
-//! owns primitives, the consumer owns its formats.
+//! The envelope is krypto's HPKE envelope (RFC 9180, base mode, one-shot): the
+//! bytes [`seal`] returns are krypto's `FAFH` envelope, with nothing of this
+//! crate's around it *(0.12.0)*. nettls gives it its `info` label, which binds
+//! the envelope to this purpose in the key schedule, and no associated data.
+//! HPKE binds the recipient's public key into the shared secret itself.
 //!
-//! The sender's ephemeral public key sits in front of the blob and is
-//! **part of the key derivation**. Without that binding an attacker could
-//! swap the sender key and make the recipient derive a different key than the
-//! one that was used — a classic mistake in home-grown sealed-box variants.
+//! The KEM is **X-Wing** by default: ML-KEM-768 with X25519. ML-KEM-768 is
+//! designed to stand against a quantum computer, so that an envelope recorded
+//! today stays closed to whoever has one later; X25519 still protects it
+//! against anyone without one, should ML-KEM-768 fail. An existing X25519 key is used
+//! only by choice, with [`RecipientKey::from_bytes_with`], [`seal_with`] and
+//! `Kem::X25519`, and such an envelope has no protection against a quantum
+//! computer. A key opens only envelopes of its own KEM, and nothing is
+//! negotiated. The AEAD is AES-256-GCM, the only one krypto's HPKE has.
+//!
+//! krypto states that the HPKE operations run on a thread with a stack of
+//! 96 KiB in an optimised build and 192 KiB in a debug build. A thread with
+//! less may overflow its stack, which ends the process and is not an error
+//! nettls can return.
 
-use krypto::{Alg, SecretBuf, exchange};
+use krypto::SecretBuf;
+use krypto::hpke::{self, Aead, Kem};
 
 use crate::error::TlsError;
 
-/// Magic + version, so a blob we do not understand is rejected as **wrong
-/// format** and not as a wrong key.
-const MAGIC: &[u8; 8] = b"NETENV\x01\x00";
+/// The magic of nettls' own earlier envelope form. It is only recognised, so
+/// that such an envelope is refused with a message that says what it is.
+const EARLIER_MAGIC: &[u8; 8] = b"NETENV\x01\x00";
 /// The length of an X25519 key, public and private alike.
-pub const X25519_LEN: usize = 32;
-/// The `key_id` in the FAFN header.
-const KEY_ID: [u8; 16] = *b"nettls-envelope1";
-/// HKDF info. Purpose separation: the key from here must never be able to
-/// collide with a key derived for anything else.
-const INFO: &[u8] = b"nettls/envelope/v1";
-/// The longest envelope [`open`] takes: header, ephemeral key and the largest
-/// blob krypto opens *(0.12.0)*.
-const MAX_ENVELOPE_LEN: usize = MAGIC.len() + X25519_LEN + crate::KRYPTO_MAX_BLOB_BYTES;
+pub const X25519_LEN: usize = krypto::exchange::X25519_KEY_LEN;
+/// The length of an X-Wing public key *(0.12.0)*.
+pub const XWING_PUBLIC_LEN: usize = hpke::HPKE_XWING_PUBLIC_LEN;
+/// HPKE `info`: purpose separation in krypto's key schedule, so that an
+/// envelope made for another purpose with the same key never opens here.
+const INFO: &[u8] = b"nettls/envelope/v2";
+/// The HPKE associated data: none.
+const AAD: &[u8] = b"";
+/// What the check that a private and a public key belong together seals and
+/// opens again.
+const KEY_PAIR_PROBE: &[u8] = b"nettls/envelope/key-pair-check";
 
-/// An X25519 key pair for a recipient.
+/// A recipient's key pair: the private key, the public key, and the KEM they
+/// are for *(0.12.0)*.
 ///
 /// The private part sits **outside** the locked file (§8.7) — it must be
 /// readable while the module is still locked. Alone it opens nothing: without
 /// the envelope from portal the module gets no further.
 pub struct RecipientKey {
+    kem: Kem,
     private: SecretBuf,
+    public: Vec<u8>,
 }
 
 impl std::fmt::Debug for RecipientKey {
@@ -84,197 +95,243 @@ impl std::fmt::Debug for RecipientKey {
 }
 
 impl RecipientKey {
-    /// From the 32 raw key bytes. **Consumes** the buffer — the key lives on
+    /// An X-Wing key pair from its 32-byte private key and its 1216-byte
+    /// public key *(0.12.0)*. **Consumes** the private key — the key lives on
     /// only inside the fence (the secret-types rule (secrets cross APIs only as krypto types): a private key never crosses an API
     /// boundary as `&[u8]`).
-    pub fn from_bytes(b: SecretBuf) -> Result<Self, TlsError> {
-        if b.len() != X25519_LEN {
+    ///
+    /// A 32-byte public key is an X25519 key and is refused with
+    /// [`TlsError::Params`]: it is used only by choice, with
+    /// [`RecipientKey::from_bytes_with`]. Otherwise as `from_bytes_with` with
+    /// `Kem::XWing`.
+    pub fn from_bytes(private: SecretBuf, public: &[u8]) -> Result<Self, TlsError> {
+        if public.len() == X25519_LEN {
             return Err(TlsError::Params(format!(
-                "an X25519 private key must be {X25519_LEN} bytes, got {}",
-                b.len()
+                "an X25519 public key ({X25519_LEN} bytes) is used only by choice, with \
+                 from_bytes_with and the KEM X25519; from_bytes takes an X-Wing key pair, whose \
+                 public key is {XWING_PUBLIC_LEN} bytes"
             )));
         }
-        Ok(Self { private: b })
+        Self::from_bytes_with(private, public, Kem::XWing)
     }
 
-    /// Draws a new pair. Returns `(key, public part)`.
+    /// A key pair for the named KEM from its private and its public key
+    /// *(0.12.0)*. An existing X25519 key is used with `Kem::X25519`: its 32
+    /// private bytes and the public key `krypto::exchange::x25519_public`
+    /// gives for them.
+    ///
+    /// The two are checked to belong together: a probe is sealed to the public
+    /// key and opened with the private key. A key of the wrong length, a
+    /// public key krypto refuses or whose X25519 part is low-order, and a pair
+    /// that does not belong together, are [`TlsError::Params`]. A probe or a
+    /// secret of the check that cannot be held in locked memory is
+    /// [`TlsError::LockedMemory`], and a seal krypto cannot carry out is
+    /// [`TlsError::Envelope`], with krypto's text.
+    pub fn from_bytes_with(private: SecretBuf, public: &[u8], kem: Kem) -> Result<Self, TlsError> {
+        let probe = SecretBuf::from_vec(KEY_PAIR_PROBE.to_vec())
+            .map_err(|e| TlsError::not_held("the probe of the key-pair check", e))?;
+        let sealed = seal_held(public, &probe, kem)?;
+        let opened = hpke::hpke_open_with(kem, Aead::Aes256Gcm, &private, INFO, AAD, &sealed)
+            .map_err(|e| match e {
+                krypto::Error::Hardening(_) => {
+                    TlsError::not_held("a secret of the key-pair check", e)
+                }
+                krypto::Error::Format(_) => {
+                    TlsError::Params(format!("the private key was not accepted: {e}"))
+                }
+                _ => TlsError::Params(
+                    "the public key does not belong to the private key: an envelope sealed to \
+                     the public key does not open with the private key"
+                        .into(),
+                ),
+            })?;
+        if !opened.expose(|b| b == KEY_PAIR_PROBE) {
+            return Err(TlsError::Envelope(
+                "the key-pair check opened other content than it sealed".into(),
+            ));
+        }
+        Ok(Self {
+            kem,
+            private,
+            public: public.to_vec(),
+        })
+    }
+
+    /// Draws a new X-Wing pair. Returns `(key, public part)`; the public part
+    /// is 1216 bytes *(0.12.0)*.
     pub fn generate() -> Result<(Self, Vec<u8>), TlsError> {
-        let (private, public) = exchange::x25519_keypair()
-            .map_err(|e| TlsError::Envelope(format!("key generation failed: {e}")))?;
-        Ok((Self { private }, public.to_vec()))
+        Self::generate_with(Kem::XWing)
+    }
+
+    /// Draws a new pair for the named KEM *(0.12.0)*. Returns `(key, public
+    /// part)`. A KEM krypto no longer makes key pairs for is
+    /// [`TlsError::Params`]; a key generation krypto cannot carry out is
+    /// [`TlsError::Envelope`], with krypto's text, which names what failed:
+    /// krypto gives a failed random source and locked memory that cannot be had
+    /// as one class, so nettls claims neither. A pair whose keys do not have the
+    /// KEM's lengths is [`TlsError::Envelope`] too.
+    pub fn generate_with(kem: Kem) -> Result<(Self, Vec<u8>), TlsError> {
+        let (private_len, public_len) = key_lens(kem)?;
+        let (private, public) = hpke::hpke_kem_keypair_with(kem).map_err(|e| match e {
+            krypto::Error::Format(_) => {
+                TlsError::Params(format!("no key pair is made for this KEM: {e}"))
+            }
+            _ => TlsError::Envelope(format!("key generation failed: {e}")),
+        })?;
+        if private.len() != private_len || public.len() != public_len {
+            return Err(TlsError::Envelope(format!(
+                "key generation gave a {}-byte private and a {}-byte public key, not \
+                 {private_len} and {public_len}",
+                private.len(),
+                public.len()
+            )));
+        }
+        Ok((
+            Self {
+                kem,
+                private,
+                public: public.clone(),
+            },
+            public,
+        ))
     }
 
     /// The public part — distributed as a file, same pattern as the Ed25519
-    /// keys.
-    pub fn public(&self) -> Result<Vec<u8>, TlsError> {
-        exchange::x25519_public(&self.private)
-            .map(|p| p.to_vec())
-            .map_err(|e| TlsError::Envelope(format!("invalid X25519 private key: {e}")))
+    /// keys. It is the public key the pair was made or given with.
+    pub fn public(&self) -> &[u8] {
+        &self.public
     }
 }
 
-/// Seals `plaintext` to the recipient's public key — with the
-/// default AEAD, **AEGIS-256** (SPEC-nettls §6.0b).
+/// Seals `plaintext` to the recipient's X-Wing public key (1216 bytes)
+/// *(0.12.0)*.
 ///
-/// The choice is **per recipient, static** (the layer table in §6.0b): a
-/// recipient with AEGIS gets the default; a recipient without it gets the
-/// interop bridge via [`seal_with`] and `Alg::Aes256Gcm`. Opening reads the
-/// algorithm from the FAFN header; a recipient without the algorithm fails
-/// hard, never silently.
+/// A 32-byte public key is an X25519 key and is refused with
+/// [`TlsError::Params`]: an envelope to it has no protection against a quantum
+/// computer and is made only by choice, with [`seal_with`] and `Kem::X25519`.
 ///
-/// The sender needs **no** key of its own: the ephemeral one is drawn here and
-/// discarded afterwards. That is why portal can make an envelope it cannot
-/// open.
+/// The sender needs **no** key of its own: the KEM draws one for the envelope
+/// alone. That is why portal can make an envelope it cannot open.
 ///
-/// A plaintext over `krypto::MAX_DATA_BYTES` is [`TlsError::Params`], and a
-/// shared secret that cannot be held in locked memory is
-/// [`TlsError::LockedMemory`] *(0.12.0)*.
+/// A plaintext over `krypto::MAX_DATA_BYTES`, a public key of another length
+/// or one krypto refuses, and a public key whose X25519 part is low-order, are
+/// [`TlsError::Params`]. A plaintext that cannot be held in locked memory is
+/// [`TlsError::LockedMemory`], and a seal krypto cannot carry out is
+/// [`TlsError::Envelope`], with krypto's text, which names what failed: krypto
+/// gives a failed random source and locked memory that cannot be had as one
+/// class, so nettls claims neither.
 pub fn seal(recipient_public: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, TlsError> {
-    seal_with(recipient_public, plaintext, Alg::Aegis256)
-}
-
-/// Like [`seal`], but with an explicit AEAD choice for the recipient.
-pub fn seal_with(recipient_public: &[u8], plaintext: &[u8], alg: Alg) -> Result<Vec<u8>, TlsError> {
-    if recipient_public.len() != X25519_LEN {
+    if recipient_public.len() == X25519_LEN {
         return Err(TlsError::Params(format!(
-            "an X25519 public key must be {X25519_LEN} bytes, got {}",
-            recipient_public.len()
+            "an X25519 public key ({X25519_LEN} bytes) is sealed to only by choice, with \
+             seal_with and the KEM X25519; seal makes X-Wing envelopes and takes an X-Wing \
+             public key ({XWING_PUBLIC_LEN} bytes)"
         )));
     }
-    // "Ephemeral" is a LIFETIME property here — the secret half is dropped at
-    // the end of this function, having existed only inside a SecretBuf.
-    let (ephemeral, ephemeral_pub) = exchange::x25519_keypair()
-        .map_err(|e| TlsError::Envelope(format!("key generation failed: {e}")))?;
+    seal_with(recipient_public, plaintext, Kem::XWing)
+}
 
-    // Rejects a non-contributory result (low-order recipient point) with an
-    // error — an envelope whose key an attacker could predict is never made.
-    let shared = exchange::x25519_shared(&ephemeral, recipient_public).map_err(|e| match e {
-        krypto::Error::Hardening(_) => TlsError::not_held("the shared secret", e),
-        _ => TlsError::Params(
-            "the recipient's X25519 public key is invalid (it would force a predictable \
-             shared secret) — no envelope is made for it"
-                .into(),
-        ),
-    })?;
-
-    let blob = seal_inner(&shared, &ephemeral_pub, recipient_public, plaintext, alg)?;
-
-    let mut out = Vec::with_capacity(MAGIC.len() + X25519_LEN + blob.len());
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&ephemeral_pub);
-    out.extend_from_slice(&blob);
-    Ok(out)
+/// Like [`seal`], but with the KEM named *(0.12.0)*: `Kem::X25519` seals to an
+/// existing X25519 public key (32 bytes). The errors are those of `seal`.
+pub fn seal_with(recipient_public: &[u8], plaintext: &[u8], kem: Kem) -> Result<Vec<u8>, TlsError> {
+    let plaintext = SecretBuf::from_vec(plaintext.to_vec())
+        .map_err(|e| TlsError::not_held("the plaintext", e))?;
+    seal_held(recipient_public, &plaintext, kem)
 }
 
 /// Opens an envelope. **Only** the recipient can.
 ///
-/// *(0.12.0)* An envelope longer than header, ephemeral key and krypto's
-/// largest blob is [`TlsError::Envelope`], refused before the key is used; so
-/// is a blob that is not a krypto blob, and content krypto refuses as too
-/// large once opened. Opened content or a shared secret that cannot be held
-/// in locked memory is [`TlsError::LockedMemory`].
+/// *(0.12.0)* The key opens only envelopes of its own KEM. An envelope in
+/// nettls' own earlier form (magic `NETENV`) is not opened and is
+/// [`TlsError::Envelope`]; so is what krypto refuses as no envelope or the
+/// wrong one: not starting with `FAFH`, too long, or naming another KEM than
+/// the key's, with krypto's text. An envelope that is not sealed to this key,
+/// or was altered, cut short or given an unknown version or algorithm past its
+/// magic, is [`TlsError::ProofInvalid`]. A secret of the opening, its content
+/// included, that cannot be held in locked memory is
+/// [`TlsError::LockedMemory`].
 pub fn open(key: &RecipientKey, envelope: &[u8]) -> Result<SecretBuf, TlsError> {
-    if envelope.len() < MAGIC.len() + X25519_LEN {
-        return Err(TlsError::Envelope("the envelope is too short".into()));
-    }
-    if &envelope[..MAGIC.len()] != MAGIC {
+    if envelope.starts_with(EARLIER_MAGIC) {
         return Err(TlsError::Envelope(
-            "unknown format — this is not a nettls envelope. (Wrong FORMAT, not a wrong key.)"
+            "this is an envelope in nettls' own earlier form (magic NETENV), which nettls does \
+             not open; the content must be sealed again"
                 .into(),
         ));
     }
-    if envelope.len() > MAX_ENVELOPE_LEN {
-        return Err(TlsError::Envelope(format!(
-            "the envelope is too long: {} bytes, at most {MAX_ENVELOPE_LEN} \
-             (header, ephemeral key and krypto's largest blob)",
-            envelope.len()
-        )));
-    }
-    let ephemeral_pub = &envelope[MAGIC.len()..MAGIC.len() + X25519_LEN];
-    let blob = &envelope[MAGIC.len() + X25519_LEN..];
-
-    let my_pub = key.public()?;
-    let shared = exchange::x25519_shared(&key.private, ephemeral_pub).map_err(|e| match e {
-        krypto::Error::Hardening(_) => TlsError::not_held("the shared secret", e),
-        _ => TlsError::ProofInvalid(
-            "the ephemeral key in the envelope is invalid — the envelope is malformed or \
-             manipulated"
-                .into(),
-        ),
-    })?;
-
-    let dk = derive(&shared, ephemeral_pub, &my_pub)?;
-    krypto::open(&dk, blob).map_err(|e| match e {
-        krypto::Error::Hardening(_) => TlsError::not_held("the opened content", e),
-        krypto::Error::Format(_) => {
-            TlsError::Envelope(format!("the envelope was not accepted: {e}"))
+    hpke::hpke_open_with(key.kem, Aead::Aes256Gcm, &key.private, INFO, AAD, envelope).map_err(|e| {
+        match e {
+            krypto::Error::Hardening(_) => TlsError::not_held("a secret of the opening", e),
+            krypto::Error::Format(_) => {
+                TlsError::Envelope(format!("the envelope was not accepted: {e}"))
+            }
+            _ => TlsError::ProofInvalid(
+                "could not open the envelope — it is not sealed to this key, \
+                 or it was altered"
+                    .into(),
+            ),
         }
-        _ => TlsError::ProofInvalid(
-            "could not open the envelope — it is not sealed to this key, \
-             or it was altered"
-                .into(),
-        ),
     })
 }
 
-fn seal_inner(
-    shared: &SecretBuf,
-    ephemeral_pub: &[u8],
-    recipient_pub: &[u8],
-    plaintext: &[u8],
-    alg: Alg,
-) -> Result<Vec<u8>, TlsError> {
-    let dk = derive(shared, ephemeral_pub, recipient_pub)?;
-    let pt = SecretBuf::from_vec(plaintext.to_vec())
-        .map_err(|e| TlsError::not_held("the plaintext", e))?;
-    krypto::seal(&dk, &KEY_ID, &pt, alg)
-        .map_err(|e| TlsError::Envelope(format!("sealing failed: {e}")))
+/// The private and the public key length of `kem`, as krypto states them. A
+/// KEM this crate does not know is [`TlsError::Params`].
+fn key_lens(kem: Kem) -> Result<(usize, usize), TlsError> {
+    match kem {
+        Kem::XWing => Ok((hpke::HPKE_XWING_SECRET_LEN, XWING_PUBLIC_LEN)),
+        Kem::X25519 => Ok((X25519_LEN, X25519_LEN)),
+        other => Err(TlsError::Params(format!(
+            "nettls does not know the KEM {other:?}"
+        ))),
+    }
 }
 
-/// Derives the AEAD key from the shared secret, **bound to both public
-/// keys**.
-///
-/// The binding is not decoration. Without it an attacker could swap the
-/// ephemeral sender key in the envelope and make the recipient derive a
-/// different key than the one actually used — the classic mistake in
-/// home-grown sealed-box variants.
-///
-/// The shared secret is key *material*, not a key — krypto's HKDF
-/// (`MasterKey::derive`) stands between it and the AEAD, exactly as
-/// `krypto::exchange` requires.
-fn derive(
-    shared: &SecretBuf,
-    ephemeral_pub: &[u8],
-    recipient_pub: &[u8],
-) -> Result<krypto::DerivedKey, TlsError> {
-    let ikm = shared.expose(|s| {
-        let mut v = Vec::with_capacity(s.len() + 2 * X25519_LEN);
-        v.extend_from_slice(s);
-        v.extend_from_slice(ephemeral_pub);
-        v.extend_from_slice(recipient_pub);
-        v
-    });
-
-    let mk = krypto::MasterKey::from_bytes(
-        SecretBuf::from_vec(ikm).map_err(|e| TlsError::not_held("the key material", e))?,
+/// The seal of [`seal_with`] and of the key-pair check, on a plaintext already
+/// in locked memory.
+fn seal_held(
+    recipient_public: &[u8],
+    plaintext: &SecretBuf,
+    kem: Kem,
+) -> Result<Vec<u8>, TlsError> {
+    hpke::hpke_seal_with(kem, Aead::Aes256Gcm, recipient_public, INFO, AAD, plaintext).map_err(
+        |e| match e {
+            krypto::Error::Format(_) => {
+                TlsError::Params(format!("the recipient's public key was not accepted: {e}"))
+            }
+            krypto::Error::Auth => TlsError::Params(
+                "the recipient's public key is invalid (its X25519 part would force a \
+                 predictable shared secret) — no envelope is made for it"
+                    .into(),
+            ),
+            _ => TlsError::Envelope(format!("sealing failed: {e}")),
+        },
     )
-    .map_err(|e| TlsError::Envelope(format!("could not build the key root: {e}")))?;
-    mk.derive(INFO, ephemeral_pub)
-        .map_err(|e| TlsError::Envelope(format!("key derivation failed: {e}")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn secret(bytes: [u8; 32]) -> SecretBuf {
-        SecretBuf::from_vec(bytes.to_vec()).unwrap()
+    /// An existing X25519 key from fixed bytes, used by choice.
+    fn x25519_key() -> (RecipientKey, Vec<u8>) {
+        let private = SecretBuf::from_vec(vec![0x42; X25519_LEN]).unwrap();
+        let public = krypto::exchange::x25519_public(&private).unwrap().to_vec();
+        let key = RecipientKey::from_bytes_with(private, &public, Kem::X25519).unwrap();
+        (key, public)
+    }
+
+    /// The `kem_id` an envelope's header names.
+    fn kem_id(envelope: &[u8]) -> u16 {
+        u16::from_be_bytes([envelope[5], envelope[6]])
     }
 
     #[test]
     fn roundtrip() {
         let (n, public) = RecipientKey::generate().unwrap();
+        assert_eq!(public.len(), XWING_PUBLIC_LEN);
+        assert_eq!(n.public(), &public[..]);
         let k = seal(&public, b"pair-secret").unwrap();
+        assert_eq!(&k[..4], b"FAFH");
+        assert_eq!(kem_id(&k), hpke::HPKE_KEM_XWING_ID);
         let out = open(&n, &k).unwrap();
         out.expose(|b| assert_eq!(b, b"pair-secret"));
     }
@@ -298,60 +355,109 @@ mod tests {
         let mut k = seal(&public, b"secret").unwrap();
         let last = k.len() - 1;
         k[last] ^= 0x01;
-        assert!(open(&n, &k).is_err());
+        let err = open(&n, &k).unwrap_err();
+        assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
     }
 
     #[test]
     fn same_plaintext_gives_different_envelopes() {
-        // An ephemeral key per sealing.
+        // A fresh encapsulation per sealing.
         let (_n, public) = RecipientKey::generate().unwrap();
         assert_ne!(seal(&public, b"x").unwrap(), seal(&public, b"x").unwrap());
     }
 
     #[test]
-    fn low_order_recipient_key_is_rejected_at_sealing() {
-        // New with krypto 0.5: `x25519_shared` rejects a non-contributory
-        // result. The all-zero point is the canonical low-order case — an
-        // envelope "sealed" to it would have a predictable key, so it must
-        // never be made.
-        assert!(seal(&[0u8; 32], b"x").is_err());
+    fn seal_refuses_an_x25519_key_and_names_the_choice() {
+        let err = seal(&[0x09; X25519_LEN], b"x").unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(format!("{err}").contains("only by choice"), "{err}");
+        assert!(format!("{err}").contains("seal_with"), "{err}");
     }
 
     #[test]
-    fn low_order_ephemeral_key_is_rejected_at_opening() {
-        // The same point as the sender's key in a received envelope: refused
-        // at the key exchange, before the blob is tried.
-        let (n, public) = RecipientKey::generate().unwrap();
-        let mut envelope = seal(&public, b"x").unwrap();
-        envelope[MAGIC.len()..MAGIC.len() + X25519_LEN].fill(0);
-        let err = open(&n, &envelope).unwrap_err();
+    fn an_existing_x25519_key_still_works_by_choice() {
+        // The fixed private bytes and the public key krypto's key agreement
+        // gives for them are accepted as a pair for the X25519 KEM.
+        let (key, public) = x25519_key();
+        assert_eq!(key.public(), &public[..]);
+        let k = seal_with(&public, b"pair-secret", Kem::X25519).unwrap();
+        assert_eq!(kem_id(&k), hpke::HPKE_KEM_X25519_ID);
+        open(&key, &k)
+            .unwrap()
+            .expose(|b| assert_eq!(b, b"pair-secret"));
+    }
+
+    #[test]
+    fn a_key_does_not_open_an_envelope_of_another_kem() {
+        let (x25519, _) = x25519_key();
+        let (_, xwing_public) = RecipientKey::generate().unwrap();
+        let k = seal(&xwing_public, b"x").unwrap();
+        let err = open(&x25519, &k).unwrap_err();
+        assert!(matches!(err, TlsError::Envelope(_)), "{err:?}");
+        assert!(format!("{err}").contains("X-Wing"), "{err}");
+    }
+
+    #[test]
+    fn an_envelope_in_the_earlier_form_is_refused_as_such() {
+        let (key, _) = x25519_key();
+        let mut earlier = EARLIER_MAGIC.to_vec();
+        earlier.resize(200, 0x5A);
+        let err = open(&key, &earlier).unwrap_err();
+        assert!(matches!(err, TlsError::Envelope(_)), "{err:?}");
+        assert!(format!("{err}").contains("magic NETENV"), "{err}");
+        assert!(format!("{err}").contains("sealed again"), "{err}");
+    }
+
+    #[test]
+    fn an_envelope_cut_short_past_the_magic_is_proof_invalid() {
+        // An envelope cut short past krypto's magic does not authenticate.
+        let (key, public) = x25519_key();
+        let err = open(&key, b"FAFH\x01").unwrap_err();
         assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
-        assert!(format!("{err}").contains("ephemeral key"), "{err}");
+        let k = seal_with(&public, b"pair-secret", Kem::X25519).unwrap();
+        for len in [hpke::HPKE_HEADER_LEN, k.len() / 2, k.len() - 1] {
+            let err = open(&key, &k[..len]).unwrap_err();
+            assert!(matches!(err, TlsError::ProofInvalid(_)), "{len}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn an_envelope_whose_ephemeral_key_is_replaced_is_proof_invalid() {
+        // The sender's key (`enc`) of an X25519 envelope replaced, here by all
+        // zeros. The refusal of a low-order point is krypto's, tested there.
+        let (key, public) = x25519_key();
+        let mut k = seal_with(&public, b"x", Kem::X25519).unwrap();
+        let enc = hpke::HPKE_HEADER_LEN..hpke::HPKE_HEADER_LEN + hpke::HPKE_X25519_ENC_LEN;
+        k[enc].fill(0);
+        let err = open(&key, &k).unwrap_err();
+        assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+    }
+
+    #[test]
+    fn low_order_recipient_key_is_rejected_at_sealing() {
+        // The all-zero point is the canonical low-order case — an envelope
+        // "sealed" to it would have a predictable key, so it is never made.
+        let err = seal_with(&[0u8; X25519_LEN], b"x", Kem::X25519).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
     }
 
     #[test]
     fn wrong_format_says_it_is_the_format() {
-        let (n, _) = RecipientKey::generate().unwrap();
+        let (n, _) = x25519_key();
         let err = open(&n, b"this is quite definitely not an envelope at all").unwrap_err();
         assert!(matches!(err, TlsError::Envelope(_)), "{err:?}");
-        assert!(format!("{err}").contains("unknown format"), "{err}");
+        assert!(
+            format!("{err}").contains("not a krypto HPKE envelope"),
+            "{err}"
+        );
     }
 
     #[test]
-    fn too_short_envelope_is_an_envelope_error() {
-        let (n, _) = RecipientKey::generate().unwrap();
-        let err = open(&n, b"short").unwrap_err();
-        assert!(matches!(err, TlsError::Envelope(_)), "{err:?}");
-        assert!(format!("{err}").contains("too short"), "{err}");
-    }
-
-    #[test]
-    fn a_blob_over_krypto_limit_is_refused_by_size() {
-        // 0.12.0: not a wrong key, so not `ProofInvalid`.
-        let (n, public) = RecipientKey::generate().unwrap();
-        let mut envelope = MAGIC.to_vec();
-        envelope.extend_from_slice(&public);
-        envelope.resize(envelope.len() + crate::KRYPTO_MAX_BLOB_BYTES + 1, 0);
+    fn an_envelope_over_krypto_limit_is_refused_by_size() {
+        // Not a wrong key, so not `ProofInvalid`.
+        let (n, _) = x25519_key();
+        let mut envelope = b"FAFH".to_vec();
+        envelope.resize(hpke::MAX_HPKE_ENVELOPE_BYTES + 1, 0);
         let err = open(&n, &envelope).unwrap_err();
         assert!(matches!(err, TlsError::Envelope(_)), "{err:?}");
         assert!(
@@ -361,24 +467,31 @@ mod tests {
     }
 
     #[test]
-    fn a_blob_krypto_refuses_as_format_is_envelope() {
-        // 0.12.0: a blob that is not a krypto blob is a format problem, not a
-        // wrong key; the message carries krypto's text.
-        let (n, public) = RecipientKey::generate().unwrap();
-        let mut envelope = MAGIC.to_vec();
-        envelope.extend_from_slice(&public);
-        envelope.extend_from_slice(b"not a krypto blob");
-        let err = open(&n, &envelope).unwrap_err();
-        assert!(matches!(err, TlsError::Envelope(_)), "{err:?}");
-        let text = format!("{err}");
-        assert!(text.contains("the envelope was not accepted"), "{text}");
-        assert!(text.contains("FAFN"), "{text}");
+    fn wrong_key_lengths_are_rejected() {
+        let short = SecretBuf::from_vec(vec![0x42; 16]).unwrap();
+        let (_, public) = x25519_key();
+        let err = RecipientKey::from_bytes_with(short, &public, Kem::X25519).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        let err = seal(&[0x09; 31], b"x").unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
     }
 
     #[test]
-    fn wrong_key_lengths_are_rejected() {
-        assert!(seal(&[0u8; 31], b"x").is_err());
-        assert!(RecipientKey::from_bytes(SecretBuf::from_vec(vec![0u8; 16]).unwrap()).is_err());
+    fn a_private_and_a_public_key_that_do_not_belong_together_are_refused() {
+        let (_, public) = RecipientKey::generate().unwrap();
+        let other = SecretBuf::from_vec(vec![0x07; hpke::HPKE_XWING_SECRET_LEN]).unwrap();
+        let err = RecipientKey::from_bytes(other, &public).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(format!("{err}").contains("does not belong"), "{err}");
+    }
+
+    #[test]
+    fn from_bytes_refuses_an_x25519_public_key_and_names_the_choice() {
+        let private = SecretBuf::from_vec(vec![0x42; X25519_LEN]).unwrap();
+        let err = RecipientKey::from_bytes(private, &[0x09; X25519_LEN]).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(format!("{err}").contains("only by choice"), "{err}");
+        assert!(format!("{err}").contains("from_bytes_with"), "{err}");
     }
 
     #[test]
@@ -386,10 +499,28 @@ mod tests {
         // What matters is that no key bytes come out — not what the redaction
         // looks like. (The first draft checked that the string contained no
         // `[`, which `[REDACTED]` obviously does.)
-        let n = RecipientKey::from_bytes(secret([0xABu8; 32])).unwrap();
+        let private = SecretBuf::from_vec(vec![0xAB; X25519_LEN]).unwrap();
+        let public = krypto::exchange::x25519_public(&private).unwrap();
+        let n = RecipientKey::from_bytes_with(private, &public, Kem::X25519).unwrap();
         let d = format!("{n:?}");
         assert!(d.contains("REDACTED"), "{d}");
         assert!(!d.contains("171"), "key bytes in Debug: {d}");
         assert!(!d.to_lowercase().contains("ab"), "key bytes in Debug: {d}");
+    }
+
+    #[test]
+    fn an_x_wing_roundtrip_runs_on_a_256_kib_thread_stack() {
+        // krypto states 192 KiB for the HPKE operations in a debug build; the
+        // test profile is one.
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let (n, public) = RecipientKey::generate().unwrap();
+                let k = seal(&public, b"x").unwrap();
+                open(&n, &k).unwrap().expose(|b| assert_eq!(b, b"x"));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

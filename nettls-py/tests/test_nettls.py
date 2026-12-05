@@ -578,28 +578,44 @@ def test_password_over_krypto_limit_is_params():
 
 def test_envelope_roundtrip_and_public_part():
     key, public = E.RecipientKey.generate()
+    assert len(public) == E.XWING_PUBLIC_LEN
     assert key.public() == public
     k = E.seal(public, b"something only the recipient may see")
     assert E.open(key, k) == b"something only the recipient may see"
-    k = E.seal_with(public, b"x", nettls.Alg.Aes256Gcm)
-    assert E.open(key, k) == b"x"
 
 
 def test_wrong_recipient_does_not_get_in():
     _, public = E.RecipientKey.generate()
     other, _ = E.RecipientKey.generate()
-    with pytest.raises(nettls.TlsError, match="not sealed to this"):
+    with pytest.raises(nettls.ProofInvalidError, match="not sealed to this"):
         E.open(other, E.seal(public, b"x"))
 
 
 def test_envelope_wrong_format_and_length():
-    key, _ = E.RecipientKey.generate()
-    with pytest.raises(nettls.EnvelopeError, match="not a nettls envelope"):
+    key, _ = E.RecipientKey.generate_with(nettls.Kem.X25519)
+    with pytest.raises(nettls.EnvelopeError, match="not a krypto HPKE envelope"):
         E.open(key, b"NETTLS\x01\x00 this is a locked file, not an envelope")
-    with pytest.raises(nettls.EnvelopeError, match="too short"):
-        E.open(key, b"short")
-    with pytest.raises(nettls.TlsError, match="32 bytes"):
+    with pytest.raises(nettls.EnvelopeError, match="magic NETENV"):
+        E.open(key, b"NETENV\x01\x00 an envelope in the earlier form")
+    with pytest.raises(nettls.ParamsError, match="1216 bytes, got 9"):
         E.seal(b"too short", b"x")
+
+
+def test_an_x25519_key_is_used_by_choice():
+    key, public = E.RecipientKey.generate_with(nettls.Kem.X25519)
+    assert len(public) == E.X25519_LEN
+    with pytest.raises(nettls.ParamsError, match="only by choice"):
+        E.seal(public, b"x")
+    k = E.seal_with(public, b"x", nettls.Kem.X25519)
+    assert E.open(key, k) == b"x"
+
+
+def test_an_existing_x25519_key_opens_what_is_sealed_to_it_by_choice():
+    private = bytes([0x42] * 32)
+    public = krypto_py.exchange.x25519_public(krypto_py.SecretBuf.from_vec(bytearray(private)))
+    key = E.RecipientKey.from_bytes_with(private, public, nettls.Kem.X25519)
+    k = E.seal_with(public, b"pair-secret", nettls.Kem.X25519)
+    assert E.open(key, k) == b"pair-secret"
 
 
 # --------------------------------------------------------------------------- #
