@@ -3825,7 +3825,10 @@ mod bound_tests {
         // What is in `new/` can be read, but not removed.
         std::fs::set_permissions(&new_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
         let rolled = a.roll_if_ready(200);
-        std::fs::set_permissions(&new_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Root removes past the mode: then `new/` is gone, and there is no mode to set back.
+        if new_dir.exists() {
+            std::fs::set_permissions(&new_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let err = match rolled {
             Err(e) => e,
             // Root removes past the mode, and then there is nothing to test.
