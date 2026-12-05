@@ -52,6 +52,11 @@ const RUST_ONLY: &[(&str, &str)] = &[
     ("pin.Rejection.Untrusted", CLASSIFY),
     ("pin.Rejection.Expired", CLASSIFY),
     ("pin.Rejection.NotYetValid", CLASSIFY),
+    ("pin.Rejection.NoCommonVersion", CLASSIFY),
+    ("pin.Rejection.NoCommonGroup", CLASSIFY),
+    ("pin.Rejection.NoCommonCipherSuite", CLASSIFY),
+    ("pin.Rejection.ProtocolVersionAlert", CLASSIFY),
+    ("pin.Rejection.HandshakeFailureAlert", CLASSIFY),
     ("pin.Rejection.Other", CLASSIFY),
 ];
 

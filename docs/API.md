@@ -91,7 +91,7 @@ capital letters `A`–`Z`, digits and single spaces, with no space first or last
 
 | Traits | Types |
 |---|---|
-| `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` | `CertOrigin`, `Received`, `Rejection`, `Drift`; `Expiry` with `Default`; `TransportCipher` with `Hash`; `Level`, `PeerState` with `Serialize`; `Mode` with `Serialize`, `Deserialize` and `Display` (`pinning`, `rolling`) |
+| `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` | `CertOrigin`, `Received`, `Drift`; `Rejection` with `Display` *(0.12.0)*; `Expiry` with `Default`; `TransportCipher` with `Hash`; `Level`, `PeerState` with `Serialize`; `Mode` with `Serialize`, `Deserialize` and `Display` (`pinning`, `rolling`) |
 | `Debug`, `Clone`, `PartialEq`, `Eq` | `Generations`, `TransportPolicy` (with `Default`), `Announcement`, `Receipt`, `Handled`, `Approval`, `Recognition`, `ChainState`, `Status`, `ModeCheck`, `Deviation`, `FallToMode1`, `OwnTrio` |
 | `Debug`, `Clone`, `Serialize`, `Deserialize` | `AnnouncementJson`, `ReceiptJson`, `HandledJson`, `ApprovalJson`, `IdentityJson`, `SupportStatement` |
 | `Debug`, `Clone`, `Serialize` | `PeerReport`, `IdentityReport`, `RotationReport`, `Report`, `Summary` |
@@ -301,8 +301,11 @@ pub fn pinned_client_config_with(fingerprint_sha256: &str, alpn: &[Vec<u8>], tra
                                  expiry: Expiry) -> Result<Arc<ClientConfig>, TlsError>;   // 0.8.3, expiry 0.11.0
 
 pub enum Expiry { Enforce, Ignore }                                          // 0.11.0; Default = Enforce
+#[non_exhaustive]
 pub enum Rejection { Untrusted, Expired { now: i64, not_after: i64 },
-                     NotYetValid { now: i64, not_before: i64 }, Other }      // 0.11.0
+                     NotYetValid { now: i64, not_before: i64 },
+                     NoCommonVersion, NoCommonGroup, NoCommonCipherSuite,
+                     ProtocolVersionAlert, HandshakeFailureAlert, Other }    // 0.11.0; the five before Other, non_exhaustive, Display: 0.12.0
 pub fn classify(err: &(dyn std::error::Error + 'static)) -> Rejection;      // 0.11.0
 
 // enrollment only — see the enrollment rule (0.11.0)
@@ -329,6 +332,17 @@ check its own dates: it serves what it has, and the status report warns. The `An
 does check the certificate it is about to install, against the system clock, and refuses one that
 is not valid yet or has expired; the status report is `Alert` for a certificate that is not valid
 yet at the `now` it is given *(0.12.0)*.
+
+**Refused handshakes** *(0.12.0)*. `classify` also names a handshake that failed because the two
+ends have nothing in common, on a client or a server. `NoCommonVersion`, `NoCommonGroup` and
+`NoCommonCipherSuite` are what this end found itself: the peer uses no TLS version this end has
+enabled, or offers no key-exchange group or cipher suite this end can use; rustls finds a missing
+group or suite only on the server side. `ProtocolVersionAlert` and `HandshakeFailureAlert` are the
+alert the peer sent: a nettls (rustls) peer sends `protocol_version` for a missing version and
+`handshake_failure` for a missing group or suite, and another TLS stack may answer with a
+different alert, which stays `Other`. A `handshake_failure` alert alone does not say what is missing — no common group, no common
+suite, or another reason — and its text says so. `Display` gives each answer as one plain
+sentence. `Rejection` is `#[non_exhaustive]`: a `match` on it outside the crate needs a `_` arm.
 
 **The pin.** `fingerprint_sha256` is 64 hex digits, either case. Whitespace around it is trimmed,
 one prefix `sha256:`, `SHA256:` or `sha256-` is dropped, and colons, spaces, hyphens, tabs and line
@@ -371,7 +385,8 @@ impl TransportPolicy {
 - **The consumer's list, in the consumer's order.** rustls picks the first suite in *our* list
   the peer also offers; the server's list decides. Nothing outside the list is ever used.
 - **No common suite → hard handshake failure** (`NoCipherSuitesInCommon` server-side, an alert
-  client-side). No fallback, no renegotiation on the peer's word. Widening a server policy
+  client-side; `classify` gives `NoCommonCipherSuite` and `HandshakeFailureAlert` *(0.12.0)*). No
+  fallback, no renegotiation on the peer's word. Widening a server policy
   never breaks a default client: keep `Aes256Gcm` in the list.
 - One choice covers **both protocol versions** — the TLS 1.3 suite and the TLS 1.2 ECDHE pair
   with the same AEAD — so keeping TLS 1.2 for older browsers does not reopen a weaker AEAD.
@@ -1532,8 +1547,9 @@ How the Rust forms read in Python:
 No Python form: `pub use rustls`, `provider()`, `aegis::suite()` and `TlsMaterial::certified_key`
 give rustls values with no meaning outside rustls; the crate never hands out a `Pending`; and
 `pin::classify` and `Rejection` read a Rust error, where Python has the three exceptions of
-`stream` instead. The report types (`PeerReport`, `IdentityReport`, `RotationReport`, `Report`,
-`Summary`), `OwnTrio` and `FallToMode1` have no constructor: they come from the calls that return
+`stream` instead, and the `Display` text in the message of the `OSError` for a handshake with
+nothing in common *(0.12.0)*. The report types (`PeerReport`, `IdentityReport`,
+`RotationReport`, `Report`, `Summary`), `OwnTrio` and `FallToMode1` have no constructor: they come from the calls that return
 them (`Report.collect`, `PeerReport.broken`, `Announcer.own_trio`, `FallToMode1.at`, …). `Expiry`
 has no `default()`. `nettls_py.stream.ClientConfig` and `ServerConfig` have no constructor and
 nothing to inspect: they come from the config builders. `nettls_py.stream.MAX_READ` is importable.
@@ -1573,7 +1589,13 @@ waits for that read. Serve each connection from one thread.
 Socket and TLS failures are `OSError`, as Python's `ssl` gives them, and a timeout is
 `TimeoutError`. A refused server certificate is one of three `OSError` subclasses, as `classify`
 names it *(0.11.0)*: `UntrustedPeerError`, `CertificateExpiredError` (with `now` and `not_after`)
-and `CertificateNotYetValidError` (with `now` and `not_before`), Unix seconds. `peer_fingerprint`
+and `CertificateNotYetValidError` (with `now` and `not_before`), Unix seconds. A handshake that
+`classify` names as having no TLS version, key-exchange group or cipher suite in common is a plain
+`OSError` whose message is the `Display` text of its answer with rustls' own text in parentheses,
+such as
+`no cipher suite in common: the peer offers none that this end can use (peer is incompatible: NoCipherSuitesInCommon)`
+*(0.12.0)*. A peer on another TLS stack may refuse with an alert `classify` leaves as `Other`, and
+then the message is rustls' text alone. `peer_fingerprint`
 raises `EncodeError` when the fingerprint cannot be encoded as hex *(0.12.0)*. For asyncio and
 other event loops there is `TlsConnection`, and `nettls_py.sslcontext` on top of it (below).
 
@@ -1665,7 +1687,8 @@ size (`read` when it is given no buffer) with `ValueError`.
   (`UntrustedPeerError`, `CertificateExpiredError` or `CertificateNotYetValidError`, with its
   times), raised from it. httpx turns it into `httpx.ConnectError`, with the nettls exception in
   its exception chain.
-- **Other failures.** Any other TLS failure is `ssl.SSLError`. A transport that ended during the
+- **Other failures.** Any other TLS failure is `ssl.SSLError`; for a handshake with nothing in
+  common its message is the one `stream` gives *(0.12.0)*. A transport that ended during the
   handshake or without `close_notify` is `ssl.SSLEOFError`; with `suppress_ragged_eofs=True`,
   `recv` on the socket form gives `b""` for a missing `close_notify` after the handshake, while an
   end during the handshake stays `ssl.SSLEOFError`. On the socket form, socket errors pass through

@@ -131,6 +131,28 @@ def test_a_wrong_pin_is_refused_and_leaves_an_alert_to_send(server_identity):
         client.read()
 
 
+def test_no_common_cipher_suite_is_named_on_both_ends(server_identity):
+    # 0.12.0: a plain OSError whose message says what is missing, from each end.
+    chacha = nettls.TransportPolicy.only(nettls.TransportCipher.ChaCha20Poly1305)
+    client = TlsConnection.client(
+        nettls.pinned_client_config_with(
+            server_identity.fingerprint_sha256(), [], chacha, nettls.Expiry.Enforce
+        ),
+        "localhost",
+    )
+    server = TlsConnection.server(server_identity.server_config())
+    with pytest.raises(OSError) as e:
+        server.receive(client.take_outgoing())
+    assert type(e.value) is OSError
+    assert str(e.value).startswith(
+        "no cipher suite in common: the peer offers none that this end can use ("
+    )
+    with pytest.raises(OSError) as e:
+        client.receive(server.take_outgoing())
+    assert type(e.value) is OSError
+    assert str(e.value).startswith("the peer refused the handshake with handshake_failure: ")
+
+
 def test_receive_holds_at_most_16_mib_and_takes_nothing_over_it(server_identity):
     # 0.12.0: had the zero bytes been taken, rustls would refuse them as a
     # record; the start of a record header that follows is taken quietly.

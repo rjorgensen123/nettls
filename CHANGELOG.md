@@ -385,6 +385,16 @@ as before, nothing with SHA-1 and no RSA key under 2048 bits. The rustls
 failure text and when it appears are corrected, and the README says what
 generation 0 is.
 
+### ⚠ Added — a handshake refused for lack of anything in common is named in plain words *(2026-12-05)*
+
+`pin::classify` now names a handshake that failed because the two ends share no
+TLS version, key-exchange group or cipher suite: `NoCommonVersion`,
+`NoCommonGroup` and `NoCommonCipherSuite` when this end found it,
+`ProtocolVersionAlert` and `HandshakeFailureAlert` when the peer refused.
+`Rejection` has `Display`, one plain sentence per answer, and in Python that
+sentence comes first in the `OSError` message. `Rejection` is now
+`#[non_exhaustive]`, so a `match` on it outside the crate needs a `_` arm.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

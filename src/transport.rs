@@ -13,7 +13,8 @@
 //! 2. **The consumer's list, in the consumer's order.** rustls picks the first
 //!    suite in *our* list the peer also offers. Nothing outside the list is
 //!    ever used; a peer that shares no suite gets a hard handshake failure
-//!    (`NoCipherSuitesInCommon` on the server side, an alert on the client).
+//!    (`NoCipherSuitesInCommon` on the server side, an alert on the client;
+//!    [`crate::pin::classify`] names both *(0.12.0)*).
 //!    There is no silent fallback and no renegotiation on the peer's word.
 //! 3. **Minimal.** The policy is a filter over the aws-lc-rs provider's
 //!    suites: a few dozen lines, and the default path costs one `Vec` per

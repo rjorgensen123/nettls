@@ -41,6 +41,12 @@
 //! as an explicit choice in the `_with` forms; the short forms always check.
 //! [`classify`] tells the consumer which of these refused a connection — the
 //! same check runs in [`crate::generations::Trust`].
+//!
+//! # Refused handshakes *(0.12.0)*
+//!
+//! [`classify`] also names a handshake that failed because the two ends have
+//! no TLS version, key-exchange group or cipher suite in common, on a client
+//! or a server: what this end found itself, or the alert the peer sent.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,7 +54,10 @@ use std::time::Duration;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, Error, SignatureScheme};
+use rustls::{
+    AlertDescription, CertificateError, ClientConfig, DigitallySignedStruct, Error,
+    PeerIncompatible, SignatureScheme,
+};
 
 use crate::error::TlsError;
 use crate::fingerprint::parse_fingerprint;
@@ -295,9 +304,16 @@ pub(crate) fn check_validity(
     Ok(())
 }
 
-/// Why a client refused the server's certificate, in nettls' terms
-/// *(0.11.0)*. Times are Unix seconds.
+/// Why a handshake was refused, in nettls' terms *(0.11.0)*: a client
+/// refusing the server's certificate, or either end finding no TLS version,
+/// key-exchange group or cipher suite in common with the peer *(0.12.0)*.
+/// Times are Unix seconds. `Display` gives each as one plain sentence
+/// *(0.12.0)*.
+///
+/// `#[non_exhaustive]` *(0.12.0)*: a `match` on it outside the crate needs a
+/// `_` arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Rejection {
     /// The certificate is not one we trust: an unknown fingerprint, or one
     /// `Trust` does not accept.
@@ -316,17 +332,81 @@ pub enum Rejection {
         /// The certificate's `notBefore`.
         not_before: i64,
     },
-    /// Anything else: not a certificate refusal by nettls' verifiers.
+    /// This end found that the peer uses no TLS version this end has enabled
+    /// *(0.12.0)*.
+    NoCommonVersion,
+    /// This end found that the peer offers no key-exchange group this end can
+    /// use *(0.12.0)*. rustls finds this on the server side; a nettls (rustls)
+    /// server sends the client a `handshake_failure` alert.
+    NoCommonGroup,
+    /// This end found that the peer offers no cipher suite this end can use
+    /// *(0.12.0)*. rustls finds this on the server side; a nettls (rustls)
+    /// server sends the client a `handshake_failure` alert.
+    NoCommonCipherSuite,
+    /// The peer refused the handshake with a `protocol_version` alert: by its
+    /// account the two ends share no TLS version *(0.12.0)*.
+    ProtocolVersionAlert,
+    /// The peer refused the handshake with a `handshake_failure` alert
+    /// *(0.12.0)*. The alert alone does not say why: no common key-exchange
+    /// group, no common cipher suite, or another reason.
+    HandshakeFailureAlert,
+    /// Anything else: a failure nettls does not name.
     Other,
 }
 
-/// Tells why a connection with a nettls client config failed *(0.11.0)*.
+impl std::fmt::Display for Rejection {
+    /// One plain sentence per answer *(0.12.0)*.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Untrusted => f.write_str("the peer's certificate is not one this end trusts"),
+            Self::Expired { now, not_after } => write!(
+                f,
+                "the peer's certificate is trusted but expired: notAfter {not_after}, now {now} \
+                 (Unix seconds)"
+            ),
+            Self::NotYetValid { now, not_before } => write!(
+                f,
+                "the peer's certificate is trusted but not valid yet: notBefore {not_before}, \
+                 now {now} (Unix seconds)"
+            ),
+            Self::NoCommonVersion => f.write_str(
+                "no TLS version in common: the peer uses none that this end has enabled",
+            ),
+            Self::NoCommonGroup => f.write_str(
+                "no key-exchange group in common: the peer offers none that this end can use",
+            ),
+            Self::NoCommonCipherSuite => {
+                f.write_str("no cipher suite in common: the peer offers none that this end can use")
+            }
+            Self::ProtocolVersionAlert => f.write_str(
+                "the peer refused the handshake with protocol_version: it reports no TLS version \
+                 in common with this end",
+            ),
+            Self::HandshakeFailureAlert => f.write_str(
+                "the peer refused the handshake with handshake_failure: it may share no \
+                 key-exchange group or no cipher suite with this end, or refuse for another \
+                 reason; the peer's own error says which",
+            ),
+            Self::Other => {
+                f.write_str("not a refusal nettls names; the error itself says what failed")
+            }
+        }
+    }
+}
+
+/// Tells why a TLS handshake failed, on either end *(0.11.0)*: a refused
+/// certificate on a nettls client, or no TLS version, key-exchange group or
+/// cipher suite in common with the peer, on a client or a server *(0.12.0)*.
 ///
 /// Give it the error the connection returned: a `rustls::Error`, the
 /// `io::Error` tokio-rustls returns, or any error with one of them in its
 /// `source()` chain. "Untrusted" and "expired" are different situations — the
 /// first may be an attack, the second is a certificate someone forgot to
-/// renew — and this is how a consumer tells them apart.
+/// renew — and this is how a consumer tells them apart. A client learns of a
+/// missing group or suite only from the peer's alert. A nettls (rustls) server
+/// sends `handshake_failure`, which does not say which is missing, so the
+/// client's answer is [`Rejection::HandshakeFailureAlert`]; another TLS stack
+/// may send a different alert, which stays [`Rejection::Other`] *(0.12.0)*.
 pub fn classify(err: &(dyn std::error::Error + 'static)) -> Rejection {
     let mut cur = Some(err);
     while let Some(e) = cur {
@@ -363,6 +443,22 @@ fn from_rustls(e: &Error) -> Rejection {
                 now: secs(time),
                 not_before: secs(not_before),
             }
+        }
+        // The first three come from a server, the last two from a client.
+        Error::PeerIncompatible(
+            PeerIncompatible::Tls12NotOfferedOrEnabled
+            | PeerIncompatible::Tls12NotOffered
+            | PeerIncompatible::SupportedVersionsExtensionRequired
+            | PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig
+            | PeerIncompatible::ServerDoesNotSupportTls12Or13,
+        ) => Rejection::NoCommonVersion,
+        Error::PeerIncompatible(PeerIncompatible::NoKxGroupsInCommon) => Rejection::NoCommonGroup,
+        Error::PeerIncompatible(PeerIncompatible::NoCipherSuitesInCommon) => {
+            Rejection::NoCommonCipherSuite
+        }
+        Error::AlertReceived(AlertDescription::ProtocolVersion) => Rejection::ProtocolVersionAlert,
+        Error::AlertReceived(AlertDescription::HandshakeFailure) => {
+            Rejection::HandshakeFailureAlert
         }
         _ => Rejection::Other,
     }

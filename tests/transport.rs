@@ -13,6 +13,7 @@
 use std::sync::Arc;
 
 use nettls::generations::{Generation, Trust};
+use nettls::pin::{Rejection, classify};
 use nettls::rustls::crypto::CryptoProvider;
 use nettls::{
     CertSource, Expiry, RotatingResolver, SelfSignedParams, TlsMaterial, TransportCipher,
@@ -88,15 +89,30 @@ async fn a_peer_outside_the_policy_is_refused_hard() {
     let fp = m.fingerprint_sha256();
 
     // Server: the default (AES-256-GCM). Client: ChaCha20 only. No common
-    // suite → the handshake fails. Nothing falls back to anything.
-    let port = start_server(&m, &TransportPolicy::default()).await;
-    let err = connect(port, &fp, &chacha())
+    // suite → the handshake fails. Nothing falls back to anything. The server
+    // finds it; the client hears the server's alert.
+    let config = m
+        .server_config_with(&[], &TransportPolicy::default())
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        TlsAcceptor::from(config).accept(tcp).await.map(|_| ())
+    });
+
+    let client = pinned_client_config_with(&fp, &[], &chacha(), Expiry::Enforce).unwrap();
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let name = nettls::rustls::pki_types::ServerName::try_from("localhost").unwrap();
+    let err = TlsConnector::from(client)
+        .connect(name, tcp)
         .await
+        .map(|_| ())
         .expect_err("no common cipher must be a hard failure");
-    assert!(
-        err.to_lowercase().contains("handshake") || err.to_lowercase().contains("alert"),
-        "expected a handshake failure, got: {err}"
-    );
+    assert_eq!(classify(&err), Rejection::HandshakeFailureAlert, "{err}");
+
+    let err = server.await.unwrap().expect_err("the server refuses too");
+    assert_eq!(classify(&err), Rejection::NoCommonCipherSuite, "{err}");
 }
 
 #[tokio::test]
