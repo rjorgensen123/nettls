@@ -514,6 +514,12 @@ old is a stated choice, and what is accepted from a peer follows the key the
 program holds for it. `spec/THREAT-MODEL.md` says what that means while a
 program holds an Ed25519 key for a peer or an operator.
 
+### Changed — `spec/THREAT-MODEL.md` on moving to a hybrid signing key *(2026-12-06)*
+
+The threat model said which keys a hybrid key may be made from. It now says
+what nettls does: a program brings the new key to its peers by the operator's
+hand, or by a key change in which the old key vouches for the new one.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

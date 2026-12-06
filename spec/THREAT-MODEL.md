@@ -1,6 +1,6 @@
 # THREAT-MODEL (nettls) — post-quantum focus
 
-**Spec version:** 0.7 (2026-12-06) · **Applies from:** nettls 0.12.0
+**Spec version:** 0.8 (2026-12-06) · **Applies from:** nettls 0.12.0
 **Status:** the beginning of nettls' own specification, written with the post-quantum question
 as the focus. Everything else the full specification will cover is left for later, deliberately.
 Changes in 0.2: the post-quantum hybrid key exchange is adopted (§4) — the aws-lc-rs provider
@@ -17,6 +17,8 @@ Changes in 0.6: the approval, the receipt and the handled message are signed wit
 hybrid signature; the announcement and the support statement stay on the certificate's key (§4).
 Changes in 0.7: nettls reads the earlier forms of its own messages and of the sealed envelope,
 and a signing key can be replaced with the old key vouching for the new one (§1, §2, §4).
+Changes in 0.8: the sentence on moving from an Ed25519 key to a hybrid key says what nettls
+does (§4).
 
 This document says what nettls is meant to withstand, so the design can be judged and not only
 the code. It stands on nettls alone and on public sources (References).
@@ -83,9 +85,9 @@ the caller hands in.
   messages, an approval included. A key change in which an Ed25519 key vouches for a new key
   is as strong as that Ed25519 key: it is a way through the change for use before a CRQC
   exists, and a party whose old key may be compromised starts again instead. The keys are made
-  new: the rule krypto follows is that an Ed25519 key from before is not taken into a hybrid
-  key, and neither krypto nor nettls has a function that does it; neither can see what a
-  caller puts together itself.
+  new. A program that moves from an Ed25519 key to a hybrid key brings the new key to its
+  peers by the operator's hand, or by a key change in which the old key vouches for the new
+  one.
 - **What remains open against N3: the ECDSA P-256 certificates, and the announcement and the
   support statement, which are signed with the certificates' keys.** The private key of a
   certificate can be computed from the certificate, which is public, and whoever has it can
