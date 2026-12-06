@@ -390,7 +390,15 @@ print(report.dumps())            # the same JSON as in Rust
 `report` is the detailed view, with identity, rotation state and per-peer trust: serve it on the
 admin surface only, since peer names and waiting lists are operations data. `report.summary()` is
 the general view, with only the version, the traffic light and the headline, for every logged-in
-user.
+user. A headline that names peers is given there without the names, judged by the headline alone,
+so changing `report.peers` or the waiting list afterwards cannot put a name into it; any other
+headline comes through as it stands *(0.12.0)*.
+
+`Report.collect` raises `ParamsError` for more than 1024 peers or names waited for, a peer's name
+that is empty, over 64 characters or holds a control character, a fingerprint that is not 64
+lowercase hex characters, or a name waited for that is not a component name *(0.12.0)*. A
+`PeerReport` attribute you set yourself is checked there too, as in Rust; the error does not repeat
+the value.
 
 With an announcer, give `announcer.status(now, expires)` in place of `None`. Its
 `previous_key_missing`, `report.rotation.previous_key_missing` in the report, is `True` while the

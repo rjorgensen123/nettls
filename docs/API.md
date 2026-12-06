@@ -1018,6 +1018,9 @@ pub fn mode1_params(common_name: impl Into<String>, sans: impl IntoIterator<Item
 pub fn mode1_should_warn(now: i64, expires: i64) -> bool;                          // at 30 days left
 ```
 
+`ModeCheck::message` shows `peer` as `Status::message` shows a name: as it is when it is 1 to 64
+characters without control characters, by its length otherwise *(0.12.0)*.
+
 ### `Schedule` — the state machine (pure logic, no I/O)
 
 ```rust
@@ -1102,8 +1105,9 @@ pub struct Status { pub waiting_for: Vec<String>, pub alarm: bool, pub seconds_u
                     pub previous_key_missing: bool }   // previous_key_missing (0.12.0)
 impl Status {
     pub fn countdown(&self) -> String;                          // "d days hh:mm:ss"
-    pub fn message(&self, own_name: &str) -> Option<String>;      // always names WHO is blocking
+    pub fn message(&self, own_name: &str) -> Option<String>;      // names WHO is blocking
         // while previous_key_missing, says that instead, starting with "ERROR:" (0.12.0)
+        // over 1024 names waited for: their count, no names (0.12.0)
 }
 ```
 
@@ -1123,6 +1127,14 @@ that certificate but cannot rotate: a new announcement needs the previous key's 
 says the previous key is missing and the node cannot rotate, and that an operator must put the
 previous-key file back, or start it over with an empty directory and a new anchor, before the
 certificate expires, followed by the countdown.
+
+`message` keeps its form whatever it is given *(0.12.0)*. `own_name` and each name in
+`waiting_for` are shown as they are when they are 1 to 64 characters without control characters,
+the rule `Report::collect` holds a peer's name to; any other name, the empty one included, is shown
+by its length, as `(a name of N bytes, not shown)`, so a long or malformed name is not repeated. A
+`waiting_for` of more than 1024 names is shown by its count, as
+`N peers, more than the 1024 a schedule holds, not named`. `ModeCheck::message`,
+`ClockDrift::message` and `Deviation::message` show their `peer` the same way.
 
 ### `Announcer` — the one that binds it together
 
@@ -1379,6 +1391,15 @@ impl FallToMode1 {
 }
 ```
 
+`Deviation::message` keeps its form whatever the deviation holds *(0.12.0)*. It shows `peer` as
+`Status::message` shows a name. An `observed` that is a fingerprint, 64 lowercase hex characters,
+is shown by its first 16 characters and `…`; anything else is shown by its length, as
+`(a value of N bytes, not a fingerprint)`. The detail of `InvalidSignature` is shown up to 1024
+characters; a longer one is cut there and followed by
+`… (cut after 1024 characters; N bytes in all)`; one with a control character among the
+characters shown is given as `(a text of N bytes with a control character, not shown)`, and an
+empty one as `(no detail)`.
+
 ### `ClockDrift` — diagnostics
 
 ```rust
@@ -1402,7 +1423,7 @@ counts as `i64::MAX`. Either is above every threshold, so an extreme deviation o
 `clock drift against <peer>: 9223372036854775807 seconds or more.` and
 `clock drift against <peer>: -9223372036854775808 seconds or less.`, true whether the value is
 exact or not, where a deviation inside the edge reads `clock drift against <peer>: 40 seconds.`,
-the rest of the text alike.
+the rest of the text alike. `<peer>` is shown as `Status::message` shows a name *(0.12.0)*.
 
 ---
 
@@ -1481,7 +1502,8 @@ pub struct Report { pub version: &'static str, pub level: Level, pub headline: S
                     pub identity: IdentityReport, pub rotation: Option<RotationReport>, pub peers: Vec<PeerReport> }
 impl Report {
     pub fn collect(now: i64, material: &TlsMaterial,
-                   announcer_status: Option<&Status>, peers: Vec<PeerReport>) -> Report;
+                   announcer_status: Option<&Status>, peers: Vec<PeerReport>)
+        -> Result<Report, TlsError>;   // checks what it takes before it builds anything (0.12.0)
     pub fn summary(&self) -> Summary;
 }
 
@@ -1492,7 +1514,7 @@ pub struct Summary { pub version: &'static str, pub level: Level, pub headline: 
 
 | View | Audience | Serve it on |
 |---|---|---|
-| `Report::summary()` — version, traffic light, headline; nothing else | every logged-in user | the general About surface |
+| `Report::summary()` — version, traffic light, headline, a headline that names peers without the names *(0.12.0)*; nothing else | every logged-in user | the general About surface |
 | `Report` — identity, rotation state, per-peer trust | admin only (peer names and waiting lists are operations data) | the admin surface |
 
 Everything serializes with serde — drop it straight into your status JSON. The five report types
@@ -1501,12 +1523,39 @@ are `Serialize` only. `Level` serializes as `ok`, `warn`, `alert`; `PeerState` a
 you pass `now` (Unix seconds). The `expiry_warning` flag and the `level` are the crate's own
 rules — never re-derive them.
 
+**What `collect` takes is checked before anything is built** *(0.12.0)*. The fields are public,
+so the check is where they are used: the `PeerReport` constructors store what they are given.
+`collect` refuses with `Params`:
+
+- more than 1024 peers, or more than 1024 names in the `waiting_for` of `announcer_status`;
+- a peer's `name` that is empty, over 64 characters or holds a control character, by
+  `require_name`. It is the program's own label for a peer, so the component-name rule does not
+  apply: a peer that is only pinned may be named otherwise;
+- a `current_fingerprint`, or a `next_fingerprint` that is there, that is not 64 lowercase hex
+  characters, by `require_fingerprint`;
+- a name in `waiting_for` that is not a component name, by `require_component_name`.
+
+A refusal of an entry names the field and its place in the list (`peer 3: name`, `waiting_for 0`)
+and does not repeat the value; the text names at most the one character that broke a name rule.
+The rest of the announcer status is numbers and flags. The report types are serialized as their
+fields stand.
+
+**What `summary()` gives** *(0.12.0)*. The three headlines that name peers are
+`trust chain broken to <names> — operator action required`, `no answer from <names>` and
+`rotation alarm: still waiting for <names>`. `summary()` recognises them by their fixed form alone,
+the text they begin with and, for the first, the text it ends with, and gives
+`trust chain broken — operator action required`, `no answer from a peer` and
+`rotation alarm: still waiting for a peer` in their place. It does not read the peers or the
+waiting list, so a report changed after `collect` (peers reordered, renamed, added or removed, the
+waiting list changed) cannot put a name into the general view. Any other headline comes through as
+it stands, a headline the program has set itself included: that is the program's own text.
+
 **A peer that does not answer** *(0.11.0)* is `PeerState::Unreachable`, set by the consumer with
 `PeerReport::unreachable` — it decides after how many failed attempts, or how long. The report is
 `Alert` with the headline `no answer from <names>`; a broken trust chain, or a certificate of our
 own that is expiring or not valid yet *(0.12.0)*, takes the headline first. Where the headline
-names peers (a broken trust
-chain, no answer, a rotation alarm), `summary()` gives it without the names *(0.12.0)*. **`PeerState` is `#[non_exhaustive]` from
+names peers (a broken trust chain, no answer, a rotation alarm), `summary()` gives it without the
+names, judged by the headline alone *(0.12.0)*. **`PeerState` is `#[non_exhaustive]` from
 0.11.0:** a `match` on it outside the crate needs a `_` arm, and how a state it does not know is
 shown is the consumer's own choice. A state added later changes nothing for anyone.
 

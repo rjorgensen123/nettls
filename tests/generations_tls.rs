@@ -1484,7 +1484,7 @@ fn a_fingerprint_outside_the_rule_is_refused_before_it_is_compared_or_shown() {
     let c0 = generation();
     let c1 = generation();
     let bad = format!("{}marker", &c1.fp[..60]);
-    let text = "expected 64 hex characters without a «sha256:» prefix, got 66 characters";
+    let text = "expected 64 hex characters without a «sha256:» prefix, got 66 bytes";
     let resolver = Arc::new(RotatingResolver::new(&c0.material).unwrap());
 
     let empty = empty_dir("fingerprint-rule-new");

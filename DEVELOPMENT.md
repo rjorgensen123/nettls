@@ -74,23 +74,32 @@ DER `cert_fingerprint_sha256` hashes and the receiver's certificates `Announceme
 files and PEM given directly, the files the announcer keeps, the archive and its lines, peer names
 and their number, the name a `verify` expects, the peer and the fingerprint `acked` and
 `acked_handled` take, the announcer's `name` and the fingerprints in its `OwnMaterial` *(0.12.0)*,
-the `component` and the `supported` list of a support statement and an AEAD token *(0.12.0)*, the
-`fingerprint` and `not_after` of an identity (`IdentityJson`) *(0.12.0)*, ALPN lists, PEM labels,
-the JSON text `loads` takes in Python, the `server_name` a Python client takes *(0.12.0)*, the
-ciphertext a Python `TlsConnection` holds, the locked file and the envelope, and passwords;
-whatever reaches krypto is bounded by krypto's limits. A file is checked against its bound before it
-is read, and no more than one byte past the bound is ever read.
+the peers `Report::collect` takes, with their names and fingerprints, and the names waited for in
+the announcer status it is given *(0.12.0)*, the `component` and the `supported` list of a support
+statement and an AEAD token *(0.12.0)*, the `fingerprint` and `not_after` of an identity
+(`IdentityJson`) *(0.12.0)*, ALPN lists, PEM labels, the JSON text `loads` takes in Python, the
+`server_name` a Python client takes *(0.12.0)*, the ciphertext a Python `TlsConnection` holds, the
+locked file and the envelope, and passwords; whatever reaches krypto is bounded by krypto's limits.
+A file is checked against its bound before it is read, and no more than one byte past the bound is
+ever read.
 
-Not every existing input has a bound. Among those without one: the names, fingerprints and list of
-peers the status report takes (`PeerReport`, `Report::collect`); the text the `message` calls of
-`Status`, `ModeCheck`, `ClockDrift` and `Deviation` put into their messages; the list
-`Schedule::restore_announced` takes; text that is only compared, such as the peer given to
-`remove_peer` and the fingerprint given to `Generations::observed`; the public fields of a struct,
-which a caller can set after a value is built and which are checked only where a call reads them
-(an `IdentityJson` is serialized as its fields stand); and the `field` and `max` parameters of the
-public `require_*` helpers in `canonical`, which name the field in the error and set its bound.
-Time values (Unix seconds as `i64`, such as `now`) have no bound and are not checked for range at
-all; the arithmetic on them is checked or saturating instead *(0.12.0)*.
+**A call that only makes a message keeps its form** *(0.12.0)*: the `message` calls of `Status`,
+`ModeCheck`, `ClockDrift` and `Deviation` show a value outside its rule by its length instead of
+repeating it (a name by the rule `Report::collect` holds a peer's name to, 1 to 64 characters
+without control characters), a waiting list over 1024 names by its count, and a detail of
+`InvalidSignature` over 1024 characters cut, saying so; an empty detail reads `(no detail)`.
+
+Not every existing input has a bound. Among those without one: the list
+`Schedule::restore_announced` takes, which is walked without a bound but keeps only names that are
+among the schedule's peers, so what it stores is always inside the rule; text that is only compared,
+such as the peer given to `remove_peer` and the fingerprint given to `Generations::observed`; the
+public fields of a struct, which a caller can set after a value is built and which are checked only
+where a call reads them (the constructors of `PeerReport` store the name and the fingerprint as
+given, and `Report::collect` checks them); serialization and `Debug`, which write the fields as
+they stand (an `IdentityJson` is serialized as its fields stand); and the `field` and `max`
+parameters of the public `require_*` helpers in `canonical`, which name the field in the error and
+set its bound. Time values (Unix seconds as `i64`, such as `now`) have no bound and are not checked
+for range at all; the arithmetic on them is checked or saturating instead *(0.12.0)*.
 
 **No input makes the crate panic.** Arithmetic on a time value is checked, with `Params` where a
 result does not fit in an `i64`; saturating where a yes or no answer stays right; or done in

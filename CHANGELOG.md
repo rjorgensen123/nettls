@@ -520,6 +520,18 @@ The threat model said which keys a hybrid key may be made from. It now says
 what nettls does: a program brings the new key to its peers by the operator's
 hand, or by a key change in which the old key vouches for the new one.
 
+### ⚠ Changed — `status::Report::collect` returns a `Result` and bounds what it takes *(2026-12-06)*
+
+`Report::collect` refuses with `Params` more than 1024 peers, more than 1024
+names waited for, a peer name that is not 1 to 64 characters without control
+characters, a name waited for that is not a component name, and a fingerprint
+that is not 64 lowercase hex characters; in Python it raises `ParamsError`. The
+messages of `Status`, `ModeCheck`, `ClockDrift` and `Deviation` keep their
+form: a name outside that rule is shown by its length, a waiting list over
+1024 by its count, and a detail over 1024 characters is cut and says so.
+`Report::summary` goes by the headline alone, so a report whose peers were
+changed after `collect` cannot put a peer's name into the general view.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

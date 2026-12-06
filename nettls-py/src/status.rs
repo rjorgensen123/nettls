@@ -304,6 +304,10 @@ impl Report {
 
 #[pymethods]
 impl Report {
+    /// Builds the detailed view from the material, the announcer's status and
+    /// the peers, after checking them: `ParamsError` for more than 1024 peers
+    /// or names waited for, or a peer's name, a fingerprint or a name waited
+    /// for outside its rule (0.12.0).
     #[staticmethod]
     fn collect(
         now: i64,
@@ -312,12 +316,15 @@ impl Report {
         peers: Vec<PeerReport>,
     ) -> PyResult<Self> {
         let status = announcer_status.map(|s| s.to_rust());
-        Self::from_rust(st::Report::collect(
-            now,
-            &material.inner,
-            status.as_ref(),
-            peers.iter().map(PeerReport::to_rust).collect(),
-        ))
+        Self::from_rust(
+            st::Report::collect(
+                now,
+                &material.inner,
+                status.as_ref(),
+                peers.iter().map(PeerReport::to_rust).collect(),
+            )
+            .map_err(err)?,
+        )
     }
 
     fn summary(&self) -> Summary {

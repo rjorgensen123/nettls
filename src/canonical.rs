@@ -69,7 +69,7 @@ pub const ALGSUPPORT_V1: &str = "nettls-algsupport/v1";
 pub fn require_fingerprint(v: &str, field: &str) -> Result<(), TlsError> {
     if v.len() != 64 || !v.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(TlsError::Params(format!(
-            "{field}: expected 64 hex characters without a «sha256:» prefix, got {} characters",
+            "{field}: expected 64 hex characters without a «sha256:» prefix, got {} bytes",
             v.len()
         )));
     }

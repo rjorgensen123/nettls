@@ -158,8 +158,9 @@ pub struct Schedule {
     roll_without_acks: bool,
 }
 
-/// The most peers a [`Schedule`] holds *(0.12.0)*.
-const MAX_PEERS: usize = 1024;
+/// The most peers a [`Schedule`] holds, and the most a status report takes
+/// *(0.12.0)*.
+pub(crate) const MAX_PEERS: usize = 1024;
 
 impl Schedule {
     /// New state machine. `attempt_at` is drawn with
@@ -1724,11 +1725,19 @@ impl Status {
     }
 
     /// The message the operator gets. A message about a pending rotation
-    /// always names **who** is blocking. While
+    /// says **who** is blocking, each peer waited for by its name as far as
+    /// the rule below allows. While
     /// [`previous_key_missing`](Self::previous_key_missing) is set, the message
     /// says that instead, also with peers waiting, and begins with `ERROR:`
     /// *(0.12.0)*.
+    ///
+    /// `own_name` and the names in `waiting_for` are shown as they are when
+    /// they are 1 to 64 characters without control characters; any other is
+    /// shown by its length, as `(a name of N bytes, not shown)`. A
+    /// `waiting_for` of more than 1024 names is shown by its count and names
+    /// no one *(0.12.0)*.
     pub fn message(&self, own_name: &str) -> Option<String> {
+        let own_name = shown_name(own_name);
         if self.previous_key_missing {
             return Some(format!(
                 "ERROR: the previous key of {own_name} is missing. {own_name} serves its current \
@@ -1746,10 +1755,42 @@ impl Status {
             "{}: rotation of {own_name} is blocked — waiting for acknowledgement from {}. \
              {} until internal communication stops.",
             if self.alarm { "ERROR" } else { "Waiting" },
-            self.waiting_for.join(", "),
+            shown_names(&self.waiting_for),
             self.countdown()
         ))
     }
+}
+
+/// A name as an operator message shows it: as it is when it is 1 to 64
+/// characters without control characters, by
+/// [`canonical::require_name`](crate::canonical::require_name), the rule
+/// [`Report::collect`](crate::status::Report::collect) holds a peer's name
+/// to; by its length otherwise, so a long or malformed name is not repeated
+/// *(0.12.0)*. The rule looks at the length in bytes before it counts
+/// characters, so the cost is bounded.
+fn shown_name(name: &str) -> String {
+    if crate::canonical::require_name(name, "name", 64).is_ok() {
+        name.to_string()
+    } else {
+        format!("(a name of {} bytes, not shown)", name.len())
+    }
+}
+
+/// The names of a waiting list as a message shows them, each by
+/// [`shown_name`]; more than [`MAX_PEERS`] are given by their count and not
+/// named *(0.12.0)*.
+fn shown_names(names: &[String]) -> String {
+    if names.len() > MAX_PEERS {
+        return format!(
+            "{} peers, more than the {MAX_PEERS} a schedule holds, not named",
+            names.len()
+        );
+    }
+    names
+        .iter()
+        .map(|n| shown_name(n))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl Schedule {
@@ -1918,6 +1959,61 @@ mod retry_tests {
         );
     }
 
+    fn status(waiting_for: Vec<String>, previous_key_missing: bool) -> Status {
+        Status {
+            waiting_for,
+            alarm: false,
+            seconds_until_stop: DAY_S,
+            previous_key_missing,
+        }
+    }
+
+    #[test]
+    fn the_status_message_shows_a_name_outside_the_rule_by_its_length() {
+        // 0.12.0: the own name and each name waited for.
+        let at_bound = "g".repeat(64);
+        let m = status(vec!["Portal".into(), "por\ntal".into()], false)
+            .message(&at_bound)
+            .unwrap();
+        assert!(
+            m.starts_with(&format!(
+                "Waiting: rotation of {at_bound} is blocked — waiting for acknowledgement from \
+                 Portal, (a name of 7 bytes, not shown). "
+            )),
+            "{m}"
+        );
+
+        let shown = "(a name of 65 bytes, not shown)";
+        let m = status(vec![], true).message(&"g".repeat(65)).unwrap();
+        assert!(
+            m.starts_with(&format!(
+                "ERROR: the previous key of {shown} is missing. {shown} serves"
+            )),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn a_waiting_list_over_1024_names_is_shown_by_its_count() {
+        // 0.12.0
+        let names = |n: usize| (0..n).map(|i| format!("p{i}")).collect::<Vec<_>>();
+        let m = status(names(MAX_PEERS), false).message("gateway").unwrap();
+        assert!(m.contains("acknowledgement from p0, p1, "), "{m}");
+        assert!(m.contains(", p1023. "), "{m}");
+
+        let m = status(names(MAX_PEERS + 1), false)
+            .message("gateway")
+            .unwrap();
+        assert!(
+            m.contains(
+                "acknowledgement from 1025 peers, more than the 1024 a schedule holds, not \
+                 named. "
+            ),
+            "{m}"
+        );
+        assert!(!m.contains("p0"), "{m}");
+    }
+
     #[test]
     fn a_retry_time_beyond_i64_is_a_params_error_and_not_a_panic() {
         // More than an hour since the announcement: the interval is an hour,
@@ -2032,13 +2128,20 @@ pub fn check_mode(ours: Mode, theirs: Mode) -> ModeCheck {
 
 impl ModeCheck {
     /// The message the operator gets on disagreement. Names **both** sides.
+    ///
+    /// `peer` is shown as it is when it is 1 to 64 characters without control
+    /// characters, and by its length otherwise, as
+    /// `(a name of N bytes, not shown)` *(0.12.0)*.
     pub fn message(&self, peer: &str) -> Option<String> {
         match self {
             ModeCheck::Agree(_) => None,
-            ModeCheck::Disagree { ours, theirs } => Some(format!(
-                "mode disagreement with {peer}: we stand in «{ours}», {peer} runs «{theirs}». \
-                 Traffic continues, but rotation will not be attempted until both sides are set alike."
-            )),
+            ModeCheck::Disagree { ours, theirs } => {
+                let peer = shown_name(peer);
+                Some(format!(
+                    "mode disagreement with {peer}: we stand in «{ours}», {peer} runs «{theirs}». \
+                     Traffic continues, but rotation will not be attempted until both sides are set alike."
+                ))
+            }
         }
     }
 
@@ -3222,11 +3325,16 @@ impl ClockDrift {
     /// lie beyond it *(0.12.0)*: the text then says "seconds or more" after
     /// `i64::MAX` and "seconds or less" after `i64::MIN`, which is true whether
     /// the value is exact or not.
+    ///
+    /// `peer` is shown as it is when it is 1 to 64 characters without control
+    /// characters, and by its length otherwise, as
+    /// `(a name of N bytes, not shown)` *(0.12.0)*.
     pub fn message(&self, peer: &str) -> Option<String> {
         let s = self.last?;
         if s.saturating_abs() <= DRIFT_WARNING_S {
             return None;
         }
+        let peer = shown_name(peer);
         let bound = match s {
             i64::MAX => " or more",
             i64::MIN => " or less",
@@ -3691,25 +3799,79 @@ pub enum Deviation {
     },
 }
 
+/// The longest detail of [`Deviation::InvalidSignature`] its message shows, in
+/// characters; a longer one is cut there, and the message says so *(0.12.0)*.
+const MAX_DETAIL_SHOWN: usize = 1024;
+
+/// What a [`Deviation`] observed, as its message shows it: the first 16
+/// characters and `…` when it is a fingerprint, by its length otherwise
+/// *(0.12.0)*.
+fn shown_observed(observed: &str) -> String {
+    if crate::canonical::require_fingerprint(observed, "observed").is_ok() {
+        format!("({}…)", observed.chars().take(16).collect::<String>())
+    } else {
+        format!("(a value of {} bytes, not a fingerprint)", observed.len())
+    }
+}
+
+/// The detail of [`Deviation::InvalidSignature`] as its message shows it: at
+/// most [`MAX_DETAIL_SHOWN`] characters, with a note when it was cut, by its
+/// length when what would be shown holds a control character, and as
+/// `(no detail)` when it is empty *(0.12.0)*. No more than the shown
+/// characters are read, so the cost is bounded.
+fn shown_detail(detail: &str) -> String {
+    if detail.is_empty() {
+        return "(no detail)".to_string();
+    }
+    let shown: String = detail.chars().take(MAX_DETAIL_SHOWN).collect();
+    if shown.chars().any(char::is_control) {
+        return format!(
+            "(a text of {} bytes with a control character, not shown)",
+            detail.len()
+        );
+    }
+    if shown.len() < detail.len() {
+        format!(
+            "{shown}… (cut after {MAX_DETAIL_SHOWN} characters; {} bytes in all)",
+            detail.len()
+        )
+    } else {
+        shown
+    }
+}
+
 impl Deviation {
     /// The message the operator gets. Says what happened and what must be done.
     ///
-    /// It never fails, whatever `observed` holds *(0.11.0)*: it is cut after
-    /// 16 characters, not 16 bytes, so a multi-byte character there cannot
-    /// make the message panic.
+    /// It never fails, whatever the deviation holds *(0.11.0)*. An `observed`
+    /// that is a fingerprint, 64 lowercase hex characters, is shown by its
+    /// first 16 characters and `…`; anything else by its length, as
+    /// `(a value of N bytes, not a fingerprint)` *(0.12.0)*. `peer` is shown as
+    /// it is when it is 1 to 64 characters without control characters, and as
+    /// `(a name of N bytes, not shown)` otherwise *(0.12.0)*.
+    ///
+    /// The detail of `InvalidSignature` is shown up to 1024 characters. A
+    /// longer one is cut there and followed by
+    /// `… (cut after 1024 characters; N bytes in all)`; one with a control
+    /// character among the characters shown is given as
+    /// `(a text of N bytes with a control character, not shown)`, and an
+    /// empty one as `(no detail)` *(0.12.0)*.
     pub fn message(&self, peer: &str) -> String {
-        let head = |s: &str| s.chars().take(16).collect::<String>();
+        let peer = shown_name(peer);
         let what = match self {
             Deviation::UnknownCertificate { observed } => format!(
-                "presented a certificate we do not know ({}…)",
-                head(observed)
+                "presented a certificate we do not know {}",
+                shown_observed(observed)
             ),
             Deviation::InvalidSignature(d) => {
-                format!("sent an announcement that did not hold: {d}")
+                format!(
+                    "sent an announcement that did not hold: {}",
+                    shown_detail(d)
+                )
             }
             Deviation::AbandonedCertificate { observed } => format!(
-                "presented a certificate it has abandoned ({}…) — a rollback, or a replay",
-                head(observed)
+                "presented a certificate it has abandoned {} — a rollback, or a replay",
+                shown_observed(observed)
             ),
         };
         format!(
@@ -3813,12 +3975,33 @@ mod restart_and_deviation_tests {
     }
 
     #[test]
-    fn a_multi_byte_character_does_not_make_the_message_panic() {
-        // Cut on bytes, "ø" across byte 16 used to panic (0.11.0).
-        for observed in [
-            "æøå".repeat(10),
-            format!("{}ø", "a".repeat(15)),
-            String::new(),
+    fn observed_is_shown_by_its_head_as_a_fingerprint_and_by_its_length_otherwise() {
+        // 0.12.0: a fingerprint keeps its 16-character head; anything else,
+        // multi-byte characters and the empty string included, is shown by
+        // its length.
+        let fp = "ab".repeat(32);
+        for (observed, shown) in [
+            (fp.clone(), "(abababababababab…)".to_string()),
+            (
+                format!("{fp}a"),
+                "(a value of 65 bytes, not a fingerprint)".to_string(),
+            ),
+            (
+                fp.to_uppercase(),
+                "(a value of 64 bytes, not a fingerprint)".to_string(),
+            ),
+            (
+                "æøå".repeat(10),
+                "(a value of 60 bytes, not a fingerprint)".to_string(),
+            ),
+            (
+                format!("{}ø", "a".repeat(15)),
+                "(a value of 17 bytes, not a fingerprint)".to_string(),
+            ),
+            (
+                String::new(),
+                "(a value of 0 bytes, not a fingerprint)".to_string(),
+            ),
         ] {
             for d in [
                 Deviation::UnknownCertificate {
@@ -3829,10 +4012,97 @@ mod restart_and_deviation_tests {
                 },
             ] {
                 let m = d.message("gateway");
-                let head: String = observed.chars().take(16).collect();
-                assert!(m.contains(&format!("({head}…)")), "{m}");
+                assert!(m.contains(&format!(" {shown}")), "{m}");
             }
         }
+    }
+
+    #[test]
+    fn a_peer_is_shown_by_its_name_within_the_free_text_rule_and_by_its_length_otherwise() {
+        // 0.12.0: the rule `Report::collect` holds a peer's name to, in the
+        // three messages about a peer.
+        let disagreement = check_mode(Mode::Rolling, Mode::Pinning);
+        let mut drift = ClockDrift::new();
+        drift.observe(1040, 1000);
+        let failure = Deviation::InvalidSignature("prev did not hold".into());
+        let at_bound = "p".repeat(64);
+        for (peer, shown) in [
+            ("Gateway.Example".to_string(), "Gateway.Example".to_string()),
+            (at_bound.clone(), at_bound.clone()),
+            (
+                "p".repeat(65),
+                "(a name of 65 bytes, not shown)".to_string(),
+            ),
+            (
+                "Gate\nway".to_string(),
+                "(a name of 8 bytes, not shown)".to_string(),
+            ),
+            (String::new(), "(a name of 0 bytes, not shown)".to_string()),
+        ] {
+            let m = disagreement.message(&peer).unwrap();
+            assert!(
+                m.starts_with(&format!(
+                    "mode disagreement with {shown}: we stand in «rolling», {shown} runs"
+                )),
+                "{m}"
+            );
+            let m = drift.message(&peer).unwrap();
+            assert!(
+                m.starts_with(&format!("clock drift against {shown}: 40 seconds.")),
+                "{m}"
+            );
+            let m = failure.message(&peer);
+            assert!(
+                m.starts_with(&format!("TRUST FAILURE against {shown}: ")),
+                "{m}"
+            );
+            assert!(m.contains(&format!("Traffic to {shown} must stop")), "{m}");
+        }
+    }
+
+    #[test]
+    fn a_detail_over_1024_characters_is_cut_and_says_so() {
+        // 0.12.0: two-byte characters, so the cut falls between characters
+        // and not bytes.
+        let at_bound = "ø".repeat(MAX_DETAIL_SHOWN);
+        let m = Deviation::InvalidSignature(at_bound.clone()).message("gateway");
+        assert!(
+            m.contains(&format!("did not hold: {at_bound}. Traffic to gateway")),
+            "{m}"
+        );
+
+        let over = "ø".repeat(MAX_DETAIL_SHOWN + 1);
+        let m = Deviation::InvalidSignature(over).message("gateway");
+        assert!(
+            m.contains(&format!(
+                "did not hold: {at_bound}… (cut after 1024 characters; 2050 bytes in all). \
+                 Traffic to gateway"
+            )),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn a_detail_with_a_control_character_is_shown_by_its_length() {
+        // 0.12.0
+        let m = Deviation::InvalidSignature("prev did\nnot hold".into()).message("gateway");
+        assert!(
+            m.contains(
+                "did not hold: (a text of 17 bytes with a control character, not shown). \
+                 Traffic to gateway"
+            ),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn an_empty_detail_is_shown_as_no_detail() {
+        // 0.12.0
+        let m = Deviation::InvalidSignature(String::new()).message("gateway");
+        assert!(
+            m.contains("did not hold: (no detail). Traffic to gateway"),
+            "{m}"
+        );
     }
 }
 

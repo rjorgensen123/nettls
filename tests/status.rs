@@ -6,7 +6,7 @@
 use nettls::announcer::Status;
 use nettls::generations::{Generation, Generations};
 use nettls::status::{Level, PeerReport, PeerState, Report};
-use nettls::{CertSource, SelfSignedParams, TlsMaterial};
+use nettls::{CertSource, SelfSignedParams, TlsError, TlsMaterial};
 
 fn material(valid_days: u32) -> TlsMaterial {
     TlsMaterial::load(&CertSource::self_signed(
@@ -25,7 +25,7 @@ fn now() -> i64 {
 #[test]
 fn quiet_state_is_ok_and_summary_is_safe_for_users() {
     let m = material(365);
-    let r = Report::collect(now(), &m, None, vec![]);
+    let r = Report::collect(now(), &m, None, vec![]).unwrap();
     assert_eq!(r.level, Level::Ok);
     assert_eq!(r.headline, "TLS ok");
     assert_eq!(r.version, nettls::VERSION);
@@ -45,7 +45,7 @@ fn quiet_state_is_ok_and_summary_is_safe_for_users() {
 fn a_peer_that_does_not_answer_is_alert_and_named() {
     let m = material(365);
     let peers = vec![PeerReport::unreachable("gateway", "aa".repeat(32))];
-    let r = Report::collect(now(), &m, None, peers);
+    let r = Report::collect(now(), &m, None, peers).unwrap();
     assert_eq!(r.level, Level::Alert);
     assert_eq!(r.headline, "no answer from gateway");
     assert_eq!(r.peers[0].state, PeerState::Unreachable);
@@ -57,7 +57,7 @@ fn a_peer_that_does_not_answer_is_alert_and_named() {
         PeerReport::unreachable("gateway", "aa".repeat(32)),
         PeerReport::broken("service", "bb".repeat(32)),
     ];
-    let r = Report::collect(now(), &m, None, peers);
+    let r = Report::collect(now(), &m, None, peers).unwrap();
     assert!(
         r.headline.contains("trust chain broken to service"),
         "{}",
@@ -82,7 +82,7 @@ fn the_summary_names_no_peer_where_the_report_does() {
         ),
         (Some(&alarm), vec![]),
     ] {
-        let r = Report::collect(now(), &m, status, peers);
+        let r = Report::collect(now(), &m, status, peers).unwrap();
         assert_eq!(r.level, Level::Alert);
         assert!(r.headline.contains("gateway"), "{}", r.headline);
 
@@ -103,7 +103,7 @@ fn a_missing_previous_key_is_alert_with_its_own_headline() {
         seconds_until_stop: 86_400,
         previous_key_missing: true,
     };
-    let r = Report::collect(now(), &m, Some(&status), vec![]);
+    let r = Report::collect(now(), &m, Some(&status), vec![]).unwrap();
     assert_eq!(r.level, Level::Alert);
     assert_eq!(
         r.headline,
@@ -117,7 +117,7 @@ fn a_missing_previous_key_is_alert_with_its_own_headline() {
 fn broken_peer_is_alert_and_named_in_the_headline() {
     let m = material(365);
     let peers = vec![PeerReport::broken("service", "aa".repeat(32))];
-    let r = Report::collect(now(), &m, None, peers);
+    let r = Report::collect(now(), &m, None, peers).unwrap();
     assert_eq!(r.level, Level::Alert);
     assert!(r.headline.contains("service"), "{}", r.headline);
     assert!(r.headline.contains("operator action required"));
@@ -131,10 +131,10 @@ fn expiry_warning_is_warn_once_half_the_lifetime_has_passed() {
     let (nb, na) = (m.not_before().unwrap(), m.not_after().unwrap());
     let half = nb + (na - nb) / 2;
 
-    let before = Report::collect(half - 60, &m, None, vec![]);
+    let before = Report::collect(half - 60, &m, None, vec![]).unwrap();
     assert_eq!(before.level, Level::Ok, "{}", before.headline);
 
-    let r = Report::collect(half, &m, None, vec![]);
+    let r = Report::collect(half, &m, None, vec![]).unwrap();
     assert_eq!(r.level, Level::Warn);
     assert!(r.headline.contains("expires in 15 days"), "{}", r.headline);
     assert!(r.identity.expiry_warning);
@@ -145,15 +145,15 @@ fn the_last_day_and_after_expiry_are_alert() {
     let m = material(30);
     let na = m.not_after().unwrap();
 
-    let r = Report::collect(na - DAY - 1, &m, None, vec![]);
+    let r = Report::collect(na - DAY - 1, &m, None, vec![]).unwrap();
     assert_eq!(r.level, Level::Warn, "{}", r.headline);
 
-    let r = Report::collect(na - DAY, &m, None, vec![]);
+    let r = Report::collect(na - DAY, &m, None, vec![]).unwrap();
     assert_eq!(r.level, Level::Alert);
     assert!(r.headline.contains("within a day"), "{}", r.headline);
 
     // An hour after expiry: red and a negative day count, not "0 days".
-    let r = Report::collect(na + 3600, &m, None, vec![]);
+    let r = Report::collect(na + 3600, &m, None, vec![]).unwrap();
     assert_eq!(r.level, Level::Alert);
     assert!(r.headline.contains("expired"), "{}", r.headline);
     assert_eq!(r.identity.days_until_expiry, -1);
@@ -194,12 +194,12 @@ const Y1960: i64 = -315_619_200;
 fn the_expiry_rules_answer_right_for_any_now() {
     // Asked at i64::MIN, the expiry lies far ahead, so there is no expiry
     // warning; the certificate is not valid yet, which is the headline.
-    let r = Report::collect(i64::MIN, &material_between(Y2020, Y2040), None, vec![]);
+    let r = Report::collect(i64::MIN, &material_between(Y2020, Y2040), None, vec![]).unwrap();
     assert_eq!(r.level, Level::Alert);
     assert_eq!(r.headline, "certificate not valid yet — peers refuse it");
     assert!(!r.identity.expiry_warning);
     // Asked at i64::MAX, a certificate that expired in 1960 is long expired.
-    let r = Report::collect(i64::MAX, &material_between(Y1955, Y1960), None, vec![]);
+    let r = Report::collect(i64::MAX, &material_between(Y1955, Y1960), None, vec![]).unwrap();
     assert_eq!(r.level, Level::Alert);
     assert_eq!(r.headline, "certificate expired — communication stops");
     assert!(r.identity.expiry_warning);
@@ -208,12 +208,12 @@ fn the_expiry_rules_answer_right_for_any_now() {
 #[test]
 fn a_certificate_not_valid_yet_is_alert_and_says_peers_refuse_it() {
     let m = material_between(Y2020, Y2040);
-    let r = Report::collect(Y2020 - 1, &m, None, vec![]);
+    let r = Report::collect(Y2020 - 1, &m, None, vec![]).unwrap();
     assert_eq!(r.level, Level::Alert);
     assert_eq!(r.headline, "certificate not valid yet — peers refuse it");
     assert_eq!(r.summary().headline, r.headline);
     // From its first valid second it reads as before.
-    let r = Report::collect(Y2020, &m, None, vec![]);
+    let r = Report::collect(Y2020, &m, None, vec![]).unwrap();
     assert_eq!(r.level, Level::Ok, "{}", r.headline);
     assert_eq!(r.headline, "TLS ok");
 }
@@ -221,9 +221,9 @@ fn a_certificate_not_valid_yet_is_alert_and_says_peers_refuse_it() {
 #[test]
 fn days_until_expiry_is_exact_for_any_now() {
     // (Y2040 - i64::MIN) / 86 400 and (Y1960 - i64::MAX) / 86 400, rounded down.
-    let r = Report::collect(i64::MIN, &material_between(Y2020, Y2040), None, vec![]);
+    let r = Report::collect(i64::MIN, &material_between(Y2020, Y2040), None, vec![]).unwrap();
     assert_eq!(r.identity.days_until_expiry, 106_751_991_192_867);
-    let r = Report::collect(i64::MAX, &material_between(Y1955, Y1960), None, vec![]);
+    let r = Report::collect(i64::MAX, &material_between(Y1955, Y1960), None, vec![]).unwrap();
     assert_eq!(r.identity.days_until_expiry, -106_751_991_170_954);
 }
 
@@ -236,7 +236,7 @@ fn a_rotation_alarm_is_alert_and_named_and_a_bootstrap_peer_is_ok() {
         seconds_until_stop: 86_400,
         previous_key_missing: false,
     };
-    let r = Report::collect(now(), &m, Some(&status), vec![]);
+    let r = Report::collect(now(), &m, Some(&status), vec![]).unwrap();
     assert_eq!(r.level, Level::Alert);
     assert!(r.headline.contains("gateway"), "{}", r.headline);
 
@@ -248,4 +248,227 @@ fn a_rotation_alarm_is_alert_and_named_and_a_bootstrap_peer_is_ok() {
     assert!(g.is_bootstrap());
     assert_eq!(p.state, PeerState::Ok);
     assert_eq!(p.current_fingerprint, m.fingerprint_sha256());
+}
+
+/// `collect`'s refusal: `Params`, with `text` in the message and, where a
+/// refused value is given, that value not in it.
+fn refused(status: Option<&Status>, peers: Vec<PeerReport>, text: &str, value: Option<&str>) {
+    let err = Report::collect(now(), &material(365), status, peers).unwrap_err();
+    assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+    assert!(err.to_string().contains(text), "{err}");
+    if let Some(value) = value {
+        assert!(!err.to_string().contains(value), "{err}");
+    }
+}
+
+fn waiting(waiting_for: Vec<String>) -> Status {
+    Status {
+        waiting_for,
+        alarm: false,
+        seconds_until_stop: 86_400,
+        previous_key_missing: false,
+    }
+}
+
+fn names(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("p{i}")).collect()
+}
+
+#[test]
+fn the_report_takes_1024_peers_and_refuses_1025() {
+    // 0.12.0
+    let peers = |n| {
+        names(n)
+            .into_iter()
+            .map(|name| PeerReport::broken(name, "aa".repeat(32)))
+            .collect::<Vec<_>>()
+    };
+    let r = Report::collect(now(), &material(365), None, peers(1024)).unwrap();
+    assert_eq!(r.peers.len(), 1024);
+    refused(
+        None,
+        peers(1025),
+        "more than 1024 peers were given; a report holds at most 1024",
+        None,
+    );
+}
+
+#[test]
+fn the_report_takes_1024_names_waited_for_and_refuses_1025() {
+    // 0.12.0
+    let r = Report::collect(now(), &material(365), Some(&waiting(names(1024))), vec![]).unwrap();
+    assert_eq!(r.rotation.unwrap().waiting_for.len(), 1024);
+    refused(
+        Some(&waiting(names(1025))),
+        vec![],
+        "the announcer status waits for 1025 peers, over the bound of 1024",
+        None,
+    );
+}
+
+#[test]
+fn a_peer_name_is_1_to_64_characters_without_control_characters() {
+    // 0.12.0: the free-text rule, not the component-name rule; a name outside
+    // it is not repeated.
+    let peer = |name: &str| vec![PeerReport::unreachable(name, "aa".repeat(32))];
+    let at_bound = "ø".repeat(64);
+    for name in [at_bound.as_str(), "Gateway.Example"] {
+        let r = Report::collect(now(), &material(365), None, peer(name)).unwrap();
+        assert_eq!(r.headline, format!("no answer from {name}"));
+    }
+    for (name, text) in [
+        ("ø".repeat(65), "peer 0: name: too long (max 64 characters)"),
+        (
+            "gate\nway".to_string(),
+            "peer 0: name: contains a control character (U+000A)",
+        ),
+    ] {
+        refused(None, peer(name.as_str()), text, Some(name.as_str()));
+    }
+    // The empty name has nothing to repeat.
+    refused(None, peer(""), "peer 0: name: cannot be empty", None);
+}
+
+#[test]
+fn a_fingerprint_outside_its_rule_is_refused() {
+    // 0.12.0
+    let too_long = "aa".repeat(32) + "a";
+    let upper = "AA".repeat(32);
+    let mut next_upper = PeerReport::unreachable("gateway", "aa".repeat(32));
+    next_upper.next_fingerprint = Some(upper.clone());
+    for (p, text, value) in [
+        (
+            PeerReport::broken("gateway", too_long.as_str()),
+            "peer 0: current_fingerprint: expected 64 hex characters without a «sha256:» \
+             prefix, got 65 bytes",
+            too_long.as_str(),
+        ),
+        (
+            next_upper,
+            "peer 0: next_fingerprint: fingerprints are written in lowercase",
+            upper.as_str(),
+        ),
+    ] {
+        refused(None, vec![p], text, Some(value));
+    }
+}
+
+#[test]
+fn a_name_waited_for_must_be_a_component_name() {
+    // 0.12.0
+    let at_bound = "g".repeat(32);
+    let r = Report::collect(
+        now(),
+        &material(365),
+        Some(&waiting(vec![at_bound.clone()])),
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(r.rotation.unwrap().waiting_for, vec![at_bound]);
+    let over = "g".repeat(33);
+    refused(
+        Some(&waiting(vec![over.clone()])),
+        vec![],
+        "waiting_for 0: too long (max 32 characters for a component name)",
+        Some(over.as_str()),
+    );
+    refused(
+        Some(&waiting(vec!["gateway".into(), "Gateway".into()])),
+        vec![],
+        "waiting_for 1: the character 'G' is outside [a-z0-9-]",
+        Some("Gateway"),
+    );
+}
+
+/// A change a program makes by hand to a collected report, with its name.
+type Change = (&'static str, fn(&mut Report));
+
+/// Two peers named `charlie` and `echo`, in `state`.
+fn charlie_and_echo(state: PeerState) -> Vec<PeerReport> {
+    ["charlie", "echo"]
+        .map(|name| {
+            let mut p = PeerReport::broken(name, "aa".repeat(32));
+            p.state = state;
+            p
+        })
+        .to_vec()
+}
+
+#[test]
+fn a_report_changed_by_hand_never_puts_a_name_into_the_summary() {
+    // 0.12.0: the summary judges the headline alone, so no change to the
+    // peers or the waiting list after `collect` brings a name into it.
+    let m = material(365);
+    let alarm = Status {
+        waiting_for: vec!["charlie".into(), "echo".into()],
+        alarm: true,
+        seconds_until_stop: 86_400,
+        previous_key_missing: false,
+    };
+    let reports = [
+        (
+            Report::collect(now(), &m, None, charlie_and_echo(PeerState::Broken)).unwrap(),
+            "trust chain broken — operator action required",
+        ),
+        (
+            Report::collect(now(), &m, None, charlie_and_echo(PeerState::Unreachable)).unwrap(),
+            "no answer from a peer",
+        ),
+        (
+            Report::collect(now(), &m, Some(&alarm), charlie_and_echo(PeerState::Ok)).unwrap(),
+            "rotation alarm: still waiting for a peer",
+        ),
+    ];
+    let changes: [Change; 6] = [
+        ("the peers reversed", |r| r.peers.reverse()),
+        ("a peer renamed inside the rule", |r| {
+            r.peers[0].name = "delta".into()
+        }),
+        ("a peer renamed outside the rule", |r| {
+            r.peers[0].name = "x".repeat(65)
+        }),
+        ("a peer with an empty name added", |r| {
+            r.peers.push(PeerReport::broken("", "aa".repeat(32)))
+        }),
+        ("the peers cleared", |r| r.peers.clear()),
+        ("the waited-for names swapped", |r| {
+            if let Some(rotation) = r.rotation.as_mut() {
+                rotation.waiting_for.swap(0, 1)
+            }
+        }),
+    ];
+    for (report, nameless) in &reports {
+        assert!(
+            report.headline.contains("charlie, echo"),
+            "{}",
+            report.headline
+        );
+        assert_eq!(report.summary().headline, *nameless);
+        for (what, change) in &changes {
+            let mut r = report.clone();
+            change(&mut r);
+            let headline = r.summary().headline;
+            assert_eq!(headline, *nameless, "{what}");
+            for name in ["charlie", "echo", "delta"] {
+                assert!(!headline.contains(name), "{what}: {headline}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_headline_of_another_kind_comes_through_the_summary_unchanged() {
+    // 0.12.0: the ok headline, an expiry headline, and a headline the
+    // program has set itself.
+    let r = Report::collect(now(), &material(365), None, vec![]).unwrap();
+    assert_eq!(r.summary().headline, "TLS ok");
+
+    let m = material(30);
+    let (nb, na) = (m.not_before().unwrap(), m.not_after().unwrap());
+    let mut r = Report::collect(nb + (na - nb) / 2, &m, None, vec![]).unwrap();
+    assert_eq!(r.headline, "certificate expires in 15 days");
+    assert_eq!(r.summary().headline, "certificate expires in 15 days");
+
+    r.headline = "maintenance tonight at 22:00".into();
+    assert_eq!(r.summary().headline, "maintenance tonight at 22:00");
 }

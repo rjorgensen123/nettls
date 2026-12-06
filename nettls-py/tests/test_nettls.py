@@ -485,11 +485,18 @@ def test_trust_shares_its_state():
 A = nettls.announcer
 
 
-def test_the_trust_failure_message_never_panics():
+def test_a_trust_failure_shows_a_value_outside_its_rule_by_its_length():
+    m = A.Deviation.UnknownCertificate(observed="ab" * 32).message("peer")
+    assert "(abababababababab…)" in m
     for observed in ("æøå" * 10, "a" * 15 + "ø"):
         m = A.Deviation.UnknownCertificate(observed=observed).message("peer")
-        assert f"({observed[:16]}…)" in m
+        assert f"(a value of {len(observed.encode())} bytes, not a fingerprint)" in m
         assert "must go back to mode 1" in m
+    m = A.Deviation.InvalidSignature("ø" * 1025).message("Gateway.Example")
+    assert m.startswith("TRUST FAILURE against Gateway.Example:")
+    assert "… (cut after 1024 characters; 2050 bytes in all)" in m
+    m = A.Deviation.InvalidSignature("no").message("p" * 65)
+    assert m.startswith("TRUST FAILURE against (a name of 65 bytes, not shown):")
 
 
 def test_mode_is_never_negotiated():
@@ -970,6 +977,31 @@ def test_a_peer_that_does_not_answer_is_alert():
     data = json.loads(report.dumps())
     assert data["level"] == "alert" and data["headline"] == "no answer from peer"
     assert data["peers"][0]["state"] == "unreachable"
+
+
+def test_the_summary_names_no_peer_after_the_peers_are_reversed():
+    st = nettls.status
+    m = nettls.TlsMaterial.load(nettls.CertSource.self_signed(A.mode2_params("gw", ["gw"])))
+    peers = [st.PeerReport.unreachable(name, "aa" * 32) for name in ("charlie", "echo")]
+    report = st.Report.collect(m.not_before(), m, None, peers)
+    assert report.headline == "no answer from charlie, echo"
+    report.peers = report.peers[::-1]
+    headline = report.summary().headline
+    assert headline == "no answer from a peer"
+    assert "charlie" not in headline and "echo" not in headline
+
+
+def test_report_collect_raises_params_error_for_a_value_outside_its_rule():
+    st = nettls.status
+    m = nettls.TlsMaterial.load(nettls.CertSource.self_signed(A.mode2_params("gw", ["gw"])))
+    peer = st.PeerReport.unreachable("x" * 64, "aa" * 32)
+    st.Report.collect(m.not_before(), m, None, [peer])
+    peer.name = "x" * 65
+    with pytest.raises(nettls.ParamsError, match=r"peer 0: name: too long \(max 64 characters\)"):
+        st.Report.collect(m.not_before(), m, None, [peer])
+    peers = [st.PeerReport.unreachable(f"p{i}", "aa" * 32) for i in range(1025)]
+    with pytest.raises(nettls.ParamsError, match="more than 1024 peers were given"):
+        st.Report.collect(m.not_before(), m, None, peers)
 
 
 def test_the_version_is_the_crates():

@@ -13,7 +13,10 @@
 //!
 //! - [`Report::summary`] — the **general** view, safe for every logged-in
 //!   user: component version, one traffic light, one headline. Serve this on
-//!   the general About surface.
+//!   the general About surface. A headline that names peers is given in its
+//!   form without the names, judged by the headline alone, so changing the
+//!   report's peers or waiting list after it was collected cannot put a
+//!   name there *(0.12.0)*.
 //! - [`Report`] itself — the **detailed** view: identity, rotation state,
 //!   per-peer trust. Peer names and waiting lists are operations data — serve
 //!   this **only on the admin surface**.
@@ -21,10 +24,17 @@
 //! Both serialize with serde; drop them straight into your status JSON. No
 //! I/O, no clock: the caller passes `now` (Unix seconds), like the rest of
 //! the crate's pure logic.
+//!
+//! The fields are public, so what a report is made from is checked where it
+//! is used: [`Report::collect`] refuses peers, names and fingerprints outside
+//! their rules before it builds anything *(0.12.0)*. Serde and `Debug` write
+//! the fields as they stand.
 
 use serde::Serialize;
 
-use crate::announcer::{DAY_S, Status};
+use crate::announcer::{DAY_S, MAX_PEERS, Status};
+use crate::canonical::{require_component_name, require_fingerprint, require_name};
+use crate::error::TlsError;
 use crate::generations::Generations;
 use crate::material::TlsMaterial;
 
@@ -72,13 +82,16 @@ pub enum PeerState {
 /// One peer's row in the detailed view (admin).
 #[derive(Debug, Clone, Serialize)]
 pub struct PeerReport {
-    /// The consumer's name for the peer.
+    /// The consumer's name for the peer: 1 to 64 characters without control
+    /// characters, as [`Report::collect`] requires *(0.12.0)*.
     pub name: String,
     /// Derived or consumer-set state.
     pub state: PeerState,
-    /// The fingerprint we currently trust.
+    /// The fingerprint we currently trust: 64 lowercase hex characters, as
+    /// [`Report::collect`] requires *(0.12.0)*.
     pub current_fingerprint: String,
-    /// The announced next fingerprint, when a rotation is in flight.
+    /// The announced next fingerprint, when a rotation is in flight; when
+    /// there, held to the same rule as `current_fingerprint` *(0.12.0)*.
     pub next_fingerprint: Option<String>,
 }
 
@@ -182,25 +195,80 @@ pub struct Summary {
     pub headline: String,
 }
 
-/// The three headlines that name peers. [`Report::collect`] writes them, and
-/// [`Report::summary`] recognises them by building the same text from the same
-/// data, so the two cannot drift apart.
-fn broken_headline(names: &[&str]) -> String {
-    format!(
-        "trust chain broken to {} — operator action required",
-        names.join(", ")
-    )
+/// A headline that names peers: the fixed text before the names, the fixed
+/// text after them, and the headline without names that the general view
+/// gives in its place. [`Report::collect`] builds the headline from these,
+/// and [`Report::summary`] recognises it by them, so the two cannot drift
+/// apart *(0.12.0)*.
+struct NamedHeadline {
+    before: &'static str,
+    after: &'static str,
+    nameless: &'static str,
 }
 
-fn unreachable_headline(names: &[&str]) -> String {
-    format!("no answer from {}", names.join(", "))
+impl NamedHeadline {
+    /// The headline naming `names`, joined with `, `.
+    fn naming<S: AsRef<str>>(&self, names: &[S]) -> String {
+        let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+        format!("{}{}{}", self.before, names.join(", "), self.after)
+    }
+
+    /// Whether `headline` has this form: it begins with the fixed text before
+    /// the names and ends with the fixed text after them. Only those fixed
+    /// texts are compared, so the cost does not grow with the headline.
+    fn is_form_of(&self, headline: &str) -> bool {
+        headline.starts_with(self.before) && headline.ends_with(self.after)
+    }
 }
 
-fn alarm_headline(waiting_for: &[String]) -> String {
-    format!(
-        "rotation alarm: still waiting for {}",
-        waiting_for.join(", ")
-    )
+/// A broken trust chain.
+const BROKEN: NamedHeadline = NamedHeadline {
+    before: "trust chain broken to ",
+    after: " — operator action required",
+    nameless: "trust chain broken — operator action required",
+};
+
+/// A peer that does not answer.
+const UNREACHABLE: NamedHeadline = NamedHeadline {
+    before: "no answer from ",
+    after: "",
+    nameless: "no answer from a peer",
+};
+
+/// A rotation alarm.
+const ALARM: NamedHeadline = NamedHeadline {
+    before: "rotation alarm: still waiting for ",
+    after: "",
+    nameless: "rotation alarm: still waiting for a peer",
+};
+
+/// Every headline that names peers.
+const NAMED_HEADLINES: [NamedHeadline; 3] = [BROKEN, UNREACHABLE, ALARM];
+
+/// Requires at most 1024 peers and at most 1024 names in `waiting_for`, then
+/// each peer's name by [`require_name`] with at most 64 characters, and each
+/// name in `waiting_for` a component name, by [`require_component_name`]
+/// *(0.12.0)*. Each refusal is [`TlsError::Params`], and the value is not
+/// repeated. The counts are checked first, so the cost is bounded by them.
+fn require_names(peers: &[PeerReport], waiting_for: &[String]) -> Result<(), TlsError> {
+    if peers.len() > MAX_PEERS {
+        return Err(TlsError::Params(format!(
+            "more than {MAX_PEERS} peers were given; a report holds at most {MAX_PEERS}"
+        )));
+    }
+    if waiting_for.len() > MAX_PEERS {
+        return Err(TlsError::Params(format!(
+            "the announcer status waits for {} peers, over the bound of {MAX_PEERS}",
+            waiting_for.len()
+        )));
+    }
+    for (i, p) in peers.iter().enumerate() {
+        require_name(&p.name, &format!("peer {i}: name"), 64)?;
+    }
+    for (i, name) in waiting_for.iter().enumerate() {
+        require_component_name(name, &format!("waiting_for {i}"))?;
+    }
+    Ok(())
 }
 
 impl Report {
@@ -227,12 +295,41 @@ impl Report {
     /// restore it or start over"; a broken trust chain, a certificate not
     /// valid yet, expired or in its last day, and a peer that does not answer
     /// take the headline before it *(0.12.0)*.
+    ///
+    /// Before anything is built, what the report is made from is checked
+    /// *(0.12.0)*: at most 1024 peers and at most 1024 names in the
+    /// `waiting_for` of `announcer_status`; each peer's `name` 1 to 64
+    /// characters without control characters, by
+    /// [`canonical::require_name`](crate::canonical::require_name); each
+    /// `current_fingerprint`, and each `next_fingerprint` that is there, 64
+    /// lowercase hex characters, by
+    /// [`canonical::require_fingerprint`](crate::canonical::require_fingerprint);
+    /// and each name in `waiting_for` a component name, by
+    /// [`canonical::require_component_name`](crate::canonical::require_component_name).
+    /// Anything outside its rule is [`TlsError::Params`], and the value is
+    /// not repeated. The rest of the announcer status is numbers and flags.
     pub fn collect(
         now: i64,
         material: &TlsMaterial,
         announcer_status: Option<&Status>,
         peers: Vec<PeerReport>,
-    ) -> Report {
+    ) -> Result<Report, TlsError> {
+        require_names(
+            &peers,
+            announcer_status
+                .map(|s| s.waiting_for.as_slice())
+                .unwrap_or(&[]),
+        )?;
+        for (i, p) in peers.iter().enumerate() {
+            require_fingerprint(
+                &p.current_fingerprint,
+                &format!("peer {i}: current_fingerprint"),
+            )?;
+            if let Some(next) = &p.next_fingerprint {
+                require_fingerprint(next, &format!("peer {i}: next_fingerprint"))?;
+            }
+        }
+
         let not_after = material.not_after();
         // Both dates are always there for loaded material. Were one missing,
         // the report would warn rather than reassure.
@@ -300,7 +397,7 @@ impl Report {
             .unwrap_or(false);
 
         let (level, headline) = if !broken.is_empty() {
-            (Level::Alert, broken_headline(&broken))
+            (Level::Alert, BROKEN.naming(&broken))
         } else if not_valid_yet {
             (
                 Level::Alert,
@@ -317,7 +414,7 @@ impl Report {
                 "certificate expires within a day — communication stops then".to_string(),
             )
         } else if !unreachable.is_empty() {
-            (Level::Alert, unreachable_headline(&unreachable))
+            (Level::Alert, UNREACHABLE.naming(&unreachable))
         } else if previous_key_missing {
             (
                 Level::Alert,
@@ -327,7 +424,7 @@ impl Report {
         } else if alarm {
             (
                 Level::Alert,
-                alarm_headline(
+                ALARM.naming(
                     rotation
                         .as_ref()
                         .map(|r| r.waiting_for.as_slice())
@@ -342,14 +439,14 @@ impl Report {
             (Level::Ok, "TLS ok".to_string())
         };
 
-        Report {
+        Ok(Report {
             version: crate::VERSION,
             level,
             headline,
             identity,
             rotation,
             peers,
-        }
+        })
     }
 
     /// The general view — what every logged-in user may see.
@@ -357,28 +454,21 @@ impl Report {
     /// The headline is the report's own, except where that one names peers: a
     /// broken trust chain, a peer that does not answer and a rotation alarm
     /// get a headline without the names *(0.12.0)*.
+    ///
+    /// Such a headline is recognised by its own fixed form alone: the text it
+    /// begins with (`trust chain broken to `, `no answer from `,
+    /// `rotation alarm: still waiting for `) and, for a broken trust chain, the
+    /// text it ends with (` — operator action required`). The peers and the
+    /// waiting list are not read, so a report changed after it was collected
+    /// cannot put a name into the general view, and the cost is bounded by
+    /// those fixed texts. Any other headline, one the program has set itself
+    /// included, is given as it stands: it is the program's own text
+    /// *(0.12.0)*.
     pub fn summary(&self) -> Summary {
-        let named = |state: PeerState| -> Vec<&str> {
-            self.peers
-                .iter()
-                .filter(|p| p.state == state)
-                .map(|p| p.name.as_str())
-                .collect()
-        };
-        let waiting_for = self
-            .rotation
-            .as_ref()
-            .map(|r| r.waiting_for.as_slice())
-            .unwrap_or(&[]);
-        let headline = if self.headline == broken_headline(&named(PeerState::Broken)) {
-            "trust chain broken — operator action required".to_string()
-        } else if self.headline == unreachable_headline(&named(PeerState::Unreachable)) {
-            "no answer from a peer".to_string()
-        } else if self.headline == alarm_headline(waiting_for) {
-            "rotation alarm: still waiting for a peer".to_string()
-        } else {
-            self.headline.clone()
-        };
+        let headline = NAMED_HEADLINES
+            .iter()
+            .find(|h| h.is_form_of(&self.headline))
+            .map_or_else(|| self.headline.clone(), |h| h.nameless.to_string());
         Summary {
             version: self.version,
             level: self.level,
