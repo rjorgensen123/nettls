@@ -460,22 +460,13 @@ impl Announcer {
         // never on disk in cleartext — up to 0.10 it went through a staging
         // directory, `.tmp-material`, where a crash could leave it.
         let (cert, key) = m.pem_pair()?;
-        // The PEM pair and the combined cleartext stay in locked memory until
-        // `lock` has produced the blob, apart from one buffer of the exact
-        // size of the combined cleartext, which is never reallocated and is
-        // wiped as it is moved into locked memory *(0.12.0)*. The layout is
-        // the one `load` splits: the chain, a newline, the key.
+        // The key PEM and the combined cleartext stay in locked memory until
+        // `lock` has produced the blob: the cleartext is built in place there,
+        // straight from the key where it lies *(0.12.0)*. The layout is the
+        // one `load` splits: the chain, a newline, the key.
         let path = dir.join(Self::LOCKED_FILE);
-        let combined = key.expose(|k| {
-            let len = cert.len().saturating_add(1).saturating_add(k.len());
-            let mut s = Zeroizing::new(Vec::new());
-            s.try_reserve_exact(len)
-                .map_err(|_| files::no_memory_to_write(&path, len))?;
-            s.extend_from_slice(&cert);
-            s.push(b'\n');
-            s.extend_from_slice(k);
-            crate::secret::hold(std::mem::take(&mut *s))
-        })?;
+        let combined =
+            key.expose(|k| crate::secret::joined("a private key", &[&cert, b"\n", k]))?;
         let locked = crate::lockbox::lock_secret(pw, &combined)?;
         files::write(
             &path,
@@ -624,27 +615,19 @@ impl Announcer {
     ) -> Result<(), TlsError> {
         let path = self.previous_path();
         let (fp, pkcs8) = previous;
-        // The key is serialized from where it lies in locked memory, into one
-        // buffer of the exact length of the JSON, counted first, so it is
-        // never reallocated; `from_vec` wipes it as it moves the JSON into a
-        // SecretBuf *(0.12.0)*. The bytes are the ones the file has always had.
+        // The key is serialized from where it lies in locked memory, straight
+        // into a locked buffer of the length of the JSON, counted first
+        // *(0.12.0)*. The bytes are the ones the file has always had.
         let secret = pkcs8.expose(|key| {
-            let on_disk = PreviousToDisk {
-                fingerprint: fp,
-                pkcs8: key,
-                current: Some(current),
-                rolled_at: Some(rolled_at),
-            };
-            let encode =
-                |e: serde_json::Error| TlsError::Encode(format!("the previous key as JSON: {e}"));
-            let mut count = ByteCount(0);
-            serde_json::to_writer(&mut count, &on_disk).map_err(encode)?;
-            let mut json = Zeroizing::new(Vec::new());
-            json.try_reserve_exact(count.0)
-                .map_err(|_| files::no_memory_to_write(&path, count.0))?;
-            serde_json::to_writer(&mut *json, &on_disk).map_err(encode)?;
-            krypto::SecretBuf::from_vec(std::mem::take(&mut *json))
-                .map_err(|e| TlsError::not_held("the previous key", e))
+            json_in_locked_memory(
+                "the previous key",
+                &PreviousToDisk {
+                    fingerprint: fp,
+                    pkcs8: key,
+                    current: Some(current),
+                    rolled_at: Some(rolled_at),
+                },
+            )
         })?;
 
         const WHAT: &str = "the previous-key file";
@@ -1351,6 +1334,44 @@ impl std::io::Write for ByteCount {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+/// `value` as JSON, written in place in locked memory *(0.12.0)*: its length
+/// is counted first, with [`ByteCount`], and the JSON is then written straight
+/// into a locked buffer of that length, which it must fill exactly. JSON that
+/// cannot be made, or that comes out shorter or longer than counted, is
+/// [`TlsError::Encode`], and what was written is wiped. A length over
+/// `krypto::MAX_DATA_BYTES` is [`TlsError::Params`], and memory that cannot be
+/// locked [`TlsError::LockedMemory`]. Every error names `what`.
+fn json_in_locked_memory<T: serde::Serialize>(
+    what: &str,
+    value: &T,
+) -> Result<krypto::SecretBuf, TlsError> {
+    let encode = |e: serde_json::Error| TlsError::Encode(format!("{what} as JSON: {e}"));
+    let mut count = ByteCount(0);
+    serde_json::to_writer(&mut count, value).map_err(encode)?;
+    let len = count.0;
+    crate::secret::build(what, len, |out| {
+        let mut rest: &mut [u8] = out;
+        // A slice that is full refuses the next write, and serde gives that
+        // as an I/O error: the JSON is longer than counted.
+        serde_json::to_writer(&mut rest, value).map_err(|e| {
+            if e.is_io() {
+                TlsError::Encode(format!(
+                    "{what} as JSON came out longer than the {len} bytes counted for it"
+                ))
+            } else {
+                encode(e)
+            }
+        })?;
+        if !rest.is_empty() {
+            return Err(TlsError::Encode(format!(
+                "{what} as JSON came out at {} bytes, shorter than the {len} counted for it",
+                len.saturating_sub(rest.len())
+            )));
+        }
+        Ok(())
+    })
 }
 
 /// The message [`pkcs8_reserved_once`] gives serde when the memory for the key
@@ -4478,9 +4499,9 @@ mod bound_tests {
 
     #[test]
     fn the_previous_key_file_is_written_byte_for_byte_as_it_always_was() {
-        // 0.12.0: the key is serialized from locked memory through one buffer
-        // of the exact size, and the bytes on disk are those the owned struct
-        // with a `Vec<u8>` gives.
+        // 0.12.0: the key is serialized from locked memory straight into a
+        // locked buffer, and the bytes on disk are those `serde_json::to_vec`
+        // gives for the owned struct with a `Vec<u8>`.
         #[derive(serde::Serialize)]
         struct AsBefore {
             fingerprint: String,
@@ -4513,6 +4534,97 @@ mod bound_tests {
         assert_eq!(&back.pkcs8[..], &before.pkcs8[..]);
         assert_eq!(back.current.as_deref(), Some(current.as_str()));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_locked_material_is_the_chain_a_newline_and_the_key() {
+        // 0.12.0: the cleartext built in place in locked memory is the
+        // concatenation `load` splits.
+        let d = scratch("locked-material-bytes");
+        let anchor = anchor();
+        announcer(&d, &anchor, Some("secret"))
+            .unwrap()
+            .save(&anchor, &d)
+            .unwrap();
+        let (cert, key) = anchor.pem_pair().unwrap();
+        let concatenated = key.expose(|k| [&cert[..], b"\n", k].concat());
+        let file = std::fs::read(d.join(Announcer::LOCKED_FILE)).unwrap();
+        let password = krypto::SecretString::from_string("secret".to_string()).unwrap();
+        crate::lockbox::unlock(&password, &file)
+            .unwrap()
+            .expose(|b| assert_eq!(b, &concatenated[..]));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A value whose JSON is a string of `first` letters the first time it is
+    /// serialized and of `second` letters after; `None` fails instead.
+    struct Changing {
+        first: Option<usize>,
+        second: Option<usize>,
+        calls: std::cell::Cell<u32>,
+    }
+
+    impl serde::Serialize for Changing {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            let call = self.calls.get();
+            self.calls.set(call + 1);
+            match if call == 0 { self.first } else { self.second } {
+                Some(n) => s.serialize_str(&"a".repeat(n)),
+                None => Err(serde::ser::Error::custom("the test value refuses")),
+            }
+        }
+    }
+
+    fn changing(first: Option<usize>, second: Option<usize>) -> Changing {
+        Changing {
+            first,
+            second,
+            calls: std::cell::Cell::new(0),
+        }
+    }
+
+    #[test]
+    fn json_longer_or_shorter_than_counted_is_encode() {
+        // 0.12.0: `"aaa"` is counted as 5 bytes; the JSON written in place is
+        // then 6 or 4.
+        for (second, text) in [
+            (
+                4,
+                "a test value as JSON came out longer than the 5 bytes counted for it",
+            ),
+            (
+                2,
+                "a test value as JSON came out at 4 bytes, shorter than the 5 counted for it",
+            ),
+        ] {
+            let err = json_in_locked_memory("a test value", &changing(Some(3), Some(second)))
+                .unwrap_err();
+            assert!(matches!(&err, TlsError::Encode(s) if s == text), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn an_error_while_the_json_is_written_in_place_comes_back_as_encode() {
+        // 0.12.0: the error is raised inside krypto's fill and keeps its class.
+        let err = json_in_locked_memory("a test value", &changing(Some(3), None)).unwrap_err();
+        assert!(matches!(&err, TlsError::Encode(_)), "{err:?}");
+        assert!(
+            err.to_string()
+                .contains("a test value as JSON: the test value refuses"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn json_over_kryptos_limit_is_params() {
+        // 0.12.0: refused by krypto before any memory is locked.
+        let large = "a".repeat(krypto::MAX_DATA_BYTES);
+        let err = json_in_locked_memory("a test value", &large).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(
+            err.to_string().contains("a test value was not accepted"),
+            "{err}"
+        );
     }
 
     #[cfg(unix)]

@@ -8,11 +8,13 @@
 //! [`Pending`]), the anchor handed to the consumer ([`TlsMaterial::anchor_pkcs8`]),
 //! the PEM read from disk, the PEM unlocked from `material.locked`, whose
 //! chain and key are parsed where they lie *(0.12.0)*, and the PEM written to
-//! disk. What the announcer locks, and the previous-key file, are built in one
-//! buffer of their exact size, never reallocated, which `SecretBuf::from_vec`
-//! wipes as it takes it over, and they are sealed or written from locked
-//! memory; the previous key read back from `previous-key.json` goes into one
-//! buffer reserved once at that file's bound, and is wiped *(0.12.0)*.
+//! disk. What the announcer locks, and the previous-key file, are built in
+//! place in locked memory, and sealed or written from there *(0.12.0)*. The
+//! key material that opens an envelope in nettls' own earlier form, the shared
+//! secret followed by the two public keys, is built in place in locked memory
+//! too *(0.12.0)*. The previous key read back from `previous-key.json` goes
+//! into one buffer reserved once at that file's bound, and is wiped
+//! *(0.12.0)*.
 //!
 //! **The honest limit.** Five places hold key material outside our fence, and
 //! no amount of wrapping here changes that:
@@ -44,11 +46,6 @@
 //!   the stack afterwards, as it does after its HPKE operations, which call the
 //!   same key agreement inside them.
 //!
-//! One intermediate is an ordinary buffer *(0.12.0)*: opening an envelope in
-//! nettls' own earlier form, the key material, the shared secret followed by
-//! the two public keys, is built in one buffer of its exact size, never
-//! reallocated, which `SecretBuf::from_vec` wipes as it takes it over.
-//!
 //! Anything short-lived we cannot put in a `SecretBuf` (PEM handed in by the
 //! consumer) is a `Zeroizing<Vec<u8>>` — guaranteed wipe, no lock. The PKCS#8
 //! built from a SEC1 key has no such intermediate *(0.12.0)*: the scalar goes
@@ -60,9 +57,10 @@
 //! carried under `forbid(unsafe_code)`, is gone: `zeroize` does the same job
 //! with a guarantee, and without `unsafe` in this crate.
 //!
-//! `SecretBuf::from_vec` fails if the memory cannot be locked
-//! (`RLIMIT_MEMLOCK`), or *(0.12.0)* if the content is over krypto's size
-//! limit, `krypto::MAX_DATA_BYTES`. Both are hard errors here, never a silent
+//! `SecretBuf::from_vec`, and *(0.12.0)* `SecretBuf::fill_with` where a secret
+//! is built in place, fail if the memory cannot be locked (`RLIMIT_MEMLOCK`),
+//! or *(0.12.0)* if the content is over krypto's size limit,
+//! `krypto::MAX_DATA_BYTES`. Both are hard errors here, never a silent
 //! fallback to ordinary memory — the same rule krypto itself follows.
 //!
 //! [`OwnMaterial`]: crate::announcer::OwnMaterial
@@ -81,7 +79,143 @@ pub(crate) fn hold(v: Vec<u8>) -> Result<SecretBuf, TlsError> {
 }
 
 /// A second locked copy. `SecretBuf` is deliberately not `Clone`; this is the
-/// one place the crate copies a key, and it copies it into another lock.
+/// one place the crate copies a key, and it copies it into another lock,
+/// built in place from the locked source *(0.12.0)*.
 pub(crate) fn copy(s: &SecretBuf) -> Result<SecretBuf, TlsError> {
-    s.expose(|b| hold(b.to_vec()))
+    s.expose(|b| joined("a private key", &[b]))
+}
+
+/// Builds a secret of `len` bytes in place in locked memory: krypto hands
+/// `fill` the locked buffer, all zeros, and `fill` writes the secret straight
+/// into it *(0.12.0)*. An error `fill` returns is returned as it is, and
+/// krypto wipes what was written. A `len` over `krypto::MAX_DATA_BYTES` is
+/// [`TlsError::Params`], and memory that cannot be locked
+/// [`TlsError::LockedMemory`], both naming `what`; `fill` does not run then.
+/// Nor does it when krypto hands a buffer of another length than `len`, which
+/// is refused by [`exact_len`].
+pub(crate) fn build(
+    what: &str,
+    len: usize,
+    fill: impl FnOnce(&mut [u8]) -> Result<(), TlsError>,
+) -> Result<SecretBuf, TlsError> {
+    // krypto's `fill` answers with krypto's error type, so a nettls error is
+    // kept beside it and comes back in its own class.
+    let mut failed = None;
+    let built = SecretBuf::fill_with(len, |out| {
+        exact_len(what, len, out.len())
+            .and_then(|()| fill(out))
+            .map_err(|e| {
+                failed = Some(e);
+                krypto::Error::Format(format!("{what} could not be built"))
+            })
+    });
+    match failed {
+        Some(e) => Err(e),
+        None => built.map_err(|e| TlsError::not_held(what, e)),
+    }
+}
+
+/// Refuses a locked buffer of `given` bytes where `len` were asked for, before
+/// anything is written into it *(0.12.0)*. krypto documents a buffer of
+/// exactly the length asked for. Another length is [`TlsError::LockedMemory`],
+/// the class of every other failure to get the locked buffer that was asked
+/// for.
+fn exact_len(what: &str, len: usize, given: usize) -> Result<(), TlsError> {
+    if given == len {
+        return Ok(());
+    }
+    Err(TlsError::LockedMemory(format!(
+        "{what} (krypto gave a locked buffer of {given} bytes for the {len} asked for)"
+    )))
+}
+
+/// `parts` one after the other, as one secret built in place by [`build`]
+/// *(0.12.0)*. Its length is the sum of theirs, known before the buffer is
+/// made; a sum a `usize` cannot hold is [`TlsError::Params`], as a length over
+/// krypto's size limit is.
+pub(crate) fn joined(what: &str, parts: &[&[u8]]) -> Result<SecretBuf, TlsError> {
+    let len = parts
+        .iter()
+        .try_fold(0usize, |sum, part| sum.checked_add(part.len()))
+        .ok_or_else(|| {
+            TlsError::Params(format!(
+                "{what} was not accepted: the lengths of its parts add up to more than a usize holds"
+            ))
+        })?;
+    build(what, len, |out| {
+        // `out` is `len` bytes, the sum of the parts, as `build` has checked,
+        // so every byte of it is written once.
+        for (to, from) in out
+            .iter_mut()
+            .zip(parts.iter().flat_map(|part| part.iter()))
+        {
+            *to = *from;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_holds_the_same_bytes() {
+        let bytes: Vec<u8> = (0u8..138).collect();
+        let key = SecretBuf::from_vec(bytes.clone()).unwrap();
+        let second = copy(&key).unwrap();
+        second.expose(|b| assert_eq!(b, &bytes[..]));
+    }
+
+    #[test]
+    fn a_locked_buffer_of_another_length_than_asked_for_is_refused() {
+        // krypto hands `build` exactly the length asked for, so the check is
+        // called with another length here.
+        assert!(exact_len("a test secret", 4, 4).is_ok());
+        let err = exact_len("a test secret", 4, 5).unwrap_err();
+        assert!(
+            matches!(&err, TlsError::LockedMemory(s)
+                if s == "a test secret (krypto gave a locked buffer of 5 bytes for the 4 asked for)"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn joined_holds_the_parts_one_after_the_other() {
+        let secret = joined("a test secret", &[b"chain", b"", b"\n", b"key"]).unwrap();
+        secret.expose(|b| assert_eq!(b, b"chain\nkey"));
+        assert!(joined("a test secret", &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_error_from_the_fill_comes_back_in_its_own_class() {
+        let err = build("a test secret", 4, |out| {
+            out.fill(9);
+            Err(TlsError::Encode("the test value".into()))
+        })
+        .unwrap_err();
+        assert!(
+            matches!(&err, TlsError::Encode(s) if s == "the test value"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_secret_over_kryptos_limit_is_params_and_the_fill_does_not_run() {
+        let large = vec![0u8; krypto::MAX_DATA_BYTES];
+        let err = joined("a test secret", &[&large, b"x"]).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(
+            err.to_string().contains("a test secret was not accepted"),
+            "{err}"
+        );
+        let mut ran = false;
+        let err = build("a test secret", krypto::MAX_DATA_BYTES + 1, |_| {
+            ran = true;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(!ran, "the fill ran for a length over the limit");
+    }
 }

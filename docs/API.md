@@ -268,10 +268,9 @@ Any other key, an RSA PRIVATE KEY, is `Sign`.
 `OwnMaterial`/`Pending`, the anchor above, PEM read from or written to disk — is a `SecretBuf`.
 Short-lived buffers that cannot be (the key PEM handed in via `CertSource::pem`, the base64 inside
 `pem::encode`, a leftover `key.tmp` as it is read back) are `zeroize::Zeroizing` — guaranteed
-wipe, no lock. What the announcer locks, and the previous-key file it writes, are built in one
-buffer of their exact size, never reallocated, which is wiped as its content is moved into locked
-memory; the previous key read back from `previous-key.json` goes into one buffer reserved once
-at that file's bound of 1 MiB, and is wiped *(0.12.0)*. What nettls does not wipe:
+wipe, no lock. What the announcer locks, and the previous-key file it writes, are built in place
+in locked memory; the previous key read back from `previous-key.json` goes into one buffer
+reserved once at that file's bound of 1 MiB, and is wiped *(0.12.0)*. What nettls does not wipe:
 
 - The digits `serde_json` formats or reads for each byte of the previous key, on its stack, as
   the key is written to JSON and read back from it, with or without a password. The buffers
@@ -289,9 +288,10 @@ at that file's bound of 1 MiB, and is wiped *(0.12.0)*. What nettls does not wip
 **The honest limit:** `TlsMaterial` keeps the
 key as rustls' `PrivateKeyDer` (wrapped in `Zeroizing`, ordinary heap), and rustls holds
 its own parsed copy for as long as a `ServerConfig` lives; rcgen holds the fresh key pair
-during generation. Neither can be locked from here. `SecretBuf::from_vec` failing (`mlock`,
-`RLIMIT_MEMLOCK`, or *(0.12.0)* content over krypto's size limit, `krypto::MAX_DATA_BYTES`) is a
-hard error — never a silent fallback to ordinary memory.
+during generation. Neither can be locked from here. `SecretBuf::from_vec`, or *(0.12.0)*
+`SecretBuf::fill_with` where a secret is built in place, failing (`mlock`, `RLIMIT_MEMLOCK`, or
+*(0.12.0)* content over krypto's size limit, `krypto::MAX_DATA_BYTES`) is a hard error — never a
+silent fallback to ordinary memory.
 
 ---
 

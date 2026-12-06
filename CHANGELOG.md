@@ -539,6 +539,16 @@ types must depend on the same version. Nothing new in it is used yet, and no
 format, limit or error of krypto that nettls rests on has changed: files,
 envelopes and messages written with krypto 0.10.0-rc2 are read as before.
 
+### Changed — four secrets are built in place in locked memory *(2026-12-06)*
+
+With `SecretBuf::fill_with`, which krypto has from 0.10.0-rc3, the copy of a
+key at a switch, the cleartext an `Announcer` locks with its password, the
+JSON of its previous-key file and the key material of an envelope in the
+earlier form are built in locked memory, where they were assembled in an
+ordinary buffer and then moved there. What is written to disk is the same
+bytes as before. The `Io` error for a buffer that could not be reserved for
+the two announcer files is gone with that buffer.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

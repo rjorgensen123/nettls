@@ -348,8 +348,7 @@ fn open_earlier(key: &RecipientKey, envelope: &[u8]) -> Result<SecretBuf, TlsErr
 /// keys keeps a swapped sender key from deriving another key than the one
 /// sealed with.
 ///
-/// The key material is built in one buffer of its exact size, never
-/// reallocated, which `SecretBuf::from_vec` wipes as it takes it over. Key
+/// The key material is built in place in locked memory *(0.12.0)*. Key
 /// material that cannot be held in locked memory is
 /// [`TlsError::LockedMemory`]; a derivation krypto refuses is
 /// [`TlsError::Envelope`].
@@ -358,15 +357,8 @@ fn earlier_key(
     sender: &[u8],
     recipient: &[u8],
 ) -> Result<krypto::DerivedKey, TlsError> {
-    let material = shared.expose(|s| {
-        let mut v = Vec::with_capacity(s.len() + sender.len() + recipient.len());
-        v.extend_from_slice(s);
-        v.extend_from_slice(sender);
-        v.extend_from_slice(recipient);
-        v
-    });
     let material =
-        SecretBuf::from_vec(material).map_err(|e| TlsError::not_held("the key material", e))?;
+        shared.expose(|s| crate::secret::joined("the key material", &[s, sender, recipient]))?;
     let root = krypto::MasterKey::from_bytes(material)
         .map_err(|e| TlsError::Envelope(format!("could not build the key root: {e}")))?;
     root.derive(EARLIER_INFO, sender)
