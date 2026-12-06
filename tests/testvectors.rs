@@ -173,6 +173,8 @@ fn build() -> BTreeMap<String, Vector> {
         canonical::pairsecret_v1("service", "gateway", FP_A, FP_B, 1_700_000_000).unwrap(),
     );
 
+    // `algsupport_v1` is deprecated with the support statement; its bytes stay fixed by the vector.
+    #[allow(deprecated)]
     add(
         "algsupport-01-python-bridge",
         "signed AEAD support statement — the Python bridge case: a party that only supports aes256gcm declares it (0.8.2)",

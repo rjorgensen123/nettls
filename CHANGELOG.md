@@ -575,6 +575,14 @@ three policies to hand to `server_config_with`: `Strict`, `Normal` or `Legacy`.
 `docs/Usage.md` lists what each allows. The default between two nettls ends is
 unchanged, and `TransportPolicy::exactly` still states any other list.
 
+### ⚠ Deprecated — the signed support statement is retired *(2026-12-06)*
+
+nettls does not negotiate an algorithm between its ends: the program chooses it.
+`capability::SupportStatement::signed`, `verify` and `capability::choose` return
+`TlsError::Negotiation` (`NegotiationError` in Python), whose message carries no
+prefix, and are marked deprecated with the module and its helpers. No code is
+removed.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

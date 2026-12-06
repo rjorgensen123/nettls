@@ -57,6 +57,10 @@ pub const KEYCHANGE_V1: &str = "nettls-keychange/v1";
 pub const PAIRSECRET_V1: &str = "nettls-pairsecret/v1";
 
 /// Canonical prefix for the signed AEAD support statement (additive, 0.8.2).
+/// Deprecated with the support statement *(0.12.0)*; its value is unchanged.
+#[deprecated(
+    note = "the signed support statement is retired and will be removed; nettls does not negotiate an algorithm between its ends, so choose the algorithm in the program"
+)]
 pub const ALGSUPPORT_V1: &str = "nettls-algsupport/v1";
 
 /// A 64-character hex fingerprint, without a `sha256:` prefix.
@@ -204,9 +208,8 @@ pub(crate) const MAX_ALG_TOKENS: usize = 3;
 /// *(0.12.0)*.
 pub(crate) const MAX_ALG_TOKEN_LEN: usize = 9;
 
-/// The signed AEAD support statement (0.8.2) — the authenticated basis for
-/// algorithm fallback. Only the party that does NOT support an algorithm can
-/// authorize a downgrade, and only with its signature over this string.
+/// The signed AEAD support statement (0.8.2) — the string its signature
+/// covers.
 ///
 /// ```text
 /// nettls-algsupport/v1
@@ -218,7 +221,13 @@ pub(crate) const MAX_ALG_TOKEN_LEN: usize = 9;
 /// The token list is validated fail-closed: unknown tokens, duplicates, an
 /// empty list or a non-canonical order are rejected — two spellings of the
 /// same support set must not exist. A token over 9 bytes is refused by its
-/// length, without being shown *(0.12.0)*.
+/// length, without being shown *(0.12.0)*. Deprecated with the support
+/// statement *(0.12.0)*; its bytes are unchanged.
+#[deprecated(
+    note = "the signed support statement is retired and will be removed; nettls does not negotiate an algorithm between its ends, so choose the algorithm in the program"
+)]
+// `ALGSUPPORT_V1` is deprecated with this function.
+#[allow(deprecated)]
 pub fn algsupport_v1(component: &str, algs: &str, timestamp: i64) -> Result<Vec<u8>, TlsError> {
     require_component_name(component, "component")?;
     const ORDER: [&str; MAX_ALG_TOKENS] = ["aegis256", "xchacha20", "aes256gcm"];

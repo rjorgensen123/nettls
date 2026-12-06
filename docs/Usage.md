@@ -255,10 +255,10 @@ party's messages can be forged by whoever can forge Ed25519, which a quantum com
 marks Ed25519 as on the way out, so the earlier form is read for as long as krypto has it. A receipt
 is about 7 KB of JSON. krypto states that signing runs on a thread with a stack of 320 KiB in an
 optimised build and 576 KiB in a debug build, as it measured them on x86-64 Linux. The
-announcement and the support statement are signed with ECDSA P-256, with the certificate's key,
-and the TLS handshake with the certificate's key, which is ECDSA P-256 for the certificates nettls
-makes; ECDSA P-256 does not hold against a quantum computer. An approval is verified, and checked
-against the certificate, before the trust is built, as [Step 3](#step-3--the-client-side) shows.
+announcement is signed with ECDSA P-256, with the certificate's key, and the TLS handshake with
+the certificate's key, which is ECDSA P-256 for the certificates nettls makes; ECDSA P-256 does not
+hold against a quantum computer. An approval is verified, and checked against the certificate,
+before the trust is built, as [Step 3](#step-3--the-client-side) shows.
 
 **Moving a peer to a new key** *(0.12.0)*. Hand out the new public key, as the first one was handed
 out; or, by choice, take a key change from the peer (`keychange`), in which its old key vouches for

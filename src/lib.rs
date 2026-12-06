@@ -128,6 +128,9 @@ pub mod announcement;
 pub mod announcer;
 pub mod approval;
 pub mod canonical;
+#[deprecated(
+    note = "the signed support statement is retired and will be removed; nettls does not negotiate an algorithm between its ends, so choose the algorithm in the program"
+)]
 pub mod capability;
 pub mod envelope;
 pub mod error;

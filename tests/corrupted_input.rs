@@ -13,12 +13,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
 
-use krypto::{Alg, SecretBuf, SecretString};
+use krypto::{SecretBuf, SecretString};
 use nettls::announcement::{self as ann, Announcement, AnnouncementJson, Handled, HandledJson};
 use nettls::announcement::{IdentityJson, Receipt, ReceiptJson};
 use nettls::announcer::{Announcer, Mode, OwnMaterial, PENDING_FILE, Schedule};
 use nettls::approval::{Approval, ApprovalJson};
-use nettls::capability::SupportStatement;
 use nettls::envelope::{self, RecipientKey};
 use nettls::generations::Generation;
 use nettls::signature::from_hex;
@@ -204,7 +203,7 @@ fn a_corrupted_approval_never_panics() {
 }
 
 #[test]
-fn a_corrupted_identity_or_support_statement_never_panics() {
+fn a_corrupted_identity_never_panics() {
     let b = baseline();
     let pem = field(&b, "curr_cert_pem");
     let fp = format!("sha256:{}", ann::fingerprint_from_pem(pem).unwrap());
@@ -212,18 +211,9 @@ fn a_corrupted_identity_or_support_statement_never_panics() {
     let k = baseline_announcement(&b);
     let identity = IdentityJson::new(fp, pem, date, Mode::Rolling, 1, Some(&k)).unwrap();
     let identity_text = serde_json::to_vec(&identity).unwrap();
-    let m = self_signed();
-    let (der, pkcs8) = (m.cert_chain()[0].as_ref(), m.anchor_pkcs8().unwrap());
-    let algs = [Alg::Aegis256, Alg::Aes256Gcm];
-    let statement = SupportStatement::signed("service", &algs, 1, &pkcs8).unwrap();
-    let statement_text = serde_json::to_vec(&statement).unwrap();
-    let identities = feed_all("identity", &identity_text, ITERATIONS, |t| {
+    no_panics(feed_all("identity", &identity_text, ITERATIONS, |t| {
         json::<IdentityJson>(t).is_some()
-    });
-    let statements = feed_all("support statement", &statement_text, ITERATIONS, |t| {
-        json::<SupportStatement>(t).is_some_and(|s| s.verify("service", der).is_ok())
-    });
-    no_panics([identities, statements].concat());
+    }));
 }
 
 #[test]

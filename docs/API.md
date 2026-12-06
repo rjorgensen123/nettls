@@ -38,7 +38,7 @@ it is breaking regardless of semver:**
 
 | What | Value |
 |---|---|
-| Canonical prefixes | `nettls-approve/v2` *(0.12.0)* · `nettls-rotate/v2` · `nettls-rotate-ack/v3` *(0.12.0)* · `nettls-pairsecret/v1` · `nettls-algsupport/v1` *(additive, 0.8.2)* · `nettls-rotate-handled/v2` *(0.12.0)* · `nettls-keychange/v1` *(0.12.0)*. The approval, the receipt and the handled message are signed with ML-DSA-65 with Ed25519, krypto's hybrid signature, under their prefix as the context. Their earlier versions, `nettls-approve/v1`, `nettls-rotate-ack/v2` and `nettls-rotate-handled/v1`, are signed with Ed25519 alone over the canonical bytes, with no context; they are read, verified with an Ed25519 key the program holds for the sender, and written only by choice *(0.12.0)* |
+| Canonical prefixes | `nettls-approve/v2` *(0.12.0)* · `nettls-rotate/v2` · `nettls-rotate-ack/v3` *(0.12.0)* · `nettls-pairsecret/v1` · `nettls-algsupport/v1` *(additive, 0.8.2)*, deprecated *(0.12.0)* · `nettls-rotate-handled/v2` *(0.12.0)* · `nettls-keychange/v1` *(0.12.0)*. The approval, the receipt and the handled message are signed with ML-DSA-65 with Ed25519, krypto's hybrid signature, under their prefix as the context. Their earlier versions, `nettls-approve/v1`, `nettls-rotate-ack/v2` and `nettls-rotate-handled/v1`, are signed with Ed25519 alone over the canonical bytes, with no context; they are read, verified with an Ed25519 key the program holds for the sender, and written only by choice *(0.12.0)* |
 | Canonical form | UTF-8, LF between lines, **no** trailing LF; `prev` serializes as `-` when absent |
 | JSON field names | all English: `approved_by`, `timestamp`, `mode`, `announcement`, …; a key the type does not know is refused when the JSON is read *(0.12.0)* |
 | Mode values | `"pinning"` and `"rolling"` |
@@ -94,7 +94,7 @@ capital letters `A`–`Z`, digits and single spaces, with no space first or last
 |---|---|
 | `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` | `CertOrigin`, `Received`, `Drift`, `SignatureKind` and `KeyOwner` *(0.12.0)*; `Rejection` with `Display` *(0.12.0)*; `Expiry` with `Default`; `TransportCipher`, `TransportVersion`, `TransportGroup` and `BrowserSupport` *(0.12.0)* with `Hash`; `Level`, `PeerState` with `Serialize`; `Mode` with `Serialize`, `Deserialize` and `Display` (`pinning`, `rolling`) |
 | `Debug`, `Clone`, `PartialEq`, `Eq` | `Generations`, `TransportPolicy` (with `Default`), `Announcement`, `Receipt`, `Handled`, `Approval`, `KeyChange` *(0.12.0)*, `Recognition`, `ChainState`, `Status`, `ModeCheck`, `Deviation`, `FallToMode1`, `OwnTrio` |
-| `Debug`, `Clone`, `Serialize`, `Deserialize` | `AnnouncementJson`, `ReceiptJson`, `HandledJson`, `ApprovalJson`, `KeyChangeJson` *(0.12.0)*, `IdentityJson`, `SupportStatement` |
+| `Debug`, `Clone`, `Serialize`, `Deserialize` | `AnnouncementJson`, `ReceiptJson`, `HandledJson`, `ApprovalJson`, `KeyChangeJson` *(0.12.0)*, `IdentityJson`, `SupportStatement` (deprecated *(0.12.0)*) |
 | `Debug`, `Clone`, `Serialize` | `PeerReport`, `IdentityReport`, `RotationReport`, `Report`, `Summary` |
 | `Debug`, `Clone` | `SelfSignedParams` (with `Default`), `Schedule`, `ClockDrift` (with `Default`), `RotatingResolver` (a clone shares the state) |
 | `Clone`, `PartialEq`, `Eq`; `Debug` shows the first 16 hex digits of the fingerprint | `Generation` |
@@ -555,14 +555,13 @@ not exactly one CERTIFICATE block with `Pem`, and PEM over `MAX_CERT_PEM_LEN` wi
 *(0.12.0)*.
 
 A certificate given as DER is at most 1 MiB wherever nettls parses it *(0.12.0)*:
-`Generation::from_der`, `p256_public_key` and `verify_p256`, and the verify calls that read a key
+`Generation::from_der`, `p256_public_key` and `verify_p256`, and the verify call that reads a key
 from a certificate with them, `Announcement::verify` (the receiver's certificates, also through
-`Recognition::verify` and `Context`) and `SupportStatement::verify` (the signer's certificate).
-More is `Params`, refused before it is parsed. `Announcement::verify` compares the receiver's
-fingerprints before it reads a key, and refuses a certificate of the receiver's over 1 MiB with
-`Params` before it hashes it, naming `curr_cert_der` or `prev_cert_der` *(0.12.0)*;
-`SupportStatement::verify` gives every failure of its signature check as `ProofInvalid`, the
-bound's text included.
+`Recognition::verify` and `Context`). More is `Params`, refused before it is parsed.
+`Announcement::verify` compares the receiver's fingerprints before it reads a key, and refuses a
+certificate of the receiver's over 1 MiB with `Params` before it hashes it, naming `curr_cert_der`
+or `prev_cert_der` *(0.12.0)*. The deprecated `SupportStatement::verify` reads no certificate: it
+returns `Negotiation` *(0.12.0)*.
 
 ### `Generations` — the state for ONE peer
 
@@ -1453,50 +1452,47 @@ the rest of the text alike. `<peer>` is shown as `Status::message` shows a name 
 
 ---
 
-## `capability` — the signed AEAD support statement *(new in 0.8.2)*
+## `capability` — the signed AEAD support statement *(new in 0.8.2)*, deprecated *(0.12.0)*
 
-The decided pattern: **the best algorithm (AEGIS-256) is the default; fallback is an explicit,
-authenticated exception; falling back to nothing does not exist.** `lockbox` already defaults to
-AEGIS-256 with `lock_with` for an explicit per-call choice — this module is the authenticated basis
-for choosing. The envelope has no AEAD choice: it is AES-256-GCM, the only AEAD of krypto's HPKE
-*(0.12.0)*.
+The module is deprecated, and so are `canonical::algsupport_v1` and `canonical::ALGSUPPORT_V1`
+*(0.12.0)*. It let one party declare, in a statement signed with its TLS anchor, which AEAD
+algorithms it supports, and `choose` fell back to the best algorithm the peer declared. nettls
+does not negotiate an algorithm between its ends: a program that uses nettls controls all of them
+and chooses the algorithm in its own code, for example with `lockbox::lock_with`, which takes it
+per call (`lockbox::lock` uses AEGIS-256). The envelope has no AEAD choice: it is AES-256-GCM, the
+only AEAD of krypto's HPKE *(0.12.0)*.
 
 ```rust
-pub const ALGSUPPORT_V1: &str = "nettls-algsupport/v1";        // in `canonical`
-pub fn algsupport_v1(component: &str, algs: &str, timestamp: i64) -> Result<Vec<u8>, TlsError>;  // in `canonical`
+#[deprecated] pub const ALGSUPPORT_V1: &str = "nettls-algsupport/v1";        // in `canonical` (0.12.0)
+#[deprecated] pub fn algsupport_v1(component: &str, algs: &str, timestamp: i64) -> Result<Vec<u8>, TlsError>;  // in `canonical` (0.12.0)
 
-pub fn alg_token(alg: Alg) -> &'static str;                    // krypto-cli's vocabulary
-pub fn alg_from_token(token: &str) -> Result<Alg, TlsError>;   // fail-closed: the three tokens, case-sensitive; else Params
+#[deprecated] pub fn alg_token(alg: Alg) -> &'static str;                    // krypto-cli's vocabulary (0.12.0)
+#[deprecated] pub fn alg_from_token(token: &str) -> Result<Alg, TlsError>;   // fail-closed: the three tokens, case-sensitive; else Params (0.12.0)
         // a token over 9 bytes is refused by its length and not shown, here and in algsupport_v1 (0.12.0)
 
-pub struct SupportStatement { pub component: String, pub supported: Vec<String>, pub timestamp: i64, pub signature: String }
+#[deprecated] pub struct SupportStatement { pub component: String, pub supported: Vec<String>, pub timestamp: i64, pub signature: String }  // (0.12.0)
 impl SupportStatement {
-    pub fn signed(component: &str, supported: &[Alg], timestamp: i64, anchor_pkcs8: &krypto::SecretBuf) -> Result<Self, TlsError>;
-        // an empty list, an algorithm twice or a component name that breaks the rule → Params; the order is normalised
-    pub fn verify(&self, expected_component: &str, signer_cert_der: &[u8]) -> Result<Vec<Alg>, TlsError>;
-        // expected_component (0.12.0)
-        // first: expected_component by the component-name rule → Params, then component → Proof, not shown (0.12.0)
-        // then the comparison → ProofInvalid; then supported over 3 entries, or an entry over 9 bytes
-        // → Proof, not shown (0.12.0)
-        // then: a token list or component that breaks the rules → Proof (0.12.0), a signature that is empty or not lowercase hex,
-        // or over 144 hex characters, refused before it is decoded (0.12.0) → Proof,
-        // anything from the signature check, the certificate included → ProofInvalid
+    #[deprecated] pub fn signed(component: &str, supported: &[Alg], timestamp: i64, anchor_pkcs8: &krypto::SecretBuf) -> Result<Self, TlsError>;  // always Negotiation (0.12.0)
+    #[deprecated] pub fn verify(&self, expected_component: &str, signer_cert_der: &[u8]) -> Result<Vec<Alg>, TlsError>;  // always Negotiation (0.12.0)
 }
 
-pub fn choose(requested: Alg, verified_supported: Option<&[Alg]>) -> Result<Alg, TlsError>;
+#[deprecated] pub fn choose(requested: Alg, verified_supported: Option<&[Alg]>) -> Result<Alg, TlsError>;  // always Negotiation (0.12.0)
 ```
 
-- **Only the party that does NOT support an algorithm can authorize a downgrade** — with its
-  P-256 anchor signature over the canonical statement (fixed token order; unknown tokens,
-  duplicates and reordering are rejected — one spelling per support set).
-- **`choose` is the rule:** no statement → the requested stands; a verified statement without
-  it → the best the peer declared, by the fixed preference order (aegis256 · xchacha20 ·
-  aes256gcm); nothing acceptable → `TlsError::Negotiation` — **the connection fails, never
-  silently weaker**. An unverifiable statement authorizes nothing, nor does one from another
-  component than `expected_component` *(0.12.0)*.
-- From Python it is the same module, `nettls_py.capability` *(0.11.0)*. The
-  `algsupport-01-python-bridge` vector fixes the canonical bytes.
-- `SupportStatement` is `Serialize` and `Deserialize`; its field names are the JSON names.
+- **`signed`, `verify` and `choose` return `TlsError::Negotiation`** before they look at their
+  arguments *(0.12.0)*, all three with the same message, which is the text alone, without a
+  prefix: `nettls does not negotiate an algorithm between its ends, and the program chooses the
+  algorithm in its own code; the signed support statement is retired, and its calls will be
+  removed`. They will be removed with the module.
+- **`alg_token`, `alg_from_token` and `algsupport_v1` answer as before**; the
+  `algsupport-01-python-bridge` vector still fixes the canonical bytes.
+- `SupportStatement` is `Serialize` and `Deserialize`; its field names are the JSON names, and a
+  key the type does not know is refused when the JSON is read *(0.12.0)*.
+- From Python it is the same module, `nettls_py.capability` *(0.11.0)*: `SupportStatement.signed`,
+  `SupportStatement.verify` and `choose` raise `NegotiationError` with the same text, and the
+  docstrings of the class and of the functions say they are deprecated *(0.12.0)*.
+  `SupportStatement.signed` takes the key into locked memory first: a key over krypto's size
+  limit raises `ParamsError` before that, and one that cannot be held there `LockedMemoryError`.
 
 ## `status` — the About contribution *(new in 0.8.2)*
 
@@ -1626,10 +1622,10 @@ signature of the approval, the receipt and the handled message is `krypto::sign:
 P-256 is `krypto::sign::ecdsa_p256_*`. nettls has no public function of its own for the hybrid: the
 messages sign and verify with it, and a caller makes its key with krypto. The earlier form of the
 approval, the receipt and the handled message, and the old key of a key change, use Ed25519 alone,
-`krypto::sign::ed25519_*`, which krypto marks as on the way out *(0.12.0)*. The announcement and the
-support statement are signed with ECDSA P-256, with the certificate's key, and the TLS handshake
-with the certificate's key, which is ECDSA P-256 for the certificates nettls makes; ECDSA P-256
-does not hold against a quantum computer *(0.12.0)*. What remains here is the §6 domain:
+`krypto::sign::ed25519_*`, which krypto marks as on the way out *(0.12.0)*. The announcement is
+signed with ECDSA P-256, with the certificate's key, and the TLS handshake with the certificate's
+key, which is ECDSA P-256 for the certificates nettls makes; ECDSA P-256 does not hold against a
+quantum computer *(0.12.0)*. What remains here is the §6 domain:
 
 ```rust
 #[non_exhaustive]
@@ -1732,7 +1728,7 @@ certificate twice *(0.12.0)*.
 
 **Time.** nettls does not judge the age of a message. `timestamp` and `sent_at` are the sender's own
 clock, signed with the message, and are there for logs and for the caller. No `verify` compares them
-with a clock, so a signed approval or support statement does not grow too old by itself. A caller
+with a clock, so a signed approval does not grow too old by itself. A caller
 that wants a rule about freshness reads the field and applies its own.
 
 An announcement and a receipt are bound to state instead: the announcement must fit the certificates
@@ -1742,14 +1738,13 @@ is bound as the receipt is *(0.12.0)*.
 **Names** *(0.12.0)*. Every `verify` takes the name of the counterpart the caller expects, as its
 first argument (`Recognition::verify` in `Context::peer`), and refuses a message about another:
 the approval's `peer`, the announcement's `announcer`, the receipt's and the handled message's
-`acker`, the support statement's `component`. A genuine message for one peer says nothing about
-another. The names are compared exactly as they are, and the refusal is `TlsError::ProofInvalid`,
-naming both. Before it is compared, the expected name must be a component name, by
-`require_component_name`; one outside the rule is `Params`, and the name is not shown (the text
-names the one character outside `[a-z0-9-]` when that is what broke the rule).
-`SupportStatement::verify` holds the statement's `component`, a name it reads, to the same rule
-before it compares or shows it; one outside the rule is `Proof`. `Generations::receive` and
-`Trust::receive` take the name after the announcement and pass it on.
+`acker`. A genuine message for one peer says nothing about another. The names are compared exactly
+as they are, and the refusal is `TlsError::ProofInvalid`, naming both. Before it is compared, the
+expected name must be a component name, by `require_component_name`; one outside the rule is
+`Params`, and the name is not shown (the text names the one character outside `[a-z0-9-]` when
+that is what broke the rule). The deprecated `SupportStatement::verify` compares no name: it
+returns `Negotiation` *(0.12.0)*. `Generations::receive` and `Trust::receive` take the name after
+the announcement and pass it on.
 An operator key, a `key_id` of the form `op:<name>`, may sign only approvals that name
 `<name>` as approver (`approved_by`); other key ids, such as `portal`, are not affected.
 `Approval::verify` refuses one that names someone else with `ProofInvalid`, before the key is
@@ -1896,7 +1891,7 @@ pub enum TlsError {
     ProofInvalid(String),    // read but does NOT hold (signature, wrong identity, replay); a sealed value cut short, or altered so that it no longer authenticates
     Chain(String),           // the chain does not connect — see the table; the system's best-explained error
     Sign(String),
-    Negotiation(String),     // no authenticated common AEAD — hard failure (0.8.2)
+    Negotiation(String),     // a call of the retired signed support statement; the message is the text alone (0.12.0)
     Envelope(String),        // the envelope or the password lock failed (0.11.0); too long (0.12.0); content too large after opening (0.12.0)
     LockedMemory(String),    // a secret could not be held in locked memory (0.11.0)
     Random(String),          // random numbers could not be obtained; the message says why (0.11.0)
@@ -1915,11 +1910,11 @@ pub enum TlsError {
 | `Rustls` | rustls rejected the config |
 | `Params` | invalid parameters the program gives in; the same check on a value read with `from_json` or `verify` is `Proof` *(0.12.0)*; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; also an announcement to verify without a current generation *(0.12.0)*; also a public key given to `Receipt::verify`, `Handled::verify` (and so to `acked` and `acked_handled`) or by an approval's key lookup of neither 1984 bytes (ML-DSA-65 with Ed25519) nor 32 bytes (Ed25519), or one krypto refuses *(0.12.0)*; also a held key given to `KeyChange::verify` of neither length, or one krypto refuses *(0.12.0)* |
 | `Fingerprint` | the fingerprint has the wrong shape |
-| `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json`, an announcement `verify` finds naming one certificate twice, the statement's `component` and `supported` in `SupportStatement::verify`, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a `pending-rotation.json` that cannot be parsed, not UTF-8 included, with the file's path in the text, in fixed words *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both, or whose `fingerprint`, `current` or `pkcs8` cannot be used, with the file's path in the text *(0.12.0)* |
+| `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json`, an announcement `verify` finds naming one certificate twice, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a `pending-rotation.json` that cannot be parsed, not UTF-8 included, with the file's path in the text, in fixed words *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both, or whose `fingerprint`, `current` or `pkcs8` cannot be used, with the file's path in the text *(0.12.0)* |
 | `ProofInvalid` | read but does not hold; also a message whose form does not fit the kind of the key held for its sender, and a key change not from the key held or whose new key or signatures do not hold *(0.12.0)*; also a sealed value, the blob in a locked file or *(0.12.0)* the envelope, that starts with krypto's magic but was cut short, or altered so that it no longer authenticates; an envelope that names another KEM than the key's, or is longer than krypto allows, is `Envelope` |
 | `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous), or an approval signed with a key not in the registry |
 | `Sign` | signing failed, with krypto's reason; also a hybrid private key given to `Receipt::new`, `Handled::new` or `Approval::new` that is not 64 bytes, with krypto's text, which gives both lengths *(0.12.0)*; also a private key given to a `new_with` or to `KeyChange::new` that is not of the length its kind takes, with krypto's text *(0.12.0)*; also `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is not a usable ECDSA P-256 key *(0.12.0)* |
-| `Negotiation` | no *authenticated* common AEAD — the connection must fail, never silently weaken *(0.8.2)* |
+| `Negotiation` | a call of the retired signed support statement *(0.12.0)*: `SupportStatement::signed`, `SupportStatement::verify` and `choose` return it, with a text that says nettls does not negotiate an algorithm between its ends and that the program chooses the algorithm in its own code; nothing else in nettls gives it; the message is that text alone, without a prefix |
 | `Envelope` | the sealed envelope or the password lock failed: a locked file too short for its header and salt, wrong format, or a key, derivation or sealing step *(0.11.0)*, except, in the password lock, memory for the key, which is `LockedMemory`, and a nonce that cannot be drawn, which is `Random` *(0.12.0)*; longer than krypto allows for a blob or an envelope *(0.12.0)*, except a locked file on disk, which is `Io` before it is read *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)*; an envelope that names another KEM than the key's *(0.12.0)*; an envelope in nettls' own earlier form given to a key that is not X25519, or shorter than its magic and the sender's key, or longer than those and krypto's largest blob *(0.12.0)*; a sealed value cut short, or altered so that it no longer authenticates, is `ProofInvalid` |
 | `LockedMemory` | a secret could not be held in locked memory (`mlock`, `RLIMIT_MEMLOCK`) *(0.11.0)*, also while the pair in `new/` is loaded to restore a promised rotation at start *(0.12.0)*; a secret over krypto's size limit is `Params` *(0.12.0)* |
 | `Random` | random numbers could not be obtained; the message says why *(0.11.0)* |
@@ -2047,7 +2042,7 @@ How the Rust forms read in Python:
 | An enum variant with data | Read-only attributes: a named field by its name, a tuple field as `._0` or `[0]` (`ModeCheck.Agree`, `Deviation.InvalidSignature`, `Recognition.Operator`, `Recognition.Schedule`) |
 | A set (`ChainState::Announced`'s `waiting_for`) | A sorted `list`. `==` compares the list as it stands: a `ChainState.Announced` a program builds itself with the names in another order, or with a name twice, is not equal to the one nettls gives |
 | A struct's `pub` fields | Attributes. `SelfSignedParams::valid_days` is both a field and a builder in Rust; in Python it is the field. Read-only: `OwnMaterial.previous` and `.current` (`current` is `(fingerprint, bytes)`, the key a copy, and `previous` the same or `None`; both raise `ValueError` once the `OwnMaterial` has been given to an `Announcer`), `Report.version`, `Summary.version`. Reading an attribute that holds a list or an object gives a copy (`Context.keys`, a function, is given as it is): changing the copy changes nothing; assign the attribute |
-| `X::new(…)` | `X.new(…)`. `X(…)` too for `AnnouncementJson`, `ReceiptJson`, `HandledJson` *(0.12.0)*, `ApprovalJson`, `KeyChangeJson` *(0.12.0)*, `Context`, `SupportStatement`, `Status`, `OwnMaterial`, `Schedule`, `Announcer`, `ClockDrift` and `RotatingResolver`; `SelfSignedParams()` and `TransportPolicy()` give the `Default` |
+| `X::new(…)` | `X.new(…)`. `X(…)` too for `AnnouncementJson`, `ReceiptJson`, `HandledJson` *(0.12.0)*, `ApprovalJson`, `KeyChangeJson` *(0.12.0)*, `Context`, `SupportStatement` (deprecated *(0.12.0)*), `Status`, `OwnMaterial`, `Schedule`, `Announcer`, `ClockDrift` and `RotatingResolver`; `SelfSignedParams()` and `TransportPolicy()` give the `Default` |
 | `&krypto::SecretBuf`, `krypto::SecretString` taken in | `bytes`, `str`, copied straight into locked memory |
 | `krypto::SecretBuf` handed out (`unlock`, `open`, `anchor_pkcs8`) | `bytes` |
 | `krypto::Alg` | `nettls_py.Alg`: `Aegis256`, `XChaCha20Poly1305`, `Aes256Gcm` |

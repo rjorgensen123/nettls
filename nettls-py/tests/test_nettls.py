@@ -380,7 +380,6 @@ def test_every_verify_refuses_a_message_about_another_peer():
     k = Announcement.new("gateway", None, (fp0, k0), c1, 1)
     r = Receipt.new("service", "gateway", FP_B, 100, SIGNING_KEY)
     h = Handled.new("service", "gateway", FP_B, 100, SIGNING_KEY)
-    st = nettls.capability.SupportStatement.signed("gateway", [nettls.Alg.Aes256Gcm], 1, k0)
 
     def recognition(name):
         ap = nettls.approval
@@ -392,7 +391,6 @@ def test_every_verify_refuses_a_message_about_another_peer():
         (lambda name: k.verify(name, None, der0), "gateway", "service"),
         (lambda name: r.verify(name, pk, FP_B), "service", "gateway"),
         (lambda name: h.verify(name, pk, FP_B), "service", "gateway"),
-        (lambda name: st.verify(name, der0), "gateway", "service"),
     ]:
         with pytest.raises(nettls.ProofInvalidError, match="was expected"):
             call(other)
@@ -781,28 +779,31 @@ def test_der_over_the_limit_raises_encode_error():
 
 
 # --------------------------------------------------------------------------- #
-# The signed support statement (capability)
+# The signed support statement (capability), retired (0.12.0)
 # --------------------------------------------------------------------------- #
 
+RETIRED = (
+    "nettls does not negotiate an algorithm between its ends, and the program chooses the "
+    "algorithm in its own code; the signed support statement is retired, and its calls will be "
+    "removed"
+)
 
-def test_support_statement_roundtrip_and_fallback_rule():
+
+def test_the_support_statement_calls_raise_negotiation_error_with_the_retirement_text():
     cap = nettls.capability
-    _, key, _, der = material("service")
-    st = cap.SupportStatement.signed("service", [nettls.Alg.Aes256Gcm], 1_700_000_000, key)
-    assert st.verify("service", der) == [nettls.Alg.Aes256Gcm]
-    assert cap.SupportStatement.loads(st.dumps()).verify("service", der) == [nettls.Alg.Aes256Gcm]
-
-    st.supported = ["aegis256", "aes256gcm"]
-    with pytest.raises(nettls.TlsError):
-        st.verify("service", der)
-
-    a, x, g = nettls.Alg.Aegis256, nettls.Alg.XChaCha20Poly1305, nettls.Alg.Aes256Gcm
-    assert cap.choose(a, None) == a
-    assert cap.choose(a, [g]) == g
-    assert cap.choose(a, [a, g]) == a
-    assert cap.alg_from_token(cap.alg_token(x)) == x
-    with pytest.raises(nettls.NegotiationError, match="no acceptable algorithm"):
-        cap.choose(a, [])
+    st = cap.SupportStatement("service", ["aes256gcm"], 1, "00")
+    for call in [
+        lambda: cap.SupportStatement.signed("service", [], 1, bytes(32)),
+        lambda: st.verify("not a name", b""),
+        lambda: cap.choose(nettls.Alg.Aegis256, None),
+    ]:
+        with pytest.raises(nettls.NegotiationError) as raised:
+            call()
+        assert str(raised.value) == RETIRED
+    with pytest.raises(nettls.ParamsError):
+        cap.SupportStatement.signed("service", [], 1, bytes(krypto_py.MAX_DATA_BYTES + 1))
+    assert cap.alg_token(nettls.Alg.Aegis256) == "aegis256"
+    assert cap.alg_from_token("aes256gcm") == nettls.Alg.Aes256Gcm
 
 
 # --------------------------------------------------------------------------- #

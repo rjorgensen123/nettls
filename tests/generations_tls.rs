@@ -1390,7 +1390,6 @@ fn a_name_outside_the_component_rule_is_refused_before_it_is_compared_or_shown()
     use nettls::RotatingResolver;
     use nettls::announcer::{Announcer, OwnMaterial, Schedule};
     use nettls::approval::{Approval, Context, Recognition};
-    use nettls::capability::SupportStatement;
 
     nettls::install_crypto_provider();
     let bad = format!("{}marker", "x".repeat(27));
@@ -1429,17 +1428,11 @@ fn a_name_outside_the_component_rule_is_refused_before_it_is_compared_or_shown()
     let approval =
         Approval::new("gateway", &c0.fp, "operator", 100, "portal", &signing_key).unwrap();
     let keys = |id: &str| (id == "portal").then(|| key.clone());
-    let algs = [krypto::Alg::Aes256Gcm];
-    let statement = SupportStatement::signed("gateway", &algs, 1, &c0.pkcs8).unwrap();
     let verified = [
         ("Announcement::verify", k.verify(&bad, None, &der0)),
         ("Receipt::verify", receipt.verify(&bad, &key, &c1.fp)),
         ("Handled::verify", handled.verify(&bad, &key, &c1.fp)),
         ("Approval::verify", approval.verify(&bad, &keys)),
-        (
-            "SupportStatement::verify",
-            statement.verify(&bad, &der0).map(|_| ()),
-        ),
     ];
     for (what, r) in verified {
         refused_unshown(what, r, text);

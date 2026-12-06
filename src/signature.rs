@@ -5,7 +5,7 @@
 //!
 //! | Type | Key | Used for |
 //! |---|---|---|
-//! | **ECDSA P-256** | the certificate's key | the announcement (§6.5) — two signatures, from `prev` and `curr` — and the support statement |
+//! | **ECDSA P-256** | the certificate's key | the announcement (§6.5) — two signatures, from `prev` and `curr` |
 //! | **ML-DSA-65 with Ed25519**, krypto's hybrid *(0.12.0)* | the service's signing key, which the caller holds | the receipt (§6.6b), the handled message, the operator approval (§6.4), the key change |
 //! | **Ed25519** alone, the earlier form *(0.12.0)* | a signing key the caller holds in the earlier kind | the same three messages in their earlier versions, read from a peer whose key is held in that kind and written only by choice; the old key's signature in a key change |
 //!
@@ -29,10 +29,9 @@
 //! The hybrid signature holds as long as either of its halves does: ML-DSA-65
 //! is designed to stand against a quantum computer, and Ed25519 still holds
 //! against anyone without one. ECDSA P-256 does not hold against a quantum
-//! computer. The announcement and the support statement are signed with it,
-//! with the certificate's key; the TLS handshake is signed with the
-//! certificate's key, which is ECDSA P-256 for the certificates nettls makes
-//! *(0.12.0)*.
+//! computer. The announcement is signed with it, with the certificate's key;
+//! the TLS handshake is signed with the certificate's key, which is ECDSA
+//! P-256 for the certificates nettls makes *(0.12.0)*.
 //!
 //! ## The primitives are `krypto`'s
 //!
@@ -67,8 +66,7 @@ use crate::error::TlsError;
 
 /// The longest ECDSA P-256 signature a message read from JSON may carry, in
 /// hex: 144 characters, the 72 bytes of the longest DER-encoded signature
-/// *(0.12.0)*. The announcement and the support statement carry such
-/// signatures.
+/// *(0.12.0)*. The announcement carries such signatures.
 const MAX_SIGNATURE_HEX_LEN: usize = 144;
 
 /// The kind of a signing key the caller holds, for the approval, the receipt,
@@ -485,8 +483,8 @@ pub fn p256_public_key(cert_der: &[u8]) -> Result<Vec<u8>, TlsError> {
 /// The key is read with [`p256_public_key`], so the certificate must be
 /// exactly one certificate with a P-256 key *(0.12.0)*, of at most 1 MiB
 /// *(0.12.0)*.
-// krypto marks its ECDSA P-256 functions as deprecated; the announcement and the support statement
-// are signed with the certificate's ECDSA P-256 key, and krypto has no other function for that.
+// krypto marks its ECDSA P-256 functions as deprecated; the announcement is signed with the
+// certificate's ECDSA P-256 key, and krypto has no other function for that.
 #[allow(deprecated)]
 pub fn verify_p256(cert_der: &[u8], message: &[u8], signature: &[u8]) -> Result<(), TlsError> {
     let key = p256_public_key(cert_der)?;
@@ -510,8 +508,8 @@ pub fn verify_p256(cert_der: &[u8], message: &[u8], signature: &[u8]) -> Result<
 ///
 /// **0.12.0:** a failure is [`TlsError::Sign`] with krypto's reason, which
 /// names the key or the message, whichever krypto refused.
-// krypto marks its ECDSA P-256 functions as deprecated; the announcement and the support statement
-// are signed with the certificate's ECDSA P-256 key, and krypto has no other function for that.
+// krypto marks its ECDSA P-256 functions as deprecated; the announcement is signed with the
+// certificate's ECDSA P-256 key, and krypto has no other function for that.
 #[allow(deprecated)]
 pub fn sign_p256(pkcs8: &krypto::SecretBuf, message: &[u8]) -> Result<Vec<u8>, TlsError> {
     krypto::sign::ecdsa_p256_sign(pkcs8, message)

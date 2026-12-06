@@ -23,7 +23,11 @@ fn require_name(v: &str, field: &str, max: usize) -> PyResult<()> {
     c::require_name(v, field, max).map_err(err)
 }
 
+/// The canonical string of the signed AEAD support statement. Deprecated
+/// (0.12.0): nettls does not negotiate an algorithm between its ends; choose
+/// the algorithm in the program. The bytes are unchanged.
 #[pyfunction]
+#[allow(deprecated)]
 fn algsupport_v1(component: &str, algs: &str, timestamp: i64) -> PyResult<Bytes> {
     c::algsupport_v1(component, algs, timestamp)
         .map(bytes)
@@ -121,6 +125,8 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ROTATE_HANDLED_V1", c::ROTATE_HANDLED_V1)?;
     m.add("KEYCHANGE_V1", c::KEYCHANGE_V1)?;
     m.add("PAIRSECRET_V1", c::PAIRSECRET_V1)?;
+    // Deprecated with the support statement; the binding mirrors it until it is removed.
+    #[allow(deprecated)]
     m.add("ALGSUPPORT_V1", c::ALGSUPPORT_V1)?;
     m.add_function(wrap_pyfunction!(require_fingerprint, m)?)?;
     m.add_function(wrap_pyfunction!(require_component_name, m)?)?;

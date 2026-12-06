@@ -61,7 +61,7 @@ pub enum TlsError {
     /// prefix, the wrong number of lines, invalid hex, a field that does not
     /// resolve, a signature of the wrong length for the message's form. Covers
     /// announcements, receipts, handled messages, approvals, key changes
-    /// *(0.12.0)*, support statements and the raw hex forms.
+    /// *(0.12.0)* and the raw hex forms.
     ///
     /// **Fail-closed** — a value we cannot read is a value we do not trust. The
     /// distinction from [`TlsError::ProofInvalid`] is deliberate: this one never
@@ -92,9 +92,13 @@ pub enum TlsError {
     /// not 64 bytes *(0.12.0)* — or a failure inside krypto, with krypto's
     /// reason.
     Sign(String),
-    /// AEAD negotiation failed: no *authenticated* common algorithm. The
-    /// connection must fail — never silently weaken. Fallback happens only to
-    /// an algorithm the peer has SIGNED that it supports.
+    /// A call of the retired signed support statement *(0.12.0)*:
+    /// [`SupportStatement::signed`](crate::capability::SupportStatement::signed),
+    /// [`SupportStatement::verify`](crate::capability::SupportStatement::verify)
+    /// and [`choose`](crate::capability::choose) return it, saying that nettls
+    /// does not negotiate an algorithm between its ends and that the program
+    /// chooses the algorithm in its own code. Nothing else in nettls gives it.
+    /// Its message is that text alone, without a prefix.
     Negotiation(String),
     /// The sealed envelope ([`crate::envelope`]) or the password lock
     /// ([`crate::lockbox`]) failed: an input of the wrong format, a locked file
@@ -153,10 +157,7 @@ impl fmt::Display for TlsError {
             }
             TlsError::Chain(s) => write!(f, "{s}"),
             TlsError::Sign(s) => write!(f, "could not sign: {s}"),
-            TlsError::Negotiation(s) => write!(
-                f,
-                "AEAD negotiation failed (the connection must fail — never silently weaken): {s}"
-            ),
+            TlsError::Negotiation(s) => write!(f, "{s}"),
             TlsError::Envelope(s) => write!(f, "sealing or opening failed: {s}"),
             TlsError::LockedMemory(s) => write!(
                 f,

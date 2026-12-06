@@ -9,7 +9,7 @@ the [README](README.md) and under [`docs/`](docs/Home.md).
 
 | Path | What it is |
 |---|---|
-| `src/` | The crate. `lib.rs` is the public root; each module is one area: `provider` (the crypto provider), `material` (certificate and key, and what can be said about them), `pin` (fingerprint pinning on the client side), `resolver` (swapping the served certificate without a restart), `announcement` (the announcement, the receipt, the handled message and the archive), `approval` (recognitions), `generations` (the generation pair), `announcer` (the rotation), `canonical` (what gets signed), `signature` (signing and verification), `keychange` (the old signing key vouching for the new one), `lockbox` (local state locked with a password), `envelope` (sealed envelopes), `capability` (the signed AEAD support statement), `transport` (the TLS channel's cipher), `aegis` (the AEGIS-256 TLS suite), `status` (the status report), `pem` (PEM out), `error`; private: `files` (nettls' own files, the one module that touches the file system), `fingerprint`, `pkcs8`, `secret` (private keys in memory) |
+| `src/` | The crate. `lib.rs` is the public root; each module is one area: `provider` (the crypto provider), `material` (certificate and key, and what can be said about them), `pin` (fingerprint pinning on the client side), `resolver` (swapping the served certificate without a restart), `announcement` (the announcement, the receipt, the handled message and the archive), `approval` (recognitions), `generations` (the generation pair), `announcer` (the rotation), `canonical` (what gets signed), `signature` (signing and verification), `keychange` (the old signing key vouching for the new one), `lockbox` (local state locked with a password), `envelope` (sealed envelopes), `capability` (the signed AEAD support statement, deprecated: its calls return `Negotiation`), `transport` (the TLS channel's cipher), `aegis` (the AEGIS-256 TLS suite), `status` (the status report), `pem` (PEM out), `error`; private: `files` (nettls' own files, the one module that touches the file system), `fingerprint`, `pkcs8`, `secret` (private keys in memory) |
 | `nettls-py/` | The Python binding, built from the same code. `src/` has one file per public nettls module, and `stream.rs`, which only Python has; `python/nettls_py/` is the Python package, with `sslcontext.py`; `tests/` holds the binding's tests |
 | `tests/` | Integration tests, one file per area |
 | `testvectors/` | `canonical.json`, the normative vectors, and `errors.json`, the error corpus; `canonical-earlier.json`, the earlier form of the approval, the receipt and the handled message as nettls made them before the hybrid signature, and `envelope-earlier.json`, envelopes in the earlier form made by the released code *(0.12.0)* |
@@ -111,9 +111,9 @@ the cases in the corpus (the handled message *(0.12.0)* is not in it): the error
 `incoming_receipt_is_rejected` and `incoming_approval_is_rejected` in `tests/errors.rs`, and by
 the same tests with a `test_` prefix in `nettls-py/tests/test_errors.py`. A panic fails them.
 Guard, for corrupted input: `tests/corrupted_input.rs` takes one valid instance of the
-announcement, the receipt, the handled message, the approval, the identity (`IdentityJson`), the
-support statement, a certificate as PEM and as DER, the certificate and key PEM `CertSource::pem`
-takes, the pin, the envelope, the locked file, the announcer's `pending-rotation.json`,
+announcement, the receipt, the handled message, the approval, the identity (`IdentityJson`), a
+certificate as PEM and as DER, the certificate and key PEM `CertSource::pem` takes, the pin, the
+envelope, the locked file, the announcer's `pending-rotation.json`,
 `previous-key.json`, `cert.pem` and `key.pem`, and the archive. It replaces, cuts off, inserts and
 repeats bytes in it, each corruption drawn from a fixed seed, and hands the corrupted instance to
 the public call that reads it. A panic fails the test; what a call answers to a corrupted instance

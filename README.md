@@ -123,7 +123,7 @@ The complete, machine-verified contract is [`docs/API.md`](docs/API.md). The sha
 | `envelope` | sealed envelopes to one recipient, krypto's HPKE with X-Wing (ML-KEM-768 with X25519) by default (0.12.0) — the carrier never sees the contents; nettls opens its own earlier envelope form with its X25519 key, and never makes it *(0.12.0)* |
 | `canonical` + `signature` | the normative byte forms and the two signature types (ECDSA P-256 with the certificate's key; ML-DSA-65 with Ed25519, krypto's hybrid *(0.12.0)*, and Ed25519 alone for the earlier form *(0.12.0)*) |
 | `pem` | `encode(label, der)` — PEM out in RFC 7468 form; reading goes through `rustls-pki-types` |
-| `capability` | `SupportStatement`/`choose` — the signed AEAD support statement: a fallback is an authenticated exception, never a silent one |
+| `capability` | `SupportStatement`/`choose` — the signed AEAD support statement, deprecated *(0.12.0)*: its calls return `TlsError::Negotiation`, because nettls does not negotiate an algorithm between its ends; the program chooses the algorithm in its own code |
 | `transport` | `TransportPolicy`/`TransportCipher` (0.8.3), `TransportVersion`/`TransportGroup`/`BrowserSupport` (0.12.0) — the channel's TLS versions, key-exchange groups and cipher are the consumer's choice; TLS 1.3, X25519MLKEM768 and AES-256-GCM, each alone, by default |
 | `aegis` | AEGIS-256 as a TLS 1.3 record AEAD — our own suite, a documented deviation built to be replaced (0.8.3) |
 | `status` | `Report`/`Summary` — the About contribution: two views for two audiences, no I/O, the caller owns the clock |

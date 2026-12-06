@@ -1,6 +1,6 @@
 # THREAT-MODEL (nettls) — post-quantum focus
 
-**Spec version:** 0.9 (2026-12-06) · **Applies from:** nettls 0.12.0
+**Spec version:** 0.10 (2026-12-06) · **Applies from:** nettls 0.12.0
 **Status:** the beginning of nettls' own specification, written with the post-quantum question
 as the focus. Everything else the full specification will cover is left for later, deliberately.
 Changes in 0.2: the post-quantum hybrid key exchange is adopted (§4) — the aws-lc-rs provider
@@ -21,6 +21,8 @@ Changes in 0.8: the sentence on moving from an Ed25519 key to a hybrid key says 
 does (§4).
 Changes in 0.9: the ready-made policies for a server that browsers reach are the caller's stated
 choice, like any other policy (§5).
+Changes in 0.10: the signed support statement is retired, so of the messages only the announcement
+is signed with the certificates' keys (§4).
 
 This document says what nettls is meant to withstand, so the design can be judged and not only
 the code. It stands on nettls alone and on public sources (References).
@@ -90,16 +92,15 @@ the caller hands in.
   new. A program that moves from an Ed25519 key to a hybrid key brings the new key to its
   peers by the operator's hand, or by a key change in which the old key vouches for the new
   one.
-- **What remains open against N3: the ECDSA P-256 certificates, and the announcement and the
-  support statement, which are signed with the certificates' keys.** The private key of a
-  certificate can be computed from the certificate, which is public, and whoever has it can
-  impersonate and sign announcements for as long as that certificate is accepted. Forging a
-  certificate gains nothing, because the pin is the fingerprint of the whole certificate. The
-  two-signature rule guards against a stolen key, not against a CRQC: both keys it rests on can
-  then be computed from the certificates. This needs a CRQC while the certificate is still
-  accepted, so it is an attack on connections made then, not on traffic recorded earlier.
-  Closing it takes a post-quantum key in the certificate, or a signing key of its own for the
-  announcement; nettls has neither.
+- **What remains open against N3: the ECDSA P-256 certificates, and the announcement, which is
+  signed with the certificates' keys.** The private key of a certificate can be computed from
+  the certificate, which is public, and whoever has it can impersonate and sign announcements
+  for as long as that certificate is accepted. Forging a certificate gains nothing, because the
+  pin is the fingerprint of the whole certificate. The two-signature rule guards against a
+  stolen key, not against a CRQC: both keys it rests on can then be computed from the
+  certificates. This needs a CRQC while the certificate is still accepted, so it is an attack on
+  connections made then, not on traffic recorded earlier. Closing it takes a post-quantum key in
+  the certificate, or a signing key of its own for the announcement; nettls has neither.
 - **Against N1/N3 on the sealed envelope, the promise is the hybrid too.** The envelope is
   krypto's HPKE envelope with X-Wing as its key encapsulation: ML-KEM-768 and X25519 combined,
   secure as long as either part holds, with AES-256-GCM for the content. An envelope recorded

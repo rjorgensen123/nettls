@@ -87,7 +87,7 @@ pyo3::create_exception!(
     nettls_py,
     NegotiationError,
     TlsError,
-    "`TlsError::Negotiation`: no algorithm both sides can use."
+    "`TlsError::Negotiation`: a call of the retired signed support statement (0.12.0): `capability.SupportStatement.signed`, `capability.SupportStatement.verify` and `capability.choose` raise it, because nettls does not negotiate an algorithm between its ends; the program chooses the algorithm in its own code. The message is that text alone, without a prefix."
 );
 
 pyo3::create_exception!(
