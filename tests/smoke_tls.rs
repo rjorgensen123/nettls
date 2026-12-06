@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use nettls::pin::{Rejection, classify};
 use nettls::{
     CertSource, SelfSignedParams, TlsMaterial, install_crypto_provider, pinned_client_config,
 };
@@ -229,8 +230,14 @@ async fn the_pinned_certificate_without_its_key_does_not_get_through() {
     let pinned = TlsMaterial::load(&CertSource::self_signed(params())).unwrap();
     let other = TlsMaterial::load(&CertSource::self_signed(params())).unwrap();
     let port = start_server(copied_certificate(&pinned, &other)).await;
-    let err = connect_to(port, &pinned.fingerprint_sha256())
+    // The handshake by hand, since `connect_to` keeps only the error's text.
+    let config = pinned_client_config(&pinned.fingerprint_sha256()).unwrap();
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let name = nettls::rustls::pki_types::ServerName::try_from("localhost").unwrap();
+    let err = TlsConnector::from(config)
+        .connect(name, tcp)
         .await
         .expect_err("a server without the pinned key must be rejected");
-    assert!(err.contains("BadSignature"), "{err}");
+    assert!(err.to_string().contains("BadSignature"), "{err}");
+    assert_eq!(classify(&err), Rejection::BadHandshakeSignature, "{err}");
 }

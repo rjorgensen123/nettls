@@ -334,6 +334,16 @@ pub enum Rejection {
         /// The certificate's `notBefore`.
         not_before: i64,
     },
+    /// The peer's handshake signature does not verify against the key in the
+    /// certificate it showed, so the peer has not shown that it holds that key
+    /// *(0.12.0)*. A peer showing a certificate this end trusts, within its
+    /// dates, without holding its key gets this answer. The dates are checked
+    /// before the signature: where they are enforced, a certificate outside
+    /// them gets [`Rejection::Expired`] or [`Rejection::NotYetValid`] whether or
+    /// not the peer holds its key. nettls' own configurations check no
+    /// certificate chain; a rustls configuration that does can give the same
+    /// error, and so this answer, for a certificate its issuer did not sign.
+    BadHandshakeSignature,
     /// This end found that the peer uses no TLS version this end has enabled
     /// *(0.12.0)*.
     NoCommonVersion,
@@ -371,6 +381,10 @@ impl std::fmt::Display for Rejection {
                 "the peer's certificate is trusted but not valid yet: notBefore {not_before}, \
                  now {now} (Unix seconds)"
             ),
+            Self::BadHandshakeSignature => f.write_str(
+                "the peer's handshake signature does not verify against the key in the \
+                 certificate it showed: the peer has not shown that it holds that key",
+            ),
             Self::NoCommonVersion => f.write_str(
                 "no TLS version in common: the peer uses none that this end has enabled",
             ),
@@ -397,8 +411,9 @@ impl std::fmt::Display for Rejection {
 }
 
 /// Tells why a TLS handshake failed, on either end *(0.11.0)*: a refused
-/// certificate on a nettls client, or no TLS version, key-exchange group or
-/// cipher suite in common with the peer, on a client or a server *(0.12.0)*.
+/// certificate on a nettls client, a handshake signature that does not verify
+/// *(0.12.0)*, or no TLS version, key-exchange group or cipher suite in common
+/// with the peer, on a client or a server *(0.12.0)*.
 ///
 /// Give it the error the connection returned: a `rustls::Error`, the
 /// `io::Error` tokio-rustls returns, or any error with one of them in its
@@ -446,6 +461,12 @@ fn from_rustls(e: &Error) -> Rejection {
                 not_before: secs(not_before),
             }
         }
+        // What rustls' handshake signature check gives for a signature that does
+        // not verify, and for one whose algorithm does not fit the key.
+        Error::InvalidCertificate(
+            CertificateError::BadSignature
+            | CertificateError::UnsupportedSignatureAlgorithmForPublicKeyContext { .. },
+        ) => Rejection::BadHandshakeSignature,
         // The first three come from a server, the last two from a client.
         Error::PeerIncompatible(
             PeerIncompatible::Tls12NotOfferedOrEnabled

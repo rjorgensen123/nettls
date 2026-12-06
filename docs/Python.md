@@ -81,7 +81,12 @@ The fingerprint is the identity; the name is only what is sent. A refused certif
 handshake with an `OSError` subclass from `nettls_py.stream`, as Python's own `ssl` has
 `SSLCertVerificationError`: `UntrustedPeerError` for a certificate the config does not trust,
 `CertificateExpiredError` and `CertificateNotYetValidError` for one outside its dates, with `now`
-and `not_after` or `not_before` in Unix seconds. A handshake with no TLS version, key-exchange
+and `not_after` or `not_before` in Unix seconds, and `HandshakeSignatureError` *(0.12.0)* for a
+server whose handshake signature does not verify against the key in the certificate it showed: the
+server has not shown that it holds that key. Its message says so in plain words before rustls' own
+text. The dates are checked before the signature, so where they are enforced, a certificate outside
+them is `CertificateExpiredError` or `CertificateNotYetValidError` whether or not the server holds
+its key. A handshake with no TLS version, key-exchange
 group or cipher suite in common is a plain `OSError`. Its message says in plain words what this
 end found missing, or which alert the peer refused the handshake with and what that can mean,
 before rustls' own text *(0.12.0)*. A peer on another TLS stack may refuse with an alert nettls

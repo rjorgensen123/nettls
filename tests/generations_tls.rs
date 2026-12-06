@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use nettls::announcement::{Announcement, Handled, Receipt};
 use nettls::generations::{Generation, Trust};
+use nettls::pin::{Rejection, classify};
 use nettls::{CertSource, SelfSignedParams, TlsMaterial};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -132,19 +133,17 @@ async fn server(port: u16, cfg: Arc<rustls::ServerConfig>) -> tokio::task::JoinH
 }
 
 /// One handshake. `Ok(())` means the client accepted the server's certificate.
-async fn connect_to(trust: &Trust, port: u16) -> Result<(), String> {
-    let cfg = trust.client_config().map_err(|e| e.to_string())?;
+async fn connect_to(
+    trust: &Trust,
+    port: u16,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let cfg = trust.client_config()?;
     let connector = tokio_rustls::TlsConnector::from(cfg);
-    let tcp = TcpStream::connect(("127.0.0.1", port))
-        .await
-        .map_err(|e| e.to_string())?;
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await?;
     let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
-    let mut s = connector
-        .connect(name, tcp)
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut s = connector.connect(name, tcp).await?;
     let mut buf = [0u8; 3];
-    s.read_exact(&mut buf).await.map_err(|e| e.to_string())?;
+    s.read_exact(&mut buf).await?;
     assert_eq!(&buf, b"hey");
     Ok(())
 }
@@ -804,10 +803,10 @@ async fn next_without_its_key_does_not_promote() {
         .expect("the announcement must be accepted");
 
     let s = server(port, cfg_with_foreign_key(&c1, &stranger)).await;
-    assert!(
-        connect_to(&trust, port).await.is_err(),
-        "a handshake without the key must fail"
-    );
+    let err = connect_to(&trust, port)
+        .await
+        .expect_err("a handshake without the key must fail");
+    assert_eq!(classify(&*err), Rejection::BadHandshakeSignature, "{err}");
     s.abort();
 
     let g = trust.state().unwrap();

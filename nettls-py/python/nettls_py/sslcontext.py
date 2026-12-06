@@ -19,6 +19,7 @@ from .stream import (
     CertificateExpiredError,
     CertificateNotYetValidError,
     ClientConfig,
+    HandshakeSignatureError,
     ServerConfig,
     TlsConnection,
     UntrustedPeerError,
@@ -49,10 +50,15 @@ class _CertificateNotYetValidSSLError(
     pass
 
 
+class _HandshakeSignatureSSLError(ssl.SSLCertVerificationError, HandshakeSignatureError):
+    pass
+
+
 _REFUSALS = (
     (UntrustedPeerError, _UntrustedPeerSSLError),
     (CertificateExpiredError, _CertificateExpiredSSLError),
     (CertificateNotYetValidError, _CertificateNotYetValidSSLError),
+    (HandshakeSignatureError, _HandshakeSignatureSSLError),
 )
 
 

@@ -336,9 +336,9 @@ pub fn pinned_client_config_with(fingerprint_sha256: &str, alpn: &[Vec<u8>], tra
 pub enum Expiry { Enforce, Ignore }                                          // 0.11.0; Default = Enforce
 #[non_exhaustive]
 pub enum Rejection { Untrusted, Expired { now: i64, not_after: i64 },
-                     NotYetValid { now: i64, not_before: i64 },
+                     NotYetValid { now: i64, not_before: i64 }, BadHandshakeSignature,
                      NoCommonVersion, NoCommonGroup, NoCommonCipherSuite,
-                     ProtocolVersionAlert, HandshakeFailureAlert, Other }    // 0.11.0; the five before Other, non_exhaustive, Display: 0.12.0
+                     ProtocolVersionAlert, HandshakeFailureAlert, Other }    // 0.11.0; the six before Other, non_exhaustive, Display: 0.12.0
 pub fn classify(err: &(dyn std::error::Error + 'static)) -> Rejection;      // 0.11.0
 
 // enrollment only — see the enrollment rule (0.11.0)
@@ -374,7 +374,13 @@ group or suite only on the server side. `ProtocolVersionAlert` and `HandshakeFai
 alert the peer sent: a nettls (rustls) peer sends `protocol_version` for a missing version and
 `handshake_failure` for a missing group or suite, and another TLS stack may answer with a
 different alert, which stays `Other`. A `handshake_failure` alert alone does not say what is missing — no common group, no common
-suite, or another reason — and its text says so. `Display` gives each answer as one plain
+suite, or another reason — and its text says so. On a nettls client, `BadHandshakeSignature` says
+that the server's handshake signature does not verify against the key in the certificate it
+showed, so the server has not shown that it holds that key, as with a server that shows a
+certificate the client trusts, within its dates, without holding its key; the server sees only the
+client's alert, which `classify` leaves as `Other`. The dates are checked before the signature:
+where they are enforced, a certificate outside them is `Expired` or `NotYetValid` whether or not
+the server holds its key. `Display` gives each answer as one plain
 sentence. `Rejection` is `#[non_exhaustive]`: a `match` on it outside the crate needs a `_` arm.
 
 **The pin.** `fingerprint_sha256` is 64 hex digits, either case. Whitespace around it is trimmed,
@@ -2056,8 +2062,9 @@ How the Rust forms read in Python:
 
 No Python form: `pub use rustls`, `provider()`, `aegis::suite()` and `TlsMaterial::certified_key`
 give rustls values with no meaning outside rustls; the crate never hands out a `Pending`; and
-`pin::classify` and `Rejection` read a Rust error, where Python has the three exceptions of
-`stream` instead, and the `Display` text in the message of the `OSError` for a handshake with
+`pin::classify` and `Rejection` read a Rust error, where Python has the four exceptions of
+`stream` instead, `HandshakeSignatureError` among them *(0.12.0)*, and the `Display` text in the
+message of `HandshakeSignatureError` and of the `OSError` for a handshake with
 nothing in common *(0.12.0)*. The report types (`PeerReport`, `IdentityReport`,
 `RotationReport`, `Report`, `Summary`), `OwnTrio` and `FallToMode1` have no constructor: they come from the calls that return
 them (`Report.collect`, `PeerReport.broken`, `Announcer.own_trio`, `FallToMode1.at`, …). `Expiry`
@@ -2097,9 +2104,12 @@ is not connected as closed, and raises any other error after closing.
 The stream does one thing at a time: a read that waits holds it, so a write from another thread
 waits for that read. Serve each connection from one thread.
 Socket and TLS failures are `OSError`, as Python's `ssl` gives them, and a timeout is
-`TimeoutError`. A refused server certificate is one of three `OSError` subclasses, as `classify`
-names it *(0.11.0)*: `UntrustedPeerError`, `CertificateExpiredError` (with `now` and `not_after`)
-and `CertificateNotYetValidError` (with `now` and `not_before`), Unix seconds. A handshake that
+`TimeoutError`. A refused server certificate is one of four `OSError` subclasses, as `classify`
+names it *(0.11.0)*: `UntrustedPeerError`, `CertificateExpiredError` (with `now` and `not_after`),
+`CertificateNotYetValidError` (with `now` and `not_before`), Unix seconds, and
+`HandshakeSignatureError` when the server's handshake signature does not verify against the key in
+the certificate it showed, with the `Display` text of `BadHandshakeSignature` and rustls' own text
+in parentheses as its message *(0.12.0)*. A handshake that
 `classify` names as having no TLS version, key-exchange group or cipher suite in common is a plain
 `OSError` whose message is the `Display` text of its answer with rustls' own text in parentheses,
 such as
@@ -2197,8 +2207,8 @@ size (`read` when it is given no buffer) with `ValueError`.
   for connections; what is read from it is that context's state.
 - **A refused certificate** is `ssl.SSLCertVerificationError` and also the nettls exception
   (`UntrustedPeerError`, `CertificateExpiredError` or `CertificateNotYetValidError`, with its
-  times), raised from it. httpx turns it into `httpx.ConnectError`, with the nettls exception in
-  its exception chain.
+  times, or `HandshakeSignatureError` *(0.12.0)*), raised from it. httpx turns it into
+  `httpx.ConnectError`, with the nettls exception in its exception chain.
 - **Other failures.** Any other TLS failure is `ssl.SSLError`; for a handshake with nothing in
   common its message is the one `stream` gives *(0.12.0)*. A transport that ended during the
   handshake or without `close_notify` is `ssl.SSLEOFError`. `recv` on the socket form gives `b""`

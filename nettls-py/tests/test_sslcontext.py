@@ -26,11 +26,13 @@ from nettls_py.sslcontext import SSLContext
 from nettls_py.stream import (
     CertificateExpiredError,
     CertificateNotYetValidError,
+    HandshakeSignatureError,
     Stream,
     TlsConnection,
     UntrustedPeerError,
 )
 from test_stream import EXPIRED, NOT_YET_VALID, resigned
+from test_tls_connection import showing
 
 
 def identity(name: str) -> nettls.TlsMaterial:
@@ -188,6 +190,25 @@ def test_asyncio_reports_a_refused_certificate_as_both_ssl_and_nettls_errors():
             assert error.not_after == expired.not_after() < error.now
         if nettls_class is CertificateNotYetValidError:
             assert error.now < error.not_before == not_yet_valid.not_before()
+
+
+def test_a_certificate_shown_without_its_key_is_both_ssl_and_nettls_errors():
+    shown = identity("shown")
+    v, g, c = nettls.TransportVersion, nettls.TransportGroup, nettls.TransportCipher
+    tls12 = nettls.TransportPolicy.exactly([v.Tls12], [g.X25519], [c.Aes256Gcm])
+    config = nettls.pinned_client_config_with(
+        shown.fingerprint_sha256(), [], tls12, nettls.Expiry.Enforce
+    )
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    client = SSLContext(config).wrap_bio(incoming, outgoing, server_hostname="localhost")
+    server = TlsConnection.server(SERVER.server_config_with([], tls12))
+    with pytest.raises(ssl.SSLWantReadError):
+        client.do_handshake()
+    server.receive(outgoing.read())
+    incoming.write(showing(server.take_outgoing(), shown.cert_chain()[0]))
+    with pytest.raises(ssl.SSLCertVerificationError) as e:
+        client.do_handshake()
+    assert isinstance(e.value, HandshakeSignatureError)
 
 
 # --------------------------------------------------------------------------- #

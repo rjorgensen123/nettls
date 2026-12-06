@@ -8,7 +8,7 @@ import os
 import nettls_py as nettls
 import pytest
 
-from nettls_py.stream import TlsConnection, UntrustedPeerError
+from nettls_py.stream import HandshakeSignatureError, TlsConnection, UntrustedPeerError
 
 
 def identity(name: str) -> nettls.TlsMaterial:
@@ -129,6 +129,46 @@ def test_a_wrong_pin_is_refused_and_leaves_an_alert_to_send(server_identity):
         server.receive(alert)
     with pytest.raises(UntrustedPeerError):
         client.read()
+
+
+def showing(flight: bytes, cert: bytes) -> bytes:
+    """A TLS 1.2 server's first flight with its Certificate message replaced by one holding
+    `cert`. TLS 1.2 sends that message in the clear; TLS 1.3 encrypts it."""
+    payload, i = b"", 0
+    while i < len(flight):
+        assert flight[i] == 22, "the first flight holds handshake records only"
+        n = int.from_bytes(flight[i + 3 : i + 5], "big")
+        payload, i = payload + flight[i + 5 : i + 5 + n], i + 5 + n
+    out, i = b"", 0
+    while i < len(payload):
+        kind, n = payload[i], int.from_bytes(payload[i + 1 : i + 4], "big")
+        body = payload[i + 4 : i + 4 + n]
+        if kind == 11:
+            entry = len(cert).to_bytes(3, "big") + cert
+            body = len(entry).to_bytes(3, "big") + entry
+        out, i = out + bytes([kind]) + len(body).to_bytes(3, "big") + body, i + 4 + n
+    return b"\x16\x03\x03" + len(out).to_bytes(2, "big") + out
+
+
+def test_a_certificate_shown_without_its_key_is_a_handshake_signature_error(server_identity):
+    # The client pins the certificate it is shown; the server signs with another key.
+    shown = identity("shown")
+    v, g, c = nettls.TransportVersion, nettls.TransportGroup, nettls.TransportCipher
+    tls12 = nettls.TransportPolicy.exactly([v.Tls12], [g.X25519], [c.Aes256Gcm])
+    client = TlsConnection.client(
+        nettls.pinned_client_config_with(
+            shown.fingerprint_sha256(), [], tls12, nettls.Expiry.Enforce
+        ),
+        "localhost",
+    )
+    server = TlsConnection.server(server_identity.server_config_with([], tls12))
+    server.receive(client.take_outgoing())
+    with pytest.raises(HandshakeSignatureError) as e:
+        client.receive(showing(server.take_outgoing(), shown.cert_chain()[0]))
+    assert str(e.value).startswith(
+        "the peer's handshake signature does not verify against the key in the certificate it "
+        "showed: the peer has not shown that it holds that key ("
+    )
 
 
 def test_no_common_cipher_suite_is_named_on_both_ends(server_identity):

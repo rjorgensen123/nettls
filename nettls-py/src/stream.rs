@@ -15,13 +15,16 @@
 //! waits holds the stream, so a write from another thread waits for it. Serve
 //! each connection from one thread. Socket and TLS failures are `OSError`, as
 //! Python's own `ssl` gives them, and a timeout is `TimeoutError`. A refused
-//! server certificate is one of three `OSError` subclasses, after
+//! server certificate is one of four `OSError` subclasses, after
 //! `nettls::pin::classify` (0.11.0): `UntrustedPeerError`,
-//! `CertificateExpiredError` (with `now` and `not_after`) and
-//! `CertificateNotYetValidError` (with `now` and `not_before`), Unix seconds.
-//! A handshake that `classify` names as having no TLS version, key-exchange
-//! group or cipher suite in common is a plain `OSError` whose message gives
-//! `classify`'s text first, then rustls' own (0.12.0).
+//! `CertificateExpiredError` (with `now` and `not_after`),
+//! `CertificateNotYetValidError` (with `now` and `not_before`), Unix seconds,
+//! and `HandshakeSignatureError` when the server's handshake signature does
+//! not verify against the key in the certificate it showed (0.12.0), whose
+//! message gives `classify`'s text first, then rustls' own. A handshake that
+//! `classify` names as having no TLS version, key-exchange group or cipher
+//! suite in common is a plain `OSError` whose message gives `classify`'s text
+//! first, then rustls' own (0.12.0).
 //!
 //! `TlsConnection` (0.12.0) is the same connection without a socket, for an
 //! event loop: the caller moves the ciphertext (`receive`, `take_outgoing`).
@@ -61,6 +64,12 @@ pyo3::create_exception!(
     CertificateNotYetValidError,
     PyOSError,
     "The server's certificate is trusted but not valid yet; `now` and `not_before` are Unix seconds (0.11.0)."
+);
+pyo3::create_exception!(
+    nettls_py,
+    HandshakeSignatureError,
+    PyOSError,
+    "The server's handshake signature does not verify against the key in the certificate it showed: the server has not shown that it holds that key (0.12.0)."
 );
 
 /// The most `read` returns in one call.
@@ -269,10 +278,11 @@ fn take_socket(sock: &Bound<'_, PyAny>) -> PyResult<TcpStream> {
 
 /// An I/O failure as Python's own sockets give it. The stream's socket is
 /// blocking, so `WouldBlock` can only mean that its timeout ran out. A refused
-/// certificate is the exception `nettls::pin::classify` names (0.11.0). A
-/// handshake `classify` names as having no TLS version, key-exchange group or
-/// cipher suite in common is an `OSError` with `classify`'s text before
-/// rustls' own (0.12.0).
+/// certificate is the exception `nettls::pin::classify` names (0.11.0), and a
+/// handshake signature that does not verify is `HandshakeSignatureError` with
+/// `classify`'s text before rustls' own (0.12.0). A handshake `classify` names
+/// as having no TLS version, key-exchange group or cipher suite in common is
+/// an `OSError` with `classify`'s text before rustls' own (0.12.0).
 fn io_err(e: io::Error) -> PyErr {
     use nettls::pin::Rejection;
     if e.kind() == io::ErrorKind::WouldBlock {
@@ -290,6 +300,9 @@ fn io_err(e: io::Error) -> PyErr {
             CertificateNotYetValidError::new_err(msg),
             Some((now, "not_before", not_before)),
         ),
+        Rejection::BadHandshakeSignature => {
+            return HandshakeSignatureError::new_err(format!("{rejection} ({msg})"));
+        }
         Rejection::NoCommonVersion
         | Rejection::NoCommonGroup
         | Rejection::NoCommonCipherSuite
@@ -773,6 +786,10 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "CertificateNotYetValidError",
         py.get_type::<CertificateNotYetValidError>(),
+    )?;
+    m.add(
+        "HandshakeSignatureError",
+        py.get_type::<HandshakeSignatureError>(),
     )?;
     Ok(())
 }

@@ -209,6 +209,20 @@ fn classify_names_a_handshake_with_nothing_in_common() {
 }
 
 #[test]
+fn classify_names_a_handshake_signature_that_does_not_verify() {
+    use nettls::rustls::{CertificateError, Error};
+    let wrong_key = Error::InvalidCertificate(CertificateError::BadSignature);
+    assert_eq!(classify(&wrong_key), Rejection::BadHandshakeSignature);
+    let other_key_type = Error::InvalidCertificate(
+        CertificateError::UnsupportedSignatureAlgorithmForPublicKeyContext {
+            signature_algorithm_id: Vec::new(),
+            public_key_algorithm_id: Vec::new(),
+        },
+    );
+    assert_eq!(classify(&other_key_type), Rejection::BadHandshakeSignature);
+}
+
+#[test]
 fn each_answer_reads_as_one_plain_sentence() {
     let texts = [
         (
@@ -229,6 +243,11 @@ fn each_answer_reads_as_one_plain_sentence() {
             },
             "the peer's certificate is trusted but not valid yet: notBefore 20, now 10 \
              (Unix seconds)",
+        ),
+        (
+            Rejection::BadHandshakeSignature,
+            "the peer's handshake signature does not verify against the key in the certificate \
+             it showed: the peer has not shown that it holds that key",
         ),
         (
             Rejection::NoCommonVersion,

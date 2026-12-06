@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use nettls::pin::{Rejection, classify};
 use nettls::rustls;
 use nettls::{
     CertSource, SelfSignedParams, TlsMaterial, cert_fingerprint_sha256, install_crypto_provider,
@@ -81,19 +82,16 @@ async fn serve(config: Arc<rustls::ServerConfig>) -> u16 {
 
 /// One handshake with the enrollment client. Returns the fingerprint of the
 /// certificate the server showed.
-async fn look(port: u16) -> Result<String, String> {
-    let tcp = TcpStream::connect(("127.0.0.1", port))
-        .await
-        .map_err(|e| e.to_string())?;
+async fn look(port: u16) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await?;
     let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
     let mut tls = TlsConnector::from(unverified_client_config().unwrap())
         .connect(name, tcp)
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     let cert = tls.get_ref().1.peer_certificates().unwrap()[0].clone();
     let mut buf = Vec::new();
-    tls.read_to_end(&mut buf).await.map_err(|e| e.to_string())?;
-    cert_fingerprint_sha256(&cert).map_err(|e| e.to_string())
+    tls.read_to_end(&mut buf).await?;
+    Ok(cert_fingerprint_sha256(&cert)?)
 }
 
 #[tokio::test]
@@ -118,5 +116,6 @@ async fn a_server_without_the_key_does_not_get_through() {
     let (shown, signing) = (fresh("shown"), fresh("signing"));
     let port = serve(copied_certificate(&shown, &signing)).await;
     let err = look(port).await.unwrap_err();
-    assert!(err.contains("BadSignature"), "{err}");
+    assert!(err.to_string().contains("BadSignature"), "{err}");
+    assert_eq!(classify(&*err), Rejection::BadHandshakeSignature, "{err}");
 }

@@ -591,6 +591,14 @@ httpx gives `httpx.ReadError` for a response cut that way. The new property
 `context.suppress_ragged_eofs = True` chooses the lenient reading, a value that is
 not `True` or `False` is refused, and `wrap_bio` is unchanged.
 
+### Added — a named answer for a handshake signature that does not verify *(2026-12-06)*
+
+`pin::classify` answers `Rejection::BadHandshakeSignature`, where it answered
+`Other`, when a peer's handshake signature does not verify against the key in the
+certificate it showed, as with a server that shows a pinned certificate without
+holding its key. In Python it is `HandshakeSignatureError`. Such a handshake was
+refused before as well.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python
