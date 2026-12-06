@@ -316,9 +316,13 @@ against a rotating peer, `Trust` is the tool.
 
 ### When something is off
 
-The library does not guess. If it meets an announcement it cannot verify, it stops and says what
-is wrong — unknown certificate, invalid signature, or an abandoned certificate. Then a human must
-approve anew.
+The library does not guess. An announcement that does not verify is refused, and nothing is
+stored: one that does not hold, such as a signature that fails, is `TlsError::ProofInvalid`, and
+one issued for another current or previous certificate than the one stored for the peer is
+`TlsError::Chain`. In a handshake, a certificate that is neither the peer's current nor its
+stored next is refused, and `pin::classify` gives `Rejection::Untrusted`. nettls does not mend the
+relation: starting it again is the program's and the operator's step, with a new generation 0
+that an operator approves anew with the peers.
 
 There is a defined way down too: `FallToMode1` describes the transition to static pinning when
 the rotation cannot continue. The point is that the downgrade is a choice someone makes, never

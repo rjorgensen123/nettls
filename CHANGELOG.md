@@ -471,6 +471,16 @@ signature 6746 characters of hex, and every node of a relation must move at
 once. The announcement and the support statement are still signed with ECDSA
 P-256, with the certificate's key.
 
+### Added — `spec/SPEC-rotation.md`; `docs/API.md` and `docs/Usage.md` corrected *(2026-12-06)*
+
+`spec/SPEC-rotation.md` says how a certificate is replaced and the identity
+kept: the parties, generation 0, the messages and what each proves, the rules
+and the times. `docs/API.md` says `Encode`, not `Proof`, for a promise that
+cannot be serialized, and explains `attempt_at` in `Schedule::new`.
+`docs/Usage.md` says what nettls reports when an announcement or a certificate
+is refused, and that starting the relation again is the program's and the
+operator's step.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

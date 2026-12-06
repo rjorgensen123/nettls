@@ -49,6 +49,10 @@ the [README](README.md) and under [`docs/`](docs/Home.md).
 - **nettls' own files go through one module** *(0.12.0)*: `src/files.rs`, by the rules in
   `spec/SPEC-files.md`. No other module touches the file system. Guard:
   `no_module_but_this_one_touches_the_file_system` in `src/files.rs`.
+- **The rotation is held against `spec/SPEC-rotation.md`** *(0.12.0)*: how a certificate is
+  replaced and the identity kept, with the parties, generation 0, the messages and what each
+  proves, the rules and the course of a rotation. This rule has no guard: it is read against
+  the code.
 - **The minimum Rust version is `rust-version` in `Cargo.toml`.** CI checks every target with
   exactly that version, and runs the rest on the newest stable Rust. CI runs on Linux; the build,
   test and minimum-version jobs run in the `rust:1-bookworm` container. The Python package

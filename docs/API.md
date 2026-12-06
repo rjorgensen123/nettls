@@ -936,6 +936,11 @@ pub fn draw_roll_time(issued: i64) -> Result<i64, TlsError>;   // issued + 7 d Â
 pub fn interval_after(elapsed_s: i64) -> i64;                  // retry cadence: tight, then sparser
 ```
 
+`attempt_at` in `Schedule::new` is the time, in Unix seconds, at which the next rotation is due:
+while nothing is announced, `should_announce(now)` is true once `now` reaches it. Draw it with
+`draw_roll_time` from the certificate's issuance; `0` makes it due at once, and
+after each switch `rolled` draws the next time itself, from the time of the switch.
+
 Times are Unix seconds as `i64`, and any value is taken; none is checked for range *(0.12.0)*. Where
 a call cannot compute the time or the seconds it gives, it is `Params`, saying which time could not
 be used, and nothing changes: `draw_roll_time`, and `rolled` through it, when the drawn time does
@@ -1052,7 +1057,7 @@ impl Announcer {
     pub fn pending(&self) -> Result<Option<Announcement>, TlsError>;
         // should_announce and pending: a poisoned lock is `LockPoisoned` (0.12.0)
     pub fn save_pending(&self) -> Result<(), TlsError>;   // prepare/acked call it (0.10.0); NOT the key
-        // acked_handled calls it too (0.12.0); Proof if the promise cannot be serialized
+        // acked_handled calls it too (0.12.0); Encode if the promise cannot be serialized
 }
 ```
 

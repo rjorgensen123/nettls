@@ -256,7 +256,7 @@ server_config = resolver.server_config()          # bind once; it follows the sw
 announcer = an.Announcer.new(
     "gw", "/tls/rotation", an.mode2_params("gw", ["gw"]), resolver,
     an.OwnMaterial(None, (anchor.fingerprint_sha256(), anchor.anchor_pkcs8())),
-    an.Schedule(["peer"], 0), password,
+    an.Schedule(["peer"], 0), password,           # 0: a rotation is due at once
 )
 
 announcement = announcer.prepare(now)             # make, store, announce
