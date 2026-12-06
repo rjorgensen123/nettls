@@ -148,8 +148,8 @@ pub struct IdentityReport {
     /// *(0.12.0)*.
     pub days_until_expiry: i64,
     /// The crate's own expiry warning: half the certificate's lifetime has
-    /// passed, or less than a day is left *(0.11.0)*. Owned HERE, never
-    /// re-derived by a consumer.
+    /// passed, or at most a day is left until `not_after` *(0.11.0)*. Owned
+    /// HERE, never re-derived by a consumer.
     pub expiry_warning: bool,
 }
 
@@ -160,7 +160,12 @@ pub struct RotationReport {
     pub waiting_for: Vec<String>,
     /// Has the 12-hour alarm fired?
     pub alarm: bool,
-    /// Seconds until the certificate in use expires (the countdown).
+    /// The countdown, [`Status::seconds_until_stop`] as the announcer status
+    /// gave it: `expires - now` for the times the program passed to the
+    /// announcer's `status`. A [`Status`] the program builds itself carries
+    /// whatever it was given, and the report shows that as given. It decides
+    /// nothing in the report: the report's expiry level and headline come from
+    /// the certificate and `now` alone *(0.12.0)*.
     pub seconds_until_stop: i64,
     /// The announcer's previous key is missing, so it cannot rotate
     /// *(0.12.0)*. Copied from [`Status::previous_key_missing`].
@@ -281,6 +286,18 @@ impl Report {
     /// from the last day before expiry and after it. In mode 2, which rotates
     /// after about a week, amber therefore means the rotation has failed.
     ///
+    /// The expiry level and headline come from `material` and `now` alone
+    /// *(0.12.0)*; the `seconds_until_stop` of `announcer_status` is copied
+    /// into the report and decides nothing. The certificate is valid up to and
+    /// including its `not_after`, as everywhere in the crate *(0.12.0)*. The
+    /// headline "certificate expires within a day — communication stops then"
+    /// holds from 86 400 seconds before `not_after` through `not_after`
+    /// itself, at which `days_until_expiry` is 0. The headline "certificate
+    /// expired — communication stops" holds from the first second after
+    /// `not_after`, at which `days_until_expiry` is -1. Only a broken trust
+    /// chain and a certificate not valid yet take the headline before these
+    /// two.
+    ///
     /// Any `now` is taken *(0.12.0)*: the comparisons with the thresholds
     /// saturate, which gives the right answer, and `days_until_expiry` is
     /// exact.
@@ -307,7 +324,9 @@ impl Report {
     /// and each name in `waiting_for` a component name, by
     /// [`canonical::require_component_name`](crate::canonical::require_component_name).
     /// Anything outside its rule is [`TlsError::Params`], and the value is
-    /// not repeated. The rest of the announcer status is numbers and flags.
+    /// not repeated. The rest of the announcer status is numbers and flags,
+    /// taken as they are; `seconds_until_stop` decides nothing in the report
+    /// *(0.12.0)*.
     pub fn collect(
         now: i64,
         material: &TlsMaterial,
@@ -351,7 +370,9 @@ impl Report {
             .map(|(nb, na)| na.saturating_sub(now) <= ((na - nb) / 2).max(DAY_S))
             .unwrap_or(true);
         let last_day = left.is_some_and(|s| s <= DAY_S);
-        let expired = left.is_some_and(|s| s <= 0);
+        // Valid up to and including `not_after`, as everywhere in the crate:
+        // expired from the first second after it.
+        let expired = left.is_some_and(|s| s < 0);
         let not_valid_yet = material.not_before().is_some_and(|nb| now < nb);
         let identity = IdentityReport {
             fingerprint_sha256: material.fingerprint_sha256(),
@@ -387,10 +408,6 @@ impl Report {
             .as_ref()
             .map(|r| r.previous_key_missing)
             .unwrap_or(false);
-        let stopping = rotation
-            .as_ref()
-            .map(|r| r.seconds_until_stop <= 0)
-            .unwrap_or(false);
         let waiting = rotation
             .as_ref()
             .map(|r| !r.waiting_for.is_empty())
@@ -403,7 +420,7 @@ impl Report {
                 Level::Alert,
                 "certificate not valid yet — peers refuse it".to_string(),
             )
-        } else if expired || stopping {
+        } else if expired {
             (
                 Level::Alert,
                 "certificate expired — communication stops".to_string(),
@@ -432,7 +449,8 @@ impl Report {
                 ),
             )
         } else if expiry_warning {
-            (Level::Warn, format!("certificate expires in {days} days"))
+            let unit = if days == 1 { "day" } else { "days" };
+            (Level::Warn, format!("certificate expires in {days} {unit}"))
         } else if waiting || !pending.is_empty() {
             (Level::Warn, "rotation pending".to_string())
         } else {

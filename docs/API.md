@@ -1114,12 +1114,15 @@ impl Status {
 }
 ```
 
-`seconds_until_stop` counts to the moment communication actually **stops** (certificate expiry)
-— not to the next retry, not to the alarm. It is `expires - now`, exact: when that does not fit in
-an `i64`, `Schedule::status` and `Announcer::status` give `Params` instead of a `Status`
-*(0.12.0)*. With `set_roll_without_acks` on, the switch comes `ROLL_WITHOUT_ACKS_AFTER_S` after the
-announcement, and a waiting peer that has not stored the new certificate stops trusting ours then,
-which can be before this count ends *(0.12.0)*.
+`seconds_until_stop` is `expires - now`, exact, where `expires` is the `not_after` of the running
+certificate: the seconds until the last second the certificate is accepted. The second after,
+communication actually **stops**; the count is not to the next retry, not to the alarm. When
+`expires - now` does not fit in an `i64`, `Schedule::status` and `Announcer::status` give `Params`
+instead of a `Status` *(0.12.0)*. With `set_roll_without_acks` on, the switch comes
+`ROLL_WITHOUT_ACKS_AFTER_S` after the announcement, and a waiting peer that has not stored the new
+certificate stops trusting ours then, which can be before this count ends *(0.12.0)*.
+`Report::collect` copies the count into the report as it is given and decides nothing by it: the
+report's expiry level and headline come from the certificate and `now` alone *(0.12.0)*.
 
 `previous_key_missing` *(0.12.0)* is `true` when the announcer's start found no previous-key file
 and took the certificate in its directory, another one than the anchor, as current, with no
@@ -1540,8 +1543,9 @@ so the check is where they are used: the `PeerReport` constructors store what th
 
 A refusal of an entry names the field and its place in the list (`peer 3: name`, `waiting_for 0`)
 and does not repeat the value; the text names at most the one character that broke a name rule.
-The rest of the announcer status is numbers and flags. The report types are serialized as their
-fields stand.
+The rest of the announcer status is numbers and flags, taken as they are; `seconds_until_stop` is
+copied into `RotationReport` and decides nothing in the report *(0.12.0)*. The report types are
+serialized as their fields stand.
 
 **What `summary()` gives** *(0.12.0)*. The three headlines that name peers are
 `trust chain broken to <names> — operator action required`, `no answer from <names>` and
@@ -1568,6 +1572,15 @@ after it. In mode 2, which rotates after about a week, `Warn` therefore means th
 failed. `days_until_expiry` is rounded down, so it is negative from the first second after
 expiry. `Report::collect` takes any `now` *(0.12.0)*: `days_until_expiry` is exact, and the
 comparisons behind `expiry_warning` and `level` saturate, which gives the right answer.
+
+The expiry level and headline come from the certificate the report is made for and `now` alone
+*(0.12.0)*: the `seconds_until_stop` of the announcer status decides nothing. The certificate is
+valid up to and including its `not_after`, as everywhere in the crate *(0.12.0)*. The headline
+`certificate expires within a day — communication stops then` holds from 86 400 seconds before
+`not_after` through `not_after` itself, at which `days_until_expiry` is 0. The headline
+`certificate expired — communication stops` holds from the first second after `not_after`, at
+which `days_until_expiry` is -1. Only a broken trust chain and a certificate not valid yet take
+the headline before these two.
 
 **A certificate not valid yet** *(0.12.0)*, with `now` before its `not_before`, makes the report
 `Alert` with the headline `certificate not valid yet — peers refuse it`, in place of every other

@@ -1005,6 +1005,15 @@ def test_a_peer_that_does_not_answer_is_alert():
     assert data["peers"][0]["state"] == "unreachable"
 
 
+def test_a_countdown_of_zero_does_not_make_the_report_say_expired():
+    st = nettls.status
+    m = nettls.TlsMaterial.load(nettls.CertSource.self_signed(A.mode2_params("gw", ["gw"])))
+    report = st.Report.collect(m.not_before(), m, A.Status([], False, 0), [])
+    data = json.loads(report.dumps())
+    assert data["level"] == "ok" and data["headline"] == "TLS ok"
+    assert data["rotation"]["seconds_until_stop"] == 0
+
+
 def test_the_summary_names_no_peer_after_the_peers_are_reversed():
     st = nettls.status
     m = nettls.TlsMaterial.load(nettls.CertSource.self_signed(A.mode2_params("gw", ["gw"])))

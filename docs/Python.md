@@ -418,14 +418,17 @@ lowercase hex characters, or a name waited for that is not a component name *(0.
 `PeerReport` attribute you set yourself is checked there too, as in Rust; the error does not repeat
 the value.
 
-With an announcer, give `announcer.status(now, expires)` in place of `None`. Its
-`previous_key_missing`, `report.rotation.previous_key_missing` in the report, is `True` while the
-announcer has no previous key and nothing is pending, after a start that found no previous-key file
-and took the certificate in the directory, another than the anchor, as current. The node then
-cannot rotate: the report is `Level.Alert`, and `announcer.prepare(now)` raises `IoError`
-*(0.12.0)*. [Usage](Usage.md#when-something-is-off) says what an operator does then. A `Status`
-you build yourself takes `previous_key_missing` as an optional fourth argument, `False` when left
-out *(0.12.0)*.
+With an announcer, give `announcer.status(now, expires)` in place of `None`, where `expires` is the
+`not_after` of the running certificate, `material.not_after()`. Its `seconds_until_stop` comes into
+the report as `report.rotation.seconds_until_stop` and decides nothing: the expiry level and
+headline come from `material` and `now` alone *(0.12.0)*. Its `previous_key_missing`,
+`report.rotation.previous_key_missing` in the report, is `True` while the announcer has no previous
+key and nothing is pending, after a start that found no previous-key file and took the certificate
+in the directory, another than the anchor, as current. The node then cannot rotate: the report is
+`Level.Alert`, and `announcer.prepare(now)` raises `IoError` *(0.12.0)*.
+[Usage](Usage.md#when-something-is-off) says what an operator does then. A `Status` you build
+yourself takes `previous_key_missing` as an optional fourth argument, `False` when left out
+*(0.12.0)*.
 
 ---
 

@@ -559,6 +559,15 @@ belong to the private one; they now compare the two instead of sealing and
 opening a probe. The private key does not say which KEM it is for: a program
 that stores it alone stores that too, or uses the default throughout.
 
+### ⚠ Fixed — the status report takes expiry from the certificate alone *(2026-12-06)*
+
+`status::Report::collect` said "certificate expired" when the announcer status
+it was given had `seconds_until_stop` at 0 or below, whatever the certificate
+said. The level and the headline now come from the certificate and `now`
+alone, and the countdown is shown as given. The report counts a certificate
+as expired from the first second after `not_after`, as the rest of the crate
+does, and one day reads "1 day".
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

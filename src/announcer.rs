@@ -1708,8 +1708,11 @@ pub struct Status {
     pub waiting_for: Vec<String>,
     /// Has the alarm fired? (12 hours since the announcement was first published.)
     pub alarm: bool,
-    /// Seconds until internal communication actually **stops** — that is,
-    /// until the running certificate expires.
+    /// `expires - now` for the `expires` and `now` given to
+    /// [`Schedule::status`] or [`Announcer::status`], with `expires` the
+    /// running certificate's `not_after`: the seconds until the last second
+    /// the certificate is accepted. The second after, internal communication
+    /// actually **stops**.
     ///
     /// This is the number the countdown shows. **Not** time until the next
     /// attempt, not time until the alarm: time until the app stops working.

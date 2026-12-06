@@ -3,10 +3,12 @@
 //! (Summary for every user, Report for the admin surface), levels and
 //! headlines owned by the crate.
 
-use nettls::announcer::Status;
+use std::sync::Arc;
+
+use nettls::announcer::{Announcer, OwnMaterial, Schedule, Status};
 use nettls::generations::{Generation, Generations};
 use nettls::status::{Level, PeerReport, PeerState, Report};
-use nettls::{CertSource, SelfSignedParams, TlsError, TlsMaterial};
+use nettls::{CertSource, RotatingResolver, SelfSignedParams, TlsError, TlsMaterial};
 
 fn material(valid_days: u32) -> TlsMaterial {
     TlsMaterial::load(&CertSource::self_signed(
@@ -157,6 +159,110 @@ fn the_last_day_and_after_expiry_are_alert() {
     assert_eq!(r.level, Level::Alert);
     assert!(r.headline.contains("expired"), "{}", r.headline);
     assert_eq!(r.identity.days_until_expiry, -1);
+}
+
+const LAST_DAY: &str = "certificate expires within a day — communication stops then";
+const EXPIRED: &str = "certificate expired — communication stops";
+
+#[test]
+fn at_not_after_the_last_day_holds_and_the_second_after_it_is_expired() {
+    // 0.12.0: valid up to and including `not_after`, as everywhere in the crate.
+    let m = material(30);
+    let na = m.not_after().unwrap();
+
+    let r = Report::collect(na, &m, None, vec![]).unwrap();
+    assert_eq!((r.level, r.headline.as_str()), (Level::Alert, LAST_DAY));
+    assert_eq!(r.identity.days_until_expiry, 0);
+
+    let r = Report::collect(na + 1, &m, None, vec![]).unwrap();
+    assert_eq!((r.level, r.headline.as_str()), (Level::Alert, EXPIRED));
+    assert_eq!(r.identity.days_until_expiry, -1);
+}
+
+#[test]
+fn the_expiry_headline_says_1_day_and_2_days() {
+    // 0.12.0
+    let m = material(30);
+    let na = m.not_after().unwrap();
+    let r = Report::collect(na - DAY - 1, &m, None, vec![]).unwrap();
+    assert_eq!(
+        (r.level, r.headline.as_str()),
+        (Level::Warn, "certificate expires in 1 day")
+    );
+    let r = Report::collect(na - 2 * DAY, &m, None, vec![]).unwrap();
+    assert_eq!(
+        (r.level, r.headline.as_str()),
+        (Level::Warn, "certificate expires in 2 days")
+    );
+}
+
+#[test]
+fn the_countdown_in_the_announcer_status_does_not_change_the_expiry_answer() {
+    // 0.12.0: a year left, whatever countdown the program hands in.
+    let (m, t) = (material(365), now());
+    let plain = Report::collect(t, &m, None, vec![]).unwrap();
+    assert_eq!(
+        (plain.level, plain.headline.as_str()),
+        (Level::Ok, "TLS ok")
+    );
+    for seconds_until_stop in [0, -1, i64::MIN, i64::MAX] {
+        let status = Status {
+            waiting_for: vec![],
+            alarm: false,
+            seconds_until_stop,
+            previous_key_missing: false,
+        };
+        let r = Report::collect(t, &m, Some(&status), vec![]).unwrap();
+        assert_eq!(r.level, plain.level, "{seconds_until_stop}");
+        assert_eq!(r.headline, plain.headline, "{seconds_until_stop}");
+        assert_eq!(r.rotation.unwrap().seconds_until_stop, seconds_until_stop);
+    }
+}
+
+#[test]
+fn the_announcer_status_for_the_same_certificate_gives_the_same_answer_at_each_boundary() {
+    // 0.12.0: `announcer.status(now, not_after)` adds nothing to the expiry
+    // answer, which is that of the certificate and `now` alone.
+    let m = material(30);
+    let (nb, na) = (m.not_before().unwrap(), m.not_after().unwrap());
+    let dir = std::env::temp_dir().join(format!("nettls-status-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    m.save_pem(&dir).unwrap();
+    let announcer = Announcer::new(
+        "gateway",
+        &dir,
+        SelfSignedParams::new("localhost", ["localhost"]),
+        Arc::new(RotatingResolver::new(&m).unwrap()),
+        OwnMaterial {
+            previous: None,
+            current: (m.fingerprint_sha256(), m.anchor_pkcs8().unwrap()),
+        },
+        Schedule::new(vec!["service".to_string()], 0).unwrap(),
+        None,
+    )
+    .unwrap();
+    for (t, level, headline) in [
+        (
+            nb + (na - nb) / 2,
+            Level::Warn,
+            "certificate expires in 15 days",
+        ),
+        (na - DAY, Level::Alert, LAST_DAY),
+        (na, Level::Alert, LAST_DAY),
+        (na + 1, Level::Alert, EXPIRED),
+    ] {
+        let status = announcer.status(t, na).unwrap();
+        let r = Report::collect(t, &m, Some(&status), vec![]).unwrap();
+        assert_eq!((r.level, r.headline.as_str()), (level, headline), "at {t}");
+        let plain = Report::collect(t, &m, None, vec![]).unwrap();
+        assert_eq!(
+            (plain.level, plain.headline),
+            (r.level, r.headline),
+            "at {t}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

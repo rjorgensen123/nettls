@@ -363,14 +363,15 @@ current one. When a start does not find it and the directory holds the pair of a
 than your anchor, the node serves that certificate, but unless a rotation was already pending it
 cannot rotate: peers that hold a previous certificate refuse an announcement without that key's
 signature. A rotation that was pending is switched as usual, and the switch gives the node a
-previous key again. While it cannot rotate, the node says so: `status()` has
-`previous_key_missing` set and a message that begins with `ERROR:`; the status report is `Alert`,
-with the headline `previous key missing — cannot rotate; an operator must restore it or start over`
-unless something more urgent takes it; and `prepare()` refuses with `TlsError::Io`, naming the
-file, before it makes or writes anything. `should_announce()` may still say yes, and `prepare()`
-then refuses each time. The announcer's own pair in the directory (`material.locked` with a
-password, `cert.pem` and `key.pem` without) that cannot be loaded fails the start with the load's
-own error, also when the previous-key file is missing.
+previous key again. While it cannot rotate, the node says so: `status(now, expires)`, with `expires`
+the `not_after` of the certificate in use, has `previous_key_missing` set and a message that begins
+with `ERROR:`; the status report is `Alert`, with the headline
+`previous key missing — cannot rotate; an operator must restore it or start over` unless something
+more urgent takes it; and `prepare()` refuses with `TlsError::Io`, naming the file, before it makes
+or writes anything. `should_announce()` may still say yes, and `prepare()` then refuses each time.
+The announcer's own pair in the directory (`material.locked` with a password, `cert.pem` and
+`key.pem` without) that cannot be loaded fails the start with the load's own error, also when the
+previous-key file is missing.
 
 There are two ways out; take one before the certificate in use expires and communication stops.
 First, put the previous-key file back, from a backup of the announcer's directory taken since the
