@@ -30,6 +30,13 @@
 //! is randomized, so its bytes are never compared: the stored signature must
 //! verify over the canonical bytes under the fixed key's public key.
 //!
+//! `testvectors/canonical-earlier.json` holds the same three messages in
+//! their earlier form, signed with Ed25519 alone, as nettls made them before
+//! the hybrid signature; the approval and the receipt were released in that
+//! form *(0.12.0)*. Ed25519 is deterministic, so there the signature's bytes are
+//! compared too, and each message nettls makes in that form must verify
+//! through `from_json` and `verify`. That file is never written by a test.
+//!
 //! The vector names, descriptions and JSON field names went English on
 //! 2026-08-15 together with the wire keys, before first adoption. The
 //! canonical BYTES and signatures are unchanged — only versioned — they are
@@ -37,7 +44,10 @@
 
 use std::collections::BTreeMap;
 
+use nettls::announcement::{Handled, Receipt};
+use nettls::approval::Approval;
 use nettls::canonical;
+use nettls::signature::SignatureKind;
 
 const VECTOR_FILE: &str = "testvectors/canonical.json";
 
@@ -147,6 +157,17 @@ fn build() -> BTreeMap<String, Vector> {
     );
 
     add(
+        "keychange-01-component",
+        "key change for a component — the old key vouches for the new one (0.12.0)",
+        canonical::keychange_v1("component", "service", FP_A, FP_B, 1_700_000_000).unwrap(),
+    );
+    add(
+        "keychange-02-key-id",
+        "key change for a key id — the looser name rule, a colon included (0.12.0)",
+        canonical::keychange_v1("key-id", "op:alice", FP_B, FP_C, 1_700_000_000).unwrap(),
+    );
+
+    add(
         "pairsecret-01-plain",
         "rotation of the pair secret — signed by both parties",
         canonical::pairsecret_v1("service", "gateway", FP_A, FP_B, 1_700_000_000).unwrap(),
@@ -232,4 +253,185 @@ fn vectors_match_byte_for_byte() {
         "new vectors that are not committed: {new_ones:?} — run:\n    \
          WRITE_VECTORS=1 cargo test --test testvectors"
     );
+}
+
+// --------------------------------------------------------------------------- //
+// The earlier form
+// --------------------------------------------------------------------------- //
+
+/// The earlier form's vectors: the approval, the receipt and the handled
+/// message signed with Ed25519 alone, as nettls made them before the hybrid
+/// signature *(0.12.0)*.
+const EARLIER_VECTOR_FILE: &str = "testvectors/canonical-earlier.json";
+
+/// A vector of the earlier form.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EarlierVector {
+    /// What the vector covers, in plain text.
+    what: String,
+    /// The canonical string as hex.
+    canonical_hex: String,
+    /// The Ed25519 signature over the string with [`ed25519_seed`], over the
+    /// bytes alone, with no context. Ed25519 is deterministic, so its bytes are
+    /// compared.
+    ed25519_sig_hex: String,
+}
+
+/// The Ed25519 private key the earlier vectors are signed with: the bytes 1 to
+/// 32. Fixed, public, test vectors only.
+fn ed25519_seed() -> krypto::SecretBuf {
+    krypto::SecretBuf::from_vec((1..=32).collect()).unwrap()
+}
+
+/// The public key of [`ed25519_seed`].
+// krypto marks Ed25519 alone as deprecated; the earlier vectors are signed with it, and krypto has no other function for its public key.
+#[allow(deprecated)]
+fn ed25519_public() -> Vec<u8> {
+    krypto::sign::ed25519_public(&ed25519_seed())
+        .unwrap()
+        .to_vec()
+}
+
+/// The earlier vectors as nettls makes them: (canonical bytes, signature
+/// as hex), made with `new_with` and `SignatureKind::Ed25519` and checked to
+/// verify through `from_json` and `verify` with the Ed25519 public key.
+fn build_earlier() -> BTreeMap<String, (Vec<u8>, String)> {
+    let seed = ed25519_seed();
+    let public = ed25519_public();
+    let ed25519 = SignatureKind::Ed25519;
+    let mut v = BTreeMap::new();
+
+    for (name, peer, fp, approved_by, timestamp) in [
+        (
+            "approve-01-plain",
+            "gateway",
+            FP_A,
+            "operator".to_string(),
+            1_700_000_000,
+        ),
+        (
+            "approve-02-non-ascii",
+            "gateway",
+            FP_A,
+            "bjørn-øyvind".to_string(),
+            1_700_000_000,
+        ),
+        ("approve-03-time-zero", "service", FP_B, "a".to_string(), 0),
+        (
+            "approve-04-time-negative",
+            "service",
+            FP_B,
+            "a".to_string(),
+            -1,
+        ),
+        (
+            "approve-05-max-lengths",
+            &"p".repeat(32),
+            FP_C,
+            "u".repeat(64),
+            1,
+        ),
+    ] {
+        let made = Approval::new_with(peer, fp, &approved_by, timestamp, "portal", &seed, ed25519)
+            .unwrap();
+        let json = made.to_json().unwrap();
+        let keys = |id: &str| (id == "portal").then(|| public.clone());
+        Approval::from_json(&json)
+            .unwrap()
+            .verify(peer, &keys)
+            .unwrap_or_else(|e| panic!("the earlier vector '{name}' does not verify: {e}"));
+        v.insert(name.to_string(), (made.canonical().unwrap(), json.sig));
+    }
+
+    let receipt =
+        Receipt::new_with("service", "gateway", FP_C, 1_700_000_000, &seed, ed25519).unwrap();
+    let json = receipt.to_json().unwrap();
+    Receipt::from_json(&json)
+        .unwrap()
+        .verify("service", &public, FP_C)
+        .expect("the earlier receipt verifies");
+    v.insert(
+        "ack-01-plain".to_string(),
+        (receipt.canonical().unwrap(), json.sig),
+    );
+
+    let handled =
+        Handled::new_with("service", "gateway", FP_C, 1_700_000_000, &seed, ed25519).unwrap();
+    let json = handled.to_json().unwrap();
+    Handled::from_json(&json)
+        .unwrap()
+        .verify("service", &public, FP_C)
+        .expect("the earlier handled message verifies");
+    v.insert(
+        "handled-01-plain".to_string(),
+        (handled.canonical().unwrap(), json.sig),
+    );
+
+    v
+}
+
+/// A receipt as the released code made it in the earlier form, signed with
+/// [`ed25519_seed`].
+const RELEASED_RECEIPT: &str = r#"{"v":"nettls-rotate-ack/v2","acker":"core","announcer":"portal","new_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sent_at":1700000000,"sig":"416eb8e3ca33befcb54792df4b80e219d1ff4d074d9ea6b3a90dbbee9688897b15f1b07ad7c1c9813bd9b14644ff83d8eea570fc4bb448c7f2cc089a5359920f"}"#;
+
+/// An approval as the released code made it in the earlier form, signed with
+/// [`ed25519_seed`].
+const RELEASED_APPROVAL: &str = r#"{"v":"nettls-approve/v1","peer":"portal","fingerprint":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","approved_by":"alice","timestamp":1700000000,"key_id":"portal","sig":"7925c90a5e9d48867a7f83a79a0d4820d91fb93f0d2cc511f95e5b046bc9092ad099d8ef976b47646c0c60ea67e5a1c8195ab59b3d232abd4a6128a05df38901"}"#;
+
+/// The Ed25519 public key the released code gave for [`ed25519_seed`].
+const RELEASED_ED25519_PUBLIC: &str =
+    "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664";
+
+#[test]
+fn messages_the_released_code_made_in_the_earlier_form_verify() {
+    let public = krypto::hex::decode(RELEASED_ED25519_PUBLIC).unwrap();
+    assert_eq!(public, ed25519_public());
+
+    let receipt: nettls::announcement::ReceiptJson =
+        serde_json::from_str(RELEASED_RECEIPT).unwrap();
+    let receipt = Receipt::from_json(&receipt).unwrap();
+    assert_eq!(receipt.kind(), SignatureKind::Ed25519);
+    receipt
+        .verify("core", &public, &"a".repeat(64))
+        .expect("the released receipt verifies with the 32-byte key");
+
+    let approval: nettls::approval::ApprovalJson = serde_json::from_str(RELEASED_APPROVAL).unwrap();
+    let approval = Approval::from_json(&approval).unwrap();
+    assert_eq!(approval.kind(), SignatureKind::Ed25519);
+    let keys = |id: &str| (id == "portal").then(|| public.clone());
+    approval
+        .verify("portal", &keys)
+        .expect("the released approval verifies with the 32-byte key");
+}
+
+#[test]
+fn the_earlier_vectors_match_byte_for_byte() {
+    // The file is the earlier form as nettls made it before the hybrid
+    // signature, and is not written by this test: what nettls makes must
+    // give the same bytes.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(EARLIER_VECTOR_FILE);
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("could not read {}: {e}", path.display()));
+    let reference: BTreeMap<String, EarlierVector> = serde_json::from_str(&text).unwrap();
+    let built = build_earlier();
+    assert_eq!(
+        reference.keys().collect::<Vec<_>>(),
+        built.keys().collect::<Vec<_>>(),
+        "the earlier vectors in the file and those nettls makes are not the same set"
+    );
+    for (name, expected) in &reference {
+        let (bytes, sig) = &built[name];
+        assert_eq!(
+            krypto::hex::encode(bytes).unwrap(),
+            expected.canonical_hex,
+            "\nthe earlier vector '{name}' ({}) does not match\n",
+            expected.what
+        );
+        assert_eq!(
+            *sig, expected.ed25519_sig_hex,
+            "\nthe Ed25519 signature of the earlier vector '{name}' does not match; Ed25519 is \
+             deterministic, so the message or the signing changed\n"
+        );
+    }
 }

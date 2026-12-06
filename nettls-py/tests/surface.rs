@@ -127,6 +127,8 @@ const PYTHON_ONLY: &[(&str, &str)] = &[
     ("announcement.IdentityJson.loads", SERDE),
     ("approval.ApprovalJson.dumps", SERDE),
     ("approval.ApprovalJson.loads", SERDE),
+    ("keychange.KeyChangeJson.dumps", SERDE),
+    ("keychange.KeyChangeJson.loads", SERDE),
     ("capability.SupportStatement.dumps", SERDE),
     ("capability.SupportStatement.loads", SERDE),
     ("status.PeerReport.dumps", SERDE),

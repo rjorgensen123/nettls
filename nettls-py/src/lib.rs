@@ -30,6 +30,7 @@ mod capability;
 mod envelope;
 mod error;
 mod generations;
+mod keychange;
 mod lockbox;
 mod material;
 mod pem;
@@ -242,6 +243,7 @@ fn nettls_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     submodule(m, "envelope", envelope::register)?;
     submodule(m, "error", error::register)?;
     submodule(m, "generations", generations::register)?;
+    submodule(m, "keychange", keychange::register)?;
     submodule(m, "lockbox", lockbox::register)?;
     submodule(m, "material", material::register)?;
     submodule(m, "pem", pem::register)?;

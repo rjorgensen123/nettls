@@ -37,8 +37,8 @@ use crate::canonical;
 use crate::error::{TlsError, to_hex};
 use crate::fingerprint::same_fingerprint;
 use crate::signature::{
-    hybrid_signature_from_hex, p256_public_key, sign_hybrid, signature_from_hex, verify_hybrid,
-    verify_p256,
+    SignatureKind, p256_public_key, sign_with, signature_from_hex, signature_of_kind_from_hex,
+    verify_held, verify_p256,
 };
 use krypto::sha256;
 
@@ -983,7 +983,8 @@ mod tests {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReceiptJson {
-    /// Always `"nettls-rotate-ack/v3"` *(0.12.0)*.
+    /// `"nettls-rotate-ack/v3"`, or `"nettls-rotate-ack/v2"` for the earlier
+    /// form *(0.12.0)*.
     pub v: String,
     /// The one who acks.
     pub acker: String,
@@ -995,6 +996,7 @@ pub struct ReceiptJson {
     /// clock.
     pub sent_at: i64,
     /// ML-DSA-65 with Ed25519 signature, lowercase hex: exactly 6746
+    /// characters; in the earlier form an Ed25519 signature, exactly 128
     /// characters *(0.12.0)*.
     pub sig: String,
 }
@@ -1013,8 +1015,13 @@ pub struct ReceiptJson {
 /// Two signatures protect *continuity*, and a receipt moves no identity — it
 /// confirms receipt. Its requirement is authenticity, and one signature from a
 /// pinned key covers that fully.
+///
+/// The earlier form, `nettls-rotate-ack/v2`, is signed with the acker's
+/// Ed25519 key alone. It is read from a peer whose pinned key is an Ed25519
+/// key, and written only by choice, with [`Receipt::new_with`] *(0.12.0)*.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Receipt {
+    kind: SignatureKind,
     acker: String,
     announcer: String,
     new_fp: String,
@@ -1039,9 +1046,33 @@ impl Receipt {
         sent_at: i64,
         signing_key: &krypto::SecretBuf,
     ) -> Result<Self, TlsError> {
-        let message = canonical::rotate_ack_v3(acker, announcer, new_fp, sent_at)?;
-        let sig = sign_hybrid(signing_key, canonical::ROTATE_ACK_V3, &message)?;
+        Self::new_with(
+            acker,
+            announcer,
+            new_fp,
+            sent_at,
+            signing_key,
+            SignatureKind::MlDsa65Ed25519,
+        )
+    }
+
+    /// Like [`Receipt::new`], but with the kind of the acker's key named
+    /// *(0.12.0)*: `SignatureKind::Ed25519` makes the earlier form,
+    /// `nettls-rotate-ack/v2`, signed with a 32-byte Ed25519 private key, for
+    /// a peer that holds the acker's key in that kind. A key of another
+    /// length than the kind takes is [`TlsError::Sign`] with krypto's text.
+    pub fn new_with(
+        acker: &str,
+        announcer: &str,
+        new_fp: &str,
+        sent_at: i64,
+        signing_key: &krypto::SecretBuf,
+        kind: SignatureKind,
+    ) -> Result<Self, TlsError> {
+        let message = ack_canonical(kind, acker, announcer, new_fp, sent_at)?;
+        let sig = sign_with(kind, signing_key, ack_version(kind), &message)?;
         Ok(Self {
+            kind,
             acker: acker.to_string(),
             announcer: announcer.to_string(),
             new_fp: new_fp.to_string(),
@@ -1052,7 +1083,19 @@ impl Receipt {
 
     /// The canonical string this receipt signs.
     pub fn canonical(&self) -> Result<Vec<u8>, TlsError> {
-        canonical::rotate_ack_v3(&self.acker, &self.announcer, &self.new_fp, self.sent_at)
+        ack_canonical(
+            self.kind,
+            &self.acker,
+            &self.announcer,
+            &self.new_fp,
+            self.sent_at,
+        )
+    }
+
+    /// The kind of key the receipt is signed with: the hybrid, or Ed25519 for
+    /// the earlier form *(0.12.0)*.
+    pub fn kind(&self) -> SignatureKind {
+        self.kind
     }
 
     /// Verify that the receipt is from `expected_acker`, against the acker's
@@ -1069,10 +1112,14 @@ impl Receipt {
     /// value outside its rule is [`TlsError::Params`], and is not repeated
     /// *(0.12.0)*.
     ///
-    /// `pinned_pubkey` must be an ML-DSA-65 with Ed25519 public key, 1984
-    /// bytes; another length is [`TlsError::Params`], before the signature is
-    /// checked. A signature that does not hold is [`TlsError::ProofInvalid`]
-    /// *(0.12.0)*.
+    /// `pinned_pubkey` is the acker's key: an ML-DSA-65 with Ed25519 public
+    /// key, 1984 bytes, or an Ed25519 public key, 32 bytes, for a peer whose
+    /// key is held in the earlier kind. Its length decides before the
+    /// signature is checked. A receipt whose form does not fit the kind of the
+    /// key, one in the earlier form against a hybrid key or a hybrid one
+    /// against an Ed25519 key, is [`TlsError::ProofInvalid`]; a key of another
+    /// length is [`TlsError::Params`]. A signature that does not hold is
+    /// [`TlsError::ProofInvalid`] *(0.12.0)*.
     pub fn verify(
         &self,
         expected_acker: &str,
@@ -1096,20 +1143,23 @@ impl Receipt {
             )));
         }
         let message = self.canonical()?;
-        verify_hybrid(
+        verify_held(
+            self.kind,
             pinned_pubkey,
             "the pinned key",
-            canonical::ROTATE_ACK_V3,
+            "the receipt",
+            ack_version(self.kind),
             &message,
             &self.sig,
         )
     }
 
-    /// To serialized form. Fails with [`TlsError::Encode`] when the signature
-    /// cannot be encoded as hex *(0.12.0)*.
+    /// To serialized form, with the version of its form. Fails with
+    /// [`TlsError::Encode`] when the signature cannot be encoded as hex
+    /// *(0.12.0)*.
     pub fn to_json(&self) -> Result<ReceiptJson, TlsError> {
         Ok(ReceiptJson {
-            v: canonical::ROTATE_ACK_V3.to_string(),
+            v: ack_version(self.kind).to_string(),
             acker: self.acker.clone(),
             announcer: self.announcer.clone(),
             new_fingerprint: self.new_fp.clone(),
@@ -1118,23 +1168,28 @@ impl Receipt {
         })
     }
 
-    /// From serialized form. Fail-closed. `v` is checked as
-    /// [`Announcement::from_json`] checks it *(0.12.0)*, and a field outside
+    /// From serialized form. Fail-closed. `v` must be
+    /// `nettls-rotate-ack/v3` or the earlier `nettls-rotate-ack/v2`, and
+    /// decides the form; another `v` is [`TlsError::Proof`], checked as
+    /// [`Announcement::from_json`] checks its own *(0.12.0)*. A field outside
     /// its rule is [`TlsError::Proof`] as there *(0.12.0)*. So is a `sig`
-    /// that is not exactly 6746 lowercase hex characters *(0.12.0)*.
+    /// that is not exactly the length of the form's signature in lowercase
+    /// hex, 6746 characters for the hybrid and 128 for Ed25519 *(0.12.0)*.
     pub fn from_json(j: &ReceiptJson) -> Result<Self, TlsError> {
-        canonical::require_version(&j.v, canonical::ROTATE_ACK_V3)?;
+        let kind =
+            canonical::version_kind(&j.v, canonical::ROTATE_ACK_V3, canonical::ROTATE_ACK_V2)?;
         canonical::require_component_name(&j.acker, "acker").map_err(TlsError::params_as_proof)?;
         canonical::require_component_name(&j.announcer, "announcer")
             .map_err(TlsError::params_as_proof)?;
         canonical::require_fingerprint(&j.new_fingerprint, "new_fingerprint")
             .map_err(TlsError::params_as_proof)?;
         Ok(Self {
+            kind,
             acker: j.acker.clone(),
             announcer: j.announcer.clone(),
             new_fp: j.new_fingerprint.clone(),
             sent_at: j.sent_at,
-            sig: hybrid_signature_from_hex(&j.sig, "sig")?,
+            sig: signature_of_kind_from_hex(&j.sig, "sig", kind)?,
         })
     }
 
@@ -1153,6 +1208,30 @@ impl Receipt {
     /// The acker's clock.
     pub fn sent_at(&self) -> i64 {
         self.sent_at
+    }
+}
+
+/// The first line of a receipt in the form of `kind` *(0.12.0)*.
+fn ack_version(kind: SignatureKind) -> &'static str {
+    match kind {
+        SignatureKind::MlDsa65Ed25519 => canonical::ROTATE_ACK_V3,
+        SignatureKind::Ed25519 => canonical::ROTATE_ACK_V2,
+    }
+}
+
+/// The canonical bytes of a receipt in the form of `kind` *(0.12.0)*.
+fn ack_canonical(
+    kind: SignatureKind,
+    acker: &str,
+    announcer: &str,
+    new_fp: &str,
+    sent_at: i64,
+) -> Result<Vec<u8>, TlsError> {
+    match kind {
+        SignatureKind::MlDsa65Ed25519 => {
+            canonical::rotate_ack_v3(acker, announcer, new_fp, sent_at)
+        }
+        SignatureKind::Ed25519 => canonical::rotate_ack_v2(acker, announcer, new_fp, sent_at),
     }
 }
 
@@ -1243,7 +1322,8 @@ mod receipt_tests {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HandledJson {
-    /// Always `"nettls-rotate-handled/v2"` *(0.12.0)*.
+    /// `"nettls-rotate-handled/v2"`, or `"nettls-rotate-handled/v1"` for the
+    /// earlier form *(0.12.0)*.
     pub v: String,
     /// The one who acks.
     pub acker: String,
@@ -1255,6 +1335,7 @@ pub struct HandledJson {
     /// clock.
     pub sent_at: i64,
     /// ML-DSA-65 with Ed25519 signature, lowercase hex: exactly 6746
+    /// characters; in the earlier form an Ed25519 signature, exactly 128
     /// characters *(0.12.0)*.
     pub sig: String,
 }
@@ -1272,15 +1353,20 @@ pub struct HandledJson {
 ///
 /// The announcer takes the receipt and this in either order: once the peer is
 /// struck, another valid acknowledgement from it changes nothing. A nettls
-/// from before the hybrid signature refuses both by their version.
+/// from before the hybrid signature refuses both in their newest form by their
+/// version.
 ///
 /// **One** signature, with the acker's ML-DSA-65 with Ed25519 key, as the
 /// receipt, over a canonical form of its own
 /// ([`canonical::rotate_handled_v2`]) and under its own version tag as the
 /// context: a receipt's signature never holds for it, nor the other way round
-/// *(0.12.0)*.
+/// *(0.12.0)*. The earlier form, `nettls-rotate-handled/v1`, is signed with the
+/// acker's Ed25519 key alone, as the earlier receipt is, read from a peer whose
+/// pinned key is an Ed25519 key and written only by choice, with
+/// [`Handled::new_with`] *(0.12.0)*.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handled {
+    kind: SignatureKind,
     acker: String,
     announcer: String,
     new_fp: String,
@@ -1298,9 +1384,31 @@ impl Handled {
         sent_at: i64,
         signing_key: &krypto::SecretBuf,
     ) -> Result<Self, TlsError> {
-        let message = canonical::rotate_handled_v2(acker, announcer, new_fp, sent_at)?;
-        let sig = sign_hybrid(signing_key, canonical::ROTATE_HANDLED_V2, &message)?;
+        Self::new_with(
+            acker,
+            announcer,
+            new_fp,
+            sent_at,
+            signing_key,
+            SignatureKind::MlDsa65Ed25519,
+        )
+    }
+
+    /// Like [`Handled::new`], but with the kind of the acker's key named, as
+    /// [`Receipt::new_with`] does *(0.12.0)*: `SignatureKind::Ed25519` makes
+    /// the earlier form, `nettls-rotate-handled/v1`.
+    pub fn new_with(
+        acker: &str,
+        announcer: &str,
+        new_fp: &str,
+        sent_at: i64,
+        signing_key: &krypto::SecretBuf,
+        kind: SignatureKind,
+    ) -> Result<Self, TlsError> {
+        let message = handled_canonical(kind, acker, announcer, new_fp, sent_at)?;
+        let sig = sign_with(kind, signing_key, handled_version(kind), &message)?;
         Ok(Self {
+            kind,
             acker: acker.to_string(),
             announcer: announcer.to_string(),
             new_fp: new_fp.to_string(),
@@ -1311,7 +1419,19 @@ impl Handled {
 
     /// The canonical string this handled message signs.
     pub fn canonical(&self) -> Result<Vec<u8>, TlsError> {
-        canonical::rotate_handled_v2(&self.acker, &self.announcer, &self.new_fp, self.sent_at)
+        handled_canonical(
+            self.kind,
+            &self.acker,
+            &self.announcer,
+            &self.new_fp,
+            self.sent_at,
+        )
+    }
+
+    /// The kind of key the handled message is signed with: the hybrid, or
+    /// Ed25519 for the earlier form *(0.12.0)*.
+    pub fn kind(&self) -> SignatureKind {
+        self.kind
     }
 
     /// Verify that the handled message is from `expected_acker`, against the
@@ -1349,20 +1469,22 @@ impl Handled {
             )));
         }
         let message = self.canonical()?;
-        verify_hybrid(
+        verify_held(
+            self.kind,
             pinned_pubkey,
             "the pinned key",
-            canonical::ROTATE_HANDLED_V2,
+            "the handled message",
+            handled_version(self.kind),
             &message,
             &self.sig,
         )
     }
 
-    /// To serialized form. Fails with [`TlsError::Encode`] when the signature
-    /// cannot be encoded as hex.
+    /// To serialized form, with the version of its form. Fails with
+    /// [`TlsError::Encode`] when the signature cannot be encoded as hex.
     pub fn to_json(&self) -> Result<HandledJson, TlsError> {
         Ok(HandledJson {
-            v: canonical::ROTATE_HANDLED_V2.to_string(),
+            v: handled_version(self.kind).to_string(),
             acker: self.acker.clone(),
             announcer: self.announcer.clone(),
             new_fingerprint: self.new_fp.clone(),
@@ -1371,23 +1493,30 @@ impl Handled {
         })
     }
 
-    /// From serialized form. Fail-closed. `v` is checked as
-    /// [`Announcement::from_json`] checks it *(0.12.0)*, and a field outside
-    /// its rule is [`TlsError::Proof`] as there *(0.12.0)*. So is a `sig`
-    /// that is not exactly 6746 lowercase hex characters *(0.12.0)*.
+    /// From serialized form. Fail-closed. `v` must be
+    /// `nettls-rotate-handled/v2` or the earlier `nettls-rotate-handled/v1`,
+    /// and decides the form, as for [`Receipt::from_json`] *(0.12.0)*. A field
+    /// outside its rule is [`TlsError::Proof`] as there *(0.12.0)*, and so is a
+    /// `sig` that is not exactly the length of the form's signature in
+    /// lowercase hex *(0.12.0)*.
     pub fn from_json(j: &HandledJson) -> Result<Self, TlsError> {
-        canonical::require_version(&j.v, canonical::ROTATE_HANDLED_V2)?;
+        let kind = canonical::version_kind(
+            &j.v,
+            canonical::ROTATE_HANDLED_V2,
+            canonical::ROTATE_HANDLED_V1,
+        )?;
         canonical::require_component_name(&j.acker, "acker").map_err(TlsError::params_as_proof)?;
         canonical::require_component_name(&j.announcer, "announcer")
             .map_err(TlsError::params_as_proof)?;
         canonical::require_fingerprint(&j.new_fingerprint, "new_fingerprint")
             .map_err(TlsError::params_as_proof)?;
         Ok(Self {
+            kind,
             acker: j.acker.clone(),
             announcer: j.announcer.clone(),
             new_fp: j.new_fingerprint.clone(),
             sent_at: j.sent_at,
-            sig: hybrid_signature_from_hex(&j.sig, "sig")?,
+            sig: signature_of_kind_from_hex(&j.sig, "sig", kind)?,
         })
     }
 
@@ -1406,6 +1535,31 @@ impl Handled {
     /// The acker's clock.
     pub fn sent_at(&self) -> i64 {
         self.sent_at
+    }
+}
+
+/// The first line of a handled message in the form of `kind` *(0.12.0)*.
+fn handled_version(kind: SignatureKind) -> &'static str {
+    match kind {
+        SignatureKind::MlDsa65Ed25519 => canonical::ROTATE_HANDLED_V2,
+        SignatureKind::Ed25519 => canonical::ROTATE_HANDLED_V1,
+    }
+}
+
+/// The canonical bytes of a handled message in the form of `kind`
+/// *(0.12.0)*.
+fn handled_canonical(
+    kind: SignatureKind,
+    acker: &str,
+    announcer: &str,
+    new_fp: &str,
+    sent_at: i64,
+) -> Result<Vec<u8>, TlsError> {
+    match kind {
+        SignatureKind::MlDsa65Ed25519 => {
+            canonical::rotate_handled_v2(acker, announcer, new_fp, sent_at)
+        }
+        SignatureKind::Ed25519 => canonical::rotate_handled_v1(acker, announcer, new_fp, sent_at),
     }
 }
 
@@ -1526,7 +1680,7 @@ mod hybrid_signature_tests {
     }
 
     #[test]
-    fn a_message_in_the_form_before_the_hybrid_signature_is_refused_by_its_version() {
+    fn a_version_neither_form_knows_is_refused_naming_both() {
         let key = signing_key();
         let mut r = Receipt::new("service", "gateway", FP, 100, &key)
             .unwrap()
@@ -1540,26 +1694,62 @@ mod hybrid_signature_tests {
             .unwrap()
             .to_json()
             .unwrap();
-        r.v = "nettls-rotate-ack/v2".into();
-        h.v = "nettls-rotate-handled/v1".into();
-        p.v = "nettls-approve/v1".into();
+        r.v = "nettls-rotate-ack/v9".into();
+        h.v = "nettls-rotate-handled/v9".into();
+        p.v = "nettls-approve/v9".into();
         for (err, text) in [
             (
                 Receipt::from_json(&r).unwrap_err(),
-                "unknown message version \"nettls-rotate-ack/v2\", expected \"nettls-rotate-ack/v3\"",
+                "unknown message version \"nettls-rotate-ack/v9\", expected \
+                 \"nettls-rotate-ack/v3\" or the earlier \"nettls-rotate-ack/v2\"",
             ),
             (
                 Handled::from_json(&h).unwrap_err(),
-                "unknown message version \"nettls-rotate-handled/v1\", expected \
-                 \"nettls-rotate-handled/v2\"",
+                "unknown message version \"nettls-rotate-handled/v9\", expected \
+                 \"nettls-rotate-handled/v2\" or the earlier \"nettls-rotate-handled/v1\"",
             ),
             (
                 Approval::from_json(&p).unwrap_err(),
-                "unknown message version \"nettls-approve/v1\", expected \"nettls-approve/v2\"",
+                "unknown message version \"nettls-approve/v9\", expected \
+                 \"nettls-approve/v2\" or the earlier \"nettls-approve/v1\"",
             ),
         ] {
             assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
             assert!(err.to_string().contains(text), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_hybrid_signature_under_the_earlier_version_is_proof() {
+        let key = signing_key();
+        let mut r = Receipt::new("service", "gateway", FP, 100, &key)
+            .unwrap()
+            .to_json()
+            .unwrap();
+        let mut h = Handled::new("service", "gateway", FP, 100, &key)
+            .unwrap()
+            .to_json()
+            .unwrap();
+        let mut p = Approval::new("gateway", FP, "operator", 100, "portal", &key)
+            .unwrap()
+            .to_json()
+            .unwrap();
+        r.v = canonical::ROTATE_ACK_V2.into();
+        h.v = canonical::ROTATE_HANDLED_V1.into();
+        p.v = canonical::APPROVE_V1.into();
+        for err in [
+            Receipt::from_json(&r).unwrap_err(),
+            Handled::from_json(&h).unwrap_err(),
+            Approval::from_json(&p).unwrap_err(),
+        ] {
+            assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
+            assert!(
+                err.to_string().contains(
+                    "sig is 6746 characters, but an Ed25519 signature is 128 characters of hex \
+                     (64 bytes); it was not decoded"
+                ),
+                "{err}"
+            );
         }
     }
 
@@ -1622,32 +1812,46 @@ mod hybrid_signature_tests {
     }
 
     #[test]
-    fn a_public_key_not_of_1984_bytes_is_params() {
+    fn a_public_key_of_neither_kind_is_params() {
+        // 33 bytes is neither an Ed25519 key (32) nor a hybrid one (1984); the
+        // text names the length the message's form takes.
         let key = signing_key();
-        let ed25519_length = [7u8; 32];
-        let receipt = Receipt::new("service", "gateway", FP, 100, &key).unwrap();
-        let handled = Handled::new("service", "gateway", FP, 100, &key).unwrap();
-        let approval = Approval::new("gateway", FP, "operator", 100, "portal", &key).unwrap();
-        let keys = |id: &str| (id == "portal").then(|| ed25519_length.to_vec());
-        for (err, what) in [
+        let seed = SecretBuf::from_vec(vec![3u8; 32]).unwrap();
+        let neither = [7u8; 33];
+        let keys = |id: &str| (id == "portal").then(|| neither.to_vec());
+        for (kind, length) in [
             (
-                receipt.verify("service", &ed25519_length, FP).unwrap_err(),
-                "the pinned key",
+                SignatureKind::MlDsa65Ed25519,
+                "an ML-DSA-65 with Ed25519 public key is 1984 bytes",
             ),
-            (
-                handled.verify("service", &ed25519_length, FP).unwrap_err(),
-                "the pinned key",
-            ),
-            (
-                approval.verify("gateway", &keys).unwrap_err(),
-                "the key for \"portal\"",
-            ),
+            (SignatureKind::Ed25519, "an Ed25519 public key is 32 bytes"),
         ] {
-            assert!(matches!(err, TlsError::Params(_)), "{err:?}");
-            let text = format!(
-                "{what} is 32 bytes, but an ML-DSA-65 with Ed25519 public key is 1984 bytes"
-            );
-            assert!(err.to_string().contains(&text), "{err}");
+            let key = match kind {
+                SignatureKind::MlDsa65Ed25519 => &key,
+                SignatureKind::Ed25519 => &seed,
+            };
+            let receipt = Receipt::new_with("service", "gateway", FP, 100, key, kind).unwrap();
+            let handled = Handled::new_with("service", "gateway", FP, 100, key, kind).unwrap();
+            let approval =
+                Approval::new_with("gateway", FP, "operator", 100, "portal", key, kind).unwrap();
+            for (err, what) in [
+                (
+                    receipt.verify("service", &neither, FP).unwrap_err(),
+                    "the pinned key",
+                ),
+                (
+                    handled.verify("service", &neither, FP).unwrap_err(),
+                    "the pinned key",
+                ),
+                (
+                    approval.verify("gateway", &keys).unwrap_err(),
+                    "the key for \"portal\"",
+                ),
+            ] {
+                assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+                let text = format!("{what} is 33 bytes, but {length}");
+                assert!(err.to_string().contains(&text), "{err}");
+            }
         }
     }
 
@@ -1702,6 +1906,223 @@ mod hybrid_signature_tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+}
+
+/// The earlier form of the receipt, the handled message and the approval,
+/// signed with Ed25519 alone: read from a peer whose key is held in that kind,
+/// written only by choice, and never confused with the hybrid *(0.12.0)*.
+#[cfg(test)]
+mod earlier_form_tests {
+    use super::*;
+    use crate::approval::Approval;
+    use crate::signature::ed25519_public;
+    use krypto::SecretBuf;
+
+    const FP: &str = "aa00112233445566778899aabbccddeeff00112233445566778899aabbccddee";
+
+    /// A hybrid private key: its last 32 bytes are its Ed25519 half.
+    fn hybrid_key() -> SecretBuf {
+        SecretBuf::from_vec(vec![3u8; 64]).unwrap()
+    }
+
+    /// The Ed25519 private key that is the hybrid key's own Ed25519 half.
+    fn ed25519_seed() -> SecretBuf {
+        SecretBuf::from_vec(vec![3u8; 32]).unwrap()
+    }
+
+    /// The three messages, signed with `key` in the form of `kind`, each read
+    /// back from its JSON.
+    fn messages(key: &SecretBuf, kind: SignatureKind) -> (Receipt, Handled, Approval) {
+        let r = Receipt::new_with("service", "gateway", FP, 100, key, kind).unwrap();
+        let h = Handled::new_with("service", "gateway", FP, 100, key, kind).unwrap();
+        let p = Approval::new_with("gateway", FP, "operator", 100, "portal", key, kind).unwrap();
+        (
+            Receipt::from_json(&r.to_json().unwrap()).unwrap(),
+            Handled::from_json(&h.to_json().unwrap()).unwrap(),
+            Approval::from_json(&p.to_json().unwrap()).unwrap(),
+        )
+    }
+
+    #[test]
+    fn the_newest_is_the_default_and_the_earlier_form_is_written_by_choice() {
+        let key = hybrid_key();
+        let r = Receipt::new("service", "gateway", FP, 100, &key).unwrap();
+        let h = Handled::new("service", "gateway", FP, 100, &key).unwrap();
+        let p = Approval::new("gateway", FP, "operator", 100, "portal", &key).unwrap();
+        assert_eq!(r.kind(), SignatureKind::MlDsa65Ed25519);
+        assert_eq!(r.to_json().unwrap().v, canonical::ROTATE_ACK_V3);
+        assert_eq!(h.to_json().unwrap().v, canonical::ROTATE_HANDLED_V2);
+        assert_eq!(p.to_json().unwrap().v, canonical::APPROVE_V2);
+
+        let (r, h, p) = messages(&ed25519_seed(), SignatureKind::Ed25519);
+        assert_eq!([r.kind(), h.kind(), p.kind()], [SignatureKind::Ed25519; 3]);
+        assert_eq!(r.to_json().unwrap().v, canonical::ROTATE_ACK_V2);
+        assert_eq!(h.to_json().unwrap().v, canonical::ROTATE_HANDLED_V1);
+        assert_eq!(p.to_json().unwrap().v, canonical::APPROVE_V1);
+        assert_eq!(r.to_json().unwrap().sig.len(), 128);
+    }
+
+    #[test]
+    fn an_earlier_message_verifies_with_the_ed25519_key_held() {
+        let public = ed25519_public(&ed25519_seed()).unwrap();
+        let keys = |id: &str| (id == "portal").then(|| public.clone());
+        let (r, h, p) = messages(&ed25519_seed(), SignatureKind::Ed25519);
+        r.verify("service", &public, FP).unwrap();
+        h.verify("service", &public, FP).unwrap();
+        p.verify("gateway", &keys).unwrap();
+    }
+
+    #[test]
+    fn an_earlier_message_is_refused_for_a_sender_whose_held_key_is_the_hybrid() {
+        // The Ed25519 signatures are made with the hybrid key's own Ed25519
+        // half, whose public key is the last 32 bytes of the hybrid public
+        // key: the half is never used to check them.
+        let hybrid_public = krypto::sign::mldsa65_ed25519_public(&hybrid_key()).unwrap();
+        let half = ed25519_public(&ed25519_seed()).unwrap();
+        assert_eq!(hybrid_public[1952..], half[..]);
+        let keys = |id: &str| (id == "portal").then(|| hybrid_public.clone());
+        let (r, h, p) = messages(&ed25519_seed(), SignatureKind::Ed25519);
+        for (err, text) in [
+            (
+                r.verify("service", &hybrid_public, FP).unwrap_err(),
+                "the receipt is in the earlier form, nettls-rotate-ack/v2, signed with Ed25519 \
+                 alone, but the pinned key is an ML-DSA-65 with Ed25519 key (1984 bytes): a \
+                 message weaker than the key held is not accepted",
+            ),
+            (
+                h.verify("service", &hybrid_public, FP).unwrap_err(),
+                "the handled message is in the earlier form, nettls-rotate-handled/v1",
+            ),
+            (
+                p.verify("gateway", &keys).unwrap_err(),
+                "the approval is in the earlier form, nettls-approve/v1, signed with Ed25519 \
+                 alone, but the key for \"portal\" is an ML-DSA-65 with Ed25519 key",
+            ),
+        ] {
+            assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+            assert!(err.to_string().contains(text), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_hybrid_message_is_refused_for_a_sender_whose_held_key_is_ed25519() {
+        let held = ed25519_public(&ed25519_seed()).unwrap();
+        let keys = |id: &str| (id == "portal").then(|| held.clone());
+        let (r, h, p) = messages(&hybrid_key(), SignatureKind::MlDsa65Ed25519);
+        for (err, text) in [
+            (
+                r.verify("service", &held, FP).unwrap_err(),
+                "the receipt is signed with ML-DSA-65 with Ed25519 (nettls-rotate-ack/v3), but \
+                 the pinned key is an Ed25519 key (32 bytes): a message is verified only with \
+                 the kind of key held for its sender",
+            ),
+            (
+                h.verify("service", &held, FP).unwrap_err(),
+                "the handled message is signed with ML-DSA-65 with Ed25519 \
+                 (nettls-rotate-handled/v2)",
+            ),
+            (
+                p.verify("gateway", &keys).unwrap_err(),
+                "the approval is signed with ML-DSA-65 with Ed25519 (nettls-approve/v2), but \
+                 the key for \"portal\" is an Ed25519 key (32 bytes)",
+            ),
+        ] {
+            assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+            assert!(err.to_string().contains(text), "{err}");
+        }
+    }
+
+    #[test]
+    fn an_earlier_receipt_signature_does_not_hold_for_an_earlier_handled_message_nor_the_reverse() {
+        let public = ed25519_public(&ed25519_seed()).unwrap();
+        let ed25519 = SignatureKind::Ed25519;
+        let receipt = Receipt::new_with("service", "gateway", FP, 100, &ed25519_seed(), ed25519)
+            .unwrap()
+            .to_json()
+            .unwrap();
+        let handled = Handled::new_with("service", "gateway", FP, 100, &ed25519_seed(), ed25519)
+            .unwrap()
+            .to_json()
+            .unwrap();
+        assert_eq!(handled.v, canonical::ROTATE_HANDLED_V1);
+
+        let mut handled_with_receipt_sig = handled.clone();
+        handled_with_receipt_sig.sig = receipt.sig.clone();
+        let mut receipt_with_handled_sig = receipt;
+        receipt_with_handled_sig.sig = handled.sig;
+        for err in [
+            Handled::from_json(&handled_with_receipt_sig)
+                .unwrap()
+                .verify("service", &public, FP)
+                .unwrap_err(),
+            Receipt::from_json(&receipt_with_handled_sig)
+                .unwrap()
+                .verify("service", &public, FP)
+                .unwrap_err(),
+        ] {
+            assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+            assert!(
+                err.to_string()
+                    .contains("the Ed25519 signature does not hold"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_earlier_message_under_another_ed25519_key_does_not_hold() {
+        let other = ed25519_public(&SecretBuf::from_vec(vec![9u8; 32]).unwrap()).unwrap();
+        let keys = |id: &str| (id == "portal").then(|| other.clone());
+        let (r, h, p) = messages(&ed25519_seed(), SignatureKind::Ed25519);
+        for err in [
+            r.verify("service", &other, FP).unwrap_err(),
+            h.verify("service", &other, FP).unwrap_err(),
+            p.verify("gateway", &keys).unwrap_err(),
+        ] {
+            assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+            assert!(
+                err.to_string()
+                    .contains("the Ed25519 signature does not hold"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ed25519_key_krypto_refuses_is_params_without_key_bytes() {
+        // A y of 2^255 - 1, not below the field prime.
+        let mut held = vec![0xffu8; 31];
+        held.push(0x7f);
+        let (r, _, _) = messages(&ed25519_seed(), SignatureKind::Ed25519);
+        let err = r.verify("service", &held, FP).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        let text = err.to_string();
+        assert!(
+            text.contains("the pinned key is not a usable Ed25519 public key"),
+            "{text}"
+        );
+        assert!(!text.contains("ffff"), "{text}");
+    }
+
+    #[test]
+    fn an_earlier_message_signed_with_a_key_not_of_32_bytes_is_sign() {
+        let err = Receipt::new_with(
+            "service",
+            "gateway",
+            FP,
+            100,
+            &hybrid_key(),
+            SignatureKind::Ed25519,
+        )
+        .unwrap_err();
+        assert!(matches!(err, TlsError::Sign(_)), "{err:?}");
+        assert!(
+            err.to_string().contains(
+                "Ed25519 signing failed: format error: an Ed25519 seed must be 32 bytes, got 64"
+            ),
+            "{err}"
+        );
     }
 }
 

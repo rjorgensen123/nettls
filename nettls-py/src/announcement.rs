@@ -8,6 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyModule;
 
 use crate::announcer::Mode;
+use crate::signature::SignatureKind;
 use crate::{Bytes, bytes, err, hold, json_err};
 use nettls::announcement as a;
 
@@ -337,8 +338,29 @@ impl Receipt {
             .map_err(err)
     }
 
+    /// `kind` names the kind of the acker's key; `SignatureKind.Ed25519`
+    /// makes the earlier form with a 32-byte key (0.12.0).
+    #[staticmethod]
+    fn new_with(
+        acker: &str,
+        announcer: &str,
+        new_fp: &str,
+        sent_at: i64,
+        signing_key: &[u8],
+        kind: SignatureKind,
+    ) -> PyResult<Self> {
+        let key = hold(signing_key, "a signing key")?;
+        a::Receipt::new_with(acker, announcer, new_fp, sent_at, &key, kind.into())
+            .map(|inner| Self { inner })
+            .map_err(err)
+    }
+
     fn canonical(&self) -> PyResult<Bytes> {
         self.inner.canonical().map(bytes).map_err(err)
+    }
+
+    fn kind(&self) -> PyResult<SignatureKind> {
+        SignatureKind::from_rust(self.inner.kind())
     }
 
     /// `expected_acker` is the peer the receipt must be from (0.12.0).
@@ -503,8 +525,29 @@ impl Handled {
             .map_err(err)
     }
 
+    /// `kind` names the kind of the acker's key; `SignatureKind.Ed25519`
+    /// makes the earlier form with a 32-byte key (0.12.0).
+    #[staticmethod]
+    fn new_with(
+        acker: &str,
+        announcer: &str,
+        new_fp: &str,
+        sent_at: i64,
+        signing_key: &[u8],
+        kind: SignatureKind,
+    ) -> PyResult<Self> {
+        let key = hold(signing_key, "a signing key")?;
+        a::Handled::new_with(acker, announcer, new_fp, sent_at, &key, kind.into())
+            .map(|inner| Self { inner })
+            .map_err(err)
+    }
+
     fn canonical(&self) -> PyResult<Bytes> {
         self.inner.canonical().map(bytes).map_err(err)
+    }
+
+    fn kind(&self) -> PyResult<SignatureKind> {
+        SignatureKind::from_rust(self.inner.kind())
     }
 
     /// `expected_acker` is the peer the handled message must be from (0.12.0).

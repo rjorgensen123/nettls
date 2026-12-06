@@ -7,6 +7,7 @@
 //! | Generation | Signed by | Canonical prefix |
 //! |---|---|---|
 //! | **0** | the operator, via portal's ML-DSA-65 with Ed25519 key *(0.12.0)* | `nettls-approve/v2` |
+//! | **0**, earlier form | the operator, via an Ed25519 key the registry holds *(0.12.0)* | `nettls-approve/v1` |
 //! | **1..n** | previous + current certificate | `nettls-rotate/v2` |
 //!
 //! ## Why they share a code path
@@ -26,20 +27,27 @@
 //! Ed25519 key, krypto's hybrid signature *(0.12.0)*. The actor is inside the
 //! signed string (§6.4): a signature that does not cover who acted does not
 //! say who acted.
+//!
+//! An approval in the earlier form, `nettls-approve/v1`, signed with Ed25519
+//! alone, verifies against an Ed25519 key the registry gives for its `key_id`,
+//! and is made only by choice, with [`Approval::new_with`] *(0.12.0)*. While
+//! the registry holds an Ed25519 key, approvals under that key can be forged
+//! by whoever can forge Ed25519, which a quantum computer can.
 
 use serde::{Deserialize, Serialize};
 
 use crate::announcement::Announcement;
 use crate::canonical;
 use crate::error::{TlsError, to_hex};
-use crate::signature::{hybrid_signature_from_hex, sign_hybrid, verify_hybrid};
+use crate::signature::{SignatureKind, sign_with, signature_of_kind_from_hex, verify_held};
 
 /// Serialized operator approval (§6.4). A key the type does not know is
 /// refused when the JSON is read *(0.12.0)*.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalJson {
-    /// Always `"nettls-approve/v2"` *(0.12.0)*.
+    /// `"nettls-approve/v2"`, or `"nettls-approve/v1"` for the earlier form
+    /// *(0.12.0)*.
     pub v: String,
     /// The peer being approved.
     pub peer: String,
@@ -54,6 +62,7 @@ pub struct ApprovalJson {
     /// their own key. The shape does not change — only the key (§6.4).
     pub key_id: String,
     /// ML-DSA-65 with Ed25519 signature, lowercase hex: exactly 6746
+    /// characters; in the earlier form an Ed25519 signature, exactly 128
     /// characters *(0.12.0)*.
     pub sig: String,
 }
@@ -61,6 +70,7 @@ pub struct ApprovalJson {
 /// Generation 0: the operator's approval, expressed as a signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Approval {
+    kind: SignatureKind,
     peer: String,
     fingerprint: String,
     approved_by: String,
@@ -88,10 +98,37 @@ impl Approval {
         key_id: &str,
         signing_key: &krypto::SecretBuf,
     ) -> Result<Self, TlsError> {
-        let message = canonical::approve_v2(peer, fingerprint, approved_by, timestamp)?;
+        Self::new_with(
+            peer,
+            fingerprint,
+            approved_by,
+            timestamp,
+            key_id,
+            signing_key,
+            SignatureKind::MlDsa65Ed25519,
+        )
+    }
+
+    /// Like [`Approval::new`], but with the kind of the approving party's key
+    /// named *(0.12.0)*: `SignatureKind::Ed25519` makes the earlier form,
+    /// `nettls-approve/v1`, signed with a 32-byte Ed25519 private key, for
+    /// peers whose registry holds that key in that kind. A key of
+    /// another length than the kind takes is [`TlsError::Sign`] with krypto's
+    /// text.
+    pub fn new_with(
+        peer: &str,
+        fingerprint: &str,
+        approved_by: &str,
+        timestamp: i64,
+        key_id: &str,
+        signing_key: &krypto::SecretBuf,
+        kind: SignatureKind,
+    ) -> Result<Self, TlsError> {
+        let message = approve_canonical(kind, peer, fingerprint, approved_by, timestamp)?;
         canonical::require_name(key_id, "key_id", 64)?;
-        let sig = sign_hybrid(signing_key, canonical::APPROVE_V2, &message)?;
+        let sig = sign_with(kind, signing_key, approve_version(kind), &message)?;
         Ok(Self {
+            kind,
             peer: peer.to_string(),
             fingerprint: fingerprint.to_string(),
             approved_by: approved_by.to_string(),
@@ -103,12 +140,19 @@ impl Approval {
 
     /// The canonical string this approval signs.
     pub fn canonical(&self) -> Result<Vec<u8>, TlsError> {
-        canonical::approve_v2(
+        approve_canonical(
+            self.kind,
             &self.peer,
             &self.fingerprint,
             &self.approved_by,
             self.timestamp,
         )
+    }
+
+    /// The kind of key the approval is signed with: the hybrid, or Ed25519
+    /// for the earlier form *(0.12.0)*.
+    pub fn kind(&self) -> SignatureKind {
+        self.kind
     }
 
     /// Verify that the approval is for `expected_peer`, against the pinned key
@@ -128,10 +172,13 @@ impl Approval {
     /// day moves from portal-attested to their own key, the lookup changes — not
     /// the message shape (§6.4).
     ///
-    /// The key it gives must be an ML-DSA-65 with Ed25519 public key, 1984
-    /// bytes; another length is [`TlsError::Params`], before the signature is
-    /// checked. A signature that does not hold is [`TlsError::ProofInvalid`]
-    /// *(0.12.0)*.
+    /// The key it gives is an ML-DSA-65 with Ed25519 public key, 1984 bytes,
+    /// or an Ed25519 public key, 32 bytes, for a `key_id` whose key the
+    /// registry holds in the earlier kind. Its length decides before the
+    /// signature is checked: an approval whose form does not fit the kind of
+    /// the key is [`TlsError::ProofInvalid`], and a key of another length is
+    /// [`TlsError::Params`]. A signature that does not hold is
+    /// [`TlsError::ProofInvalid`] *(0.12.0)*.
     pub fn verify(
         &self,
         expected_peer: &str,
@@ -161,10 +208,12 @@ impl Approval {
                 self.key_id
             )));
         };
-        verify_hybrid(
+        verify_held(
+            self.kind,
             &pk,
             &format!("the key for {:?}", self.key_id),
-            canonical::APPROVE_V2,
+            "the approval",
+            approve_version(self.kind),
             &self.canonical()?,
             &self.sig,
         )
@@ -191,11 +240,12 @@ impl Approval {
         self.timestamp
     }
 
-    /// To serialized form. Fails with [`TlsError::Encode`] when the signature
-    /// cannot be encoded as hex *(0.12.0)*.
+    /// To serialized form, with the version of its form. Fails with
+    /// [`TlsError::Encode`] when the signature cannot be encoded as hex
+    /// *(0.12.0)*.
     pub fn to_json(&self) -> Result<ApprovalJson, TlsError> {
         Ok(ApprovalJson {
-            v: canonical::APPROVE_V2.to_string(),
+            v: approve_version(self.kind).to_string(),
             peer: self.peer.clone(),
             fingerprint: self.fingerprint.clone(),
             approved_by: self.approved_by.clone(),
@@ -205,12 +255,15 @@ impl Approval {
         })
     }
 
-    /// From serialized form. Fail-closed. `v` is checked as
-    /// [`Announcement::from_json`] checks it *(0.12.0)*, and a field outside
-    /// its rule is [`TlsError::Proof`] as there *(0.12.0)*. So is a `sig`
-    /// that is not exactly 6746 lowercase hex characters *(0.12.0)*.
+    /// From serialized form. Fail-closed. `v` must be `nettls-approve/v2` or
+    /// the earlier `nettls-approve/v1`, and decides the form; another `v` is
+    /// [`TlsError::Proof`], checked as [`Announcement::from_json`] checks its
+    /// own *(0.12.0)*. A field outside its rule is [`TlsError::Proof`] as there
+    /// *(0.12.0)*. So is a `sig` that is not exactly the length of the form's
+    /// signature in lowercase hex, 6746 characters for the hybrid and 128 for
+    /// Ed25519 *(0.12.0)*.
     pub fn from_json(j: &ApprovalJson) -> Result<Self, TlsError> {
-        canonical::require_version(&j.v, canonical::APPROVE_V2)?;
+        let kind = canonical::version_kind(&j.v, canonical::APPROVE_V2, canonical::APPROVE_V1)?;
         canonical::require_component_name(&j.peer, "peer").map_err(TlsError::params_as_proof)?;
         canonical::require_fingerprint(&j.fingerprint, "fingerprint")
             .map_err(TlsError::params_as_proof)?;
@@ -218,13 +271,38 @@ impl Approval {
             .map_err(TlsError::params_as_proof)?;
         canonical::require_name(&j.key_id, "key_id", 64).map_err(TlsError::params_as_proof)?;
         Ok(Self {
+            kind,
             peer: j.peer.clone(),
             fingerprint: j.fingerprint.clone(),
             approved_by: j.approved_by.clone(),
             timestamp: j.timestamp,
             key_id: j.key_id.clone(),
-            sig: hybrid_signature_from_hex(&j.sig, "sig")?,
+            sig: signature_of_kind_from_hex(&j.sig, "sig", kind)?,
         })
+    }
+}
+
+/// The first line of an approval in the form of `kind` *(0.12.0)*.
+fn approve_version(kind: SignatureKind) -> &'static str {
+    match kind {
+        SignatureKind::MlDsa65Ed25519 => canonical::APPROVE_V2,
+        SignatureKind::Ed25519 => canonical::APPROVE_V1,
+    }
+}
+
+/// The canonical bytes of an approval in the form of `kind` *(0.12.0)*.
+fn approve_canonical(
+    kind: SignatureKind,
+    peer: &str,
+    fingerprint: &str,
+    approved_by: &str,
+    timestamp: i64,
+) -> Result<Vec<u8>, TlsError> {
+    match kind {
+        SignatureKind::MlDsa65Ed25519 => {
+            canonical::approve_v2(peer, fingerprint, approved_by, timestamp)
+        }
+        SignatureKind::Ed25519 => canonical::approve_v1(peer, fingerprint, approved_by, timestamp),
     }
 }
 
@@ -237,7 +315,8 @@ pub struct Context<'a> {
     /// announcement's `announcer` must be this name *(0.12.0)*.
     pub peer: &'a str,
     /// Key registry for `key_id` → ML-DSA-65 with Ed25519 public key, 1984
-    /// bytes (generation 0) *(0.12.0)*.
+    /// bytes, or Ed25519 public key, 32 bytes, for a key held in the earlier
+    /// kind (generation 0) *(0.12.0)*.
     pub keys: &'a dyn Fn(&str) -> Option<Vec<u8>>,
     /// The receiver's previous generation, if it exists (generation 1..n).
     pub previous_der: Option<&'a [u8]>,

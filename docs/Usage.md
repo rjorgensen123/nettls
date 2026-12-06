@@ -224,14 +224,28 @@ approval are signed with ML-DSA-65 with Ed25519, krypto's hybrid signature: it h
 either half does, and ML-DSA-65 is designed to stand against a quantum computer. Each service makes
 its key with `krypto::sign::mldsa65_ed25519_keypair` and keeps the 64-byte private key; its peers
 pin the 1984-byte public key, which the operator distributes. An existing Ed25519 key is not taken
-into a hybrid key: every service needs a new key, and all the nodes of a relation move at once,
-since a node from before the hybrid signature refuses these messages by their version. A receipt
+into a hybrid key: every service makes a new one. A node reads the earlier form, signed with
+Ed25519 alone (`nettls-approve/v1`, `nettls-rotate-ack/v2`, `nettls-rotate-handled/v1`), from a
+peer whose key it holds in the earlier kind, a 32-byte Ed25519 key, and writes it only by
+choice, with `new_with(…, SignatureKind::Ed25519)`, for a peer that holds its own key in that
+kind; a node from before the hybrid signature refuses the newest form by its version. A message is
+verified with the kind of the key held for its sender, told by the key's length, and one whose form
+does not fit is refused. While a program holds an Ed25519 key for a peer or an operator, that
+party's messages can be forged by whoever can forge Ed25519, which a quantum computer can; krypto
+marks Ed25519 as on the way out, so the earlier form is read for as long as krypto has it. A receipt
 is about 7 KB of JSON. krypto states that signing runs on a thread with a stack of 320 KiB in an
 optimised build and 576 KiB in a debug build, as it measured them on x86-64 Linux. The
 announcement and the support statement are signed with ECDSA P-256, with the certificate's key,
 and the TLS handshake with the certificate's key, which is ECDSA P-256 for the certificates nettls
 makes; ECDSA P-256 does not hold against a quantum computer. An approval is verified, and checked
 against the certificate, before the trust is built, as [Step 3](#step-3--the-client-side) shows.
+
+**Moving a peer to a new key** *(0.12.0)*. Hand out the new public key, as the first one was handed
+out; or, by choice, take a key change from the peer (`keychange`), in which its old key vouches for
+the new one. `KeyChange::verify`, with the key you hold for that peer, gives back the new key; store
+it in the old one's place. A key change is only as strong as the old key: where the old key may be
+compromised, start fresh with a new key the operator hands out, and for an operator's key a new
+approval.
 
 > **Every `verify` takes the name of the peer you expect, and refuses a message about another**
 > *(0.12.0)*: a genuine message for one peer says nothing about another. Give the name the peer is

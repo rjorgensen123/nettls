@@ -132,6 +132,7 @@ pub mod capability;
 pub mod envelope;
 pub mod error;
 pub mod generations;
+pub mod keychange; // 0.12.0: the old signing key vouches for the new one
 pub mod lockbox;
 pub mod material;
 pub mod pin;

@@ -1554,6 +1554,40 @@ mod tests {
         assert_eq!(r.waiting_for(), vec!["portal"]);
     }
 
+    #[test]
+    fn an_earlier_form_acknowledgement_strikes_a_peer_whose_key_is_held_as_ed25519() {
+        // 0.12.0: the receipt and the handled message in the earlier form,
+        // signed with Ed25519 alone, strike the peer whose pinned key is that
+        // 32-byte key; against a 1984-byte pinned key the peer stays waiting.
+        use crate::signature::{SignatureKind, ed25519_public};
+        let seed = krypto::SecretBuf::from_vec(vec![3u8; 32]).unwrap();
+        let ed25519_key = ed25519_public(&seed).unwrap();
+        let hybrid_key = krypto::sign::mldsa65_ed25519_public(
+            &krypto::SecretBuf::from_vec(vec![3u8; 64]).unwrap(),
+        )
+        .unwrap();
+        let ed25519 = SignatureKind::Ed25519;
+        let rc = Receipt::new_with("service", "gateway", FP, 100, &seed, ed25519).unwrap();
+        let handled = Handled::new_with("portal", "gateway", FP, 100, &seed, ed25519).unwrap();
+
+        let mut r = Schedule::new(peers(), 0).unwrap();
+        r.announced(0);
+        let err = r.acked("service", &rc, &hybrid_key, FP).unwrap_err();
+        assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+        assert!(
+            err.to_string()
+                .contains("a message weaker than the key held is not accepted"),
+            "{err}"
+        );
+        assert_eq!(r.waiting_for(), vec!["portal", "service"]);
+
+        r.acked("service", &rc, &ed25519_key, FP).unwrap();
+        assert_eq!(r.waiting_for(), vec!["portal"]);
+        r.acked_handled("portal", &handled, &ed25519_key, FP)
+            .unwrap();
+        assert!(r.waiting_for().is_empty());
+    }
+
     // --- rate limit ------------------------------------------------------------ //
 
     #[test]

@@ -51,15 +51,17 @@ pub enum TlsError {
     Rustls(String),
     /// Invalid parameters from the consumer (empty SAN list, `valid_days` outside
     /// 1..=397, …), or a password or a secret over krypto's size limit
-    /// *(0.12.0)*. Also a pinned or looked-up public key that is not an ML-DSA-65
-    /// with Ed25519 public key of 1984 bytes *(0.12.0)*.
+    /// *(0.12.0)*. Also a pinned or looked-up public key of neither 32 bytes
+    /// (Ed25519) nor 1984 bytes (ML-DSA-65 with Ed25519), or one krypto refuses
+    /// *(0.12.0)*.
     Params(String),
     /// The fingerprint string could not be parsed as 32 bytes of hexadecimal.
     Fingerprint(String),
     /// A signed or serialized value could not be **parsed**: an unknown version
     /// prefix, the wrong number of lines, invalid hex, a field that does not
-    /// resolve, a signature of the wrong length. Covers announcements, receipts,
-    /// handled messages, approvals, support statements and the raw hex forms.
+    /// resolve, a signature of the wrong length for the message's form. Covers
+    /// announcements, receipts, handled messages, approvals, key changes
+    /// *(0.12.0)*, support statements and the raw hex forms.
     ///
     /// **Fail-closed** — a value we cannot read is a value we do not trust. The
     /// distinction from [`TlsError::ProofInvalid`] is deliberate: this one never
@@ -68,6 +70,8 @@ pub enum TlsError {
     /// A value that was read but **does not hold**: a signature that does not
     /// verify against the key it should, a sealed blob that does not authenticate,
     /// or a statement issued for a different party than the one being checked.
+    /// Also a message whose form does not fit the kind of the key held for its
+    /// sender, and a key change that is not from the key held *(0.12.0)*.
     /// A sealed value, the blob in a locked file or *(0.12.0)* the envelope, that
     /// starts with krypto's magic but was cut short, or altered so that it no
     /// longer authenticates, is this too. An envelope that names another KEM than

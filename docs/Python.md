@@ -213,7 +213,7 @@ stored, and answers `Received.Stored` or `Received.Known` *(0.12.0)*. Acknowledg
 made the same way, with `Handled.new(acker, announcer, new_fp, sent_at, signing_key)`. The one who
 announces counts a verified `Handled` as a receipt, and once the peer is struck, another valid
 acknowledgement from it changes nothing *(0.12.0)*. A peer on a nettls from before the hybrid
-signature refuses both by their version.
+signature refuses both in their newest form by their version.
 
 The receipt, the `Handled` and the operator's `Approval` are signed with the signer's ML-DSA-65
 with Ed25519 key, krypto's hybrid signature *(0.12.0)*. The caller makes the key with krypto and
@@ -230,11 +230,38 @@ receipt = Receipt.new("peer", "gw", new_fp, now, signing_key)
 receipt.verify("peer", public, new_fp)                # what the announcer's side does
 ```
 
-A private key of another length raises `SignError`; a public key that is not 1984 bytes raises
+A private key of another length raises `SignError`; a public key of neither 1984 nor 32 bytes raises
 `ParamsError`; a signature that does not hold raises `ProofInvalidError`; and a `sig` read with
-`from_json` that is not exactly 6746 lowercase hex characters raises `ProofError`. A message in the
-form before the hybrid signature (`nettls-approve/v1`, `nettls-rotate-ack/v2`,
-`nettls-rotate-handled/v1`) raises `ProofError` as an unknown message version. krypto states that
+`from_json` that is not exactly the length of its form's signature in lowercase hex raises
+`ProofError`.
+
+The earlier form *(0.12.0)*, signed with Ed25519 alone (`nettls-approve/v1`,
+`nettls-rotate-ack/v2`, `nettls-rotate-handled/v1`), is read, and verified with a 32-byte Ed25519
+public key held for the sender. It is written only by choice, for a peer that holds the
+sender's key in that kind: `Receipt.new_with(…, signing_key, SignatureKind.Ed25519)` with a 32-byte
+private key, and the same for `Handled` and `Approval`, where `SignatureKind` is
+`nettls_py.signature.SignatureKind`; `new` writes the newest form, and `kind()` says which form a
+message is in. A message is verified with the kind of the key held for its sender, told by the key's
+length: an earlier-form message against a 1984-byte key, or a hybrid one against a 32-byte key,
+raises `ProofInvalidError`. While a program holds an Ed25519 key for a peer or an operator, that
+party's messages can be forged by whoever can forge Ed25519, which a quantum computer can; krypto
+marks Ed25519 as on the way out, so the earlier form is read for as long as krypto has it.
+
+To move a peer to a new key, hand out the new public key, or, by choice, take a key change from it,
+in which the old key vouches for the new one. The JSON carries the new key as the message states
+it, unverified; store only what `verify` returns, which it gives only when the change verifies
+against the key held:
+
+```python
+from nettls_py.keychange import KeyChange, KeyOwner
+from nettls_py.signature import SignatureKind
+
+change = KeyChange.new(KeyOwner.Component, "peer", now, old_key, SignatureKind.Ed25519, new_key)
+new_public = change.verify(KeyOwner.Component, "peer", held_public)   # store it in place of the old
+```
+
+A key change is only as strong as the old key: where the old key may be compromised, start fresh
+with a new key the operator hands out *(0.12.0)*. krypto states that
 signing runs on a thread with a stack of 320 KiB in an optimised build and 576 KiB in a debug
 build, as it measured them on x86-64 Linux; a Python thread whose stack is too small, as one set
 with `threading.stack_size` can be, ends the interpreter. The announcement and the support
@@ -275,7 +302,8 @@ process that runs it *(0.12.0)*.
 The rhythm is yours, as in Rust: nothing happens unless you call it. `announcer.acked` verifies the
 receipt before it strikes the peer *(0.12.0)*: it must be to this announcer, from `"peer"`, which
 must be one of the peers, signed with the key pinned for that peer, an ML-DSA-65 with Ed25519
-public key from `krypto_py.sign` *(0.12.0)*, and for the fingerprint announced. A refused receipt raises
+public key from `krypto_py.sign` *(0.12.0)*, or an Ed25519 key for a receipt in the earlier form
+*(0.12.0)*, and for the fingerprint announced. A refused receipt raises
 `ProofInvalidError` and changes nothing, while a `peer` that is not a component name, or a
 fingerprint given to `Schedule.acked` that is not 64 lowercase hex characters, raises `ParamsError`
 *(0.12.0)*. A `Handled` from the peer counts as a receipt:
@@ -336,6 +364,12 @@ public, Kem.X25519)` takes the 32 private bytes as `bytes`, and a `SecretBuf` ra
 the public key is what `krypto_py.exchange.x25519_public` gives when handed the private key as a
 `krypto_py.SecretBuf`. `envelope.seal_with(public, plaintext, Kem.X25519)` seals to it; `Kem` is
 `nettls_py.Kem`. Such an envelope has no protection against a quantum computer *(0.12.0)*.
+
+An envelope in nettls' own earlier form, magic `NETENV`, is opened by `envelope.open` with the X25519
+key it was sealed to, made with `RecipientKey.from_bytes_with(private, public, Kem.X25519)`. An
+X-Wing key raises `EnvelopeError`, and so does an envelope shorter than its magic and the sender's
+key, or one whose content is not a krypto blob; another X25519 key, or an envelope altered so that
+it does not authenticate, raises `ProofInvalidError`. nettls never makes one *(0.12.0)*.
 
 krypto states that the HPKE operations run on a thread with a stack of 96 KiB in an optimised
 build and 192 KiB in a debug build. A thread with less may overflow its stack, which ends the

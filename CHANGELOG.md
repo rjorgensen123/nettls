@@ -481,6 +481,39 @@ cannot be serialized, and explains `attempt_at` in `Schedule::new`.
 is refused, and that starting the relation again is the program's and the
 operator's step.
 
+### ⚠ Changed — the approval, the receipt and the handled message read their earlier form again *(2026-12-06)*
+
+A message in the form before the hybrid signature (`nettls-approve/v1`,
+`nettls-rotate-ack/v2`, `nettls-rotate-handled/v1`, signed with Ed25519) is
+read and verified where the key the program holds for its sender is an Ed25519
+key. It is refused where that key is a hybrid key, and a hybrid message is
+refused against an Ed25519 key. `new` writes the newest form, `new_with` with
+`signature::SignatureKind::Ed25519` writes the earlier one, and `kind()` says
+which form a message has, so a node need not move at the same time as its
+peers.
+
+### Added — a key change, in which the old signing key vouches for the new one *(2026-12-06)*
+
+`keychange::KeyChange` (`nettls-keychange/v1`) is signed by the key a program
+holds for a service or an operator and by the new key, and `verify` gives the
+new public key back for the program to store. It is optional: the operator can
+always hand out the new key instead. The new key is always a hybrid key, and a
+change is as strong as the old key.
+
+### ⚠ Changed — the sealed envelope opens nettls' own earlier form again *(2026-12-06)*
+
+`envelope::open` opens an envelope in the form nettls made before the HPKE
+envelope (magic `NETENV`), with the X25519 key it was sealed to; an X-Wing key
+is refused with `Envelope`. `seal` and `seal_with` make krypto's HPKE envelope
+only.
+
+### Changed — `spec/SPEC-rotation.md` says how a format or a key kind changes *(2026-12-06)*
+
+nettls reads the form before the newest and writes the newest, staying on the
+old is a stated choice, and what is accepted from a peer follows the key the
+program holds for it. `spec/THREAT-MODEL.md` says what that means while a
+program holds an Ed25519 key for a peer or an operator.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

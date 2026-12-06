@@ -1,10 +1,12 @@
 # SPEC-rotation (nettls) — how a certificate is replaced and the identity kept
 
-**Spec version:** 0.1 (2026-12-06) · **Applies from:** nettls 0.12.0
+**Spec version:** 0.2 (2026-12-06) · **Applies from:** nettls 0.12.0
 **Status:** the goal and the frame for certificate rotation in nettls: who takes part, what each
 message proves, and what must hold. How it is built is the code's business; this document is the
 frame the code is held against. It is exact only where it has to be: the form of the messages
 and what is signed.
+Changes in 0.2: how a format or a key kind changes (§9); the earlier forms of the approval, the
+receipt and the handled message, and the key change message (§4).
 
 ## 1. Why this exists
 
@@ -64,11 +66,26 @@ only to warn about drift.
 | Announcement | `nettls-rotate/v2` | announcer, previous fingerprint or `-`, current fingerprint, new fingerprint, time | ECDSA P-256 with the keys of the certificates themselves: always the current one, and the previous one when the announcer has one | the holders of the keys the receiver already trusts signed the binding to the new certificate. The new key signs nothing here: holding it is shown in the handshake |
 | Receipt | `nettls-rotate-ack/v3` | acker, announcer, new fingerprint, time | the hybrid signature, by the acker's key, which the one who rotates has pinned | the pinned key says it has stored that fingerprint |
 | Handled | `nettls-rotate-handled/v2` | the same lines as the receipt | the hybrid signature, by the acker's key | the same, for an announcement the acker had already handled; the version line keeps the two signatures from standing in for each other |
+| Key change | `nettls-keychange/v1` | owner kind (`component` or `key-id`), owner, SHA-256 of the old public key, SHA-256 of the new public key, time | twice: by the old key, which the program holds for that owner, and by the new key, which is always a hybrid key | the holder of the held key vouches for the new key, and the holder of the new key signed too. A verification that holds gives the new public key back, for the program to store |
 
 For the hybrid signature the context is the message's version line, so a signature made for one
 kind of message never verifies as another. The announcement is signed with the certificate keys
 because those are the keys the receiver already holds; what that means against a quantum
 computer is in `THREAT-MODEL.md`.
+
+The approval, the receipt and the handled message each have an earlier form too, which nettls
+reads, and writes only where the program names it (§9):
+
+| Message | Newest | Earlier |
+|---|---|---|
+| Approval | `nettls-approve/v2` | `nettls-approve/v1` |
+| Receipt | `nettls-rotate-ack/v3` | `nettls-rotate-ack/v2` |
+| Handled | `nettls-rotate-handled/v2` | `nettls-rotate-handled/v1` |
+
+The earlier form has the same lines after the first and is signed with Ed25519 alone, over the
+canonical bytes and with no context: there the version line inside the signed bytes is what
+keeps one kind of message from standing in for another. A key change may have an Ed25519 key or
+a hybrid key as its old key; its new key is never an Ed25519 key.
 
 ## 5. What must hold
 
@@ -101,8 +118,9 @@ computer is in `THREAT-MODEL.md`.
 - **Broken trust is one thing: a certificate or an identity that is not known.** A date, a
   damaged file, memory that cannot be had and a fault in nettls' own state are faults of their
   own, each reported for what it is.
-- **Nothing is negotiated.** A message in a version nettls does not use is refused as an unknown
-  version. All ends of a relation run the same form.
+- **Nothing is negotiated.** A message in a version nettls does not know is refused as an
+  unknown version. Which form is accepted from a peer follows the key the program holds for
+  that peer (§9); the two ends never settle a form by talking.
 
 ## 6. The course of a rotation
 
@@ -137,13 +155,51 @@ carries nothing either way.
 | An announcement from another announcer than expected, with a fingerprint that does not match its certificate, with a signature that does not hold, or with one signature where the receiver holds a previous certificate | refused as a proof that does not hold |
 | An announcement made for another current certificate than the one the receiver holds, or, where the receiver holds a previous certificate, for another previous one | refused as a break in the chain |
 | A new certificate whose key is not ECDSA P-256 | refused as a proof that does not hold; a new certificate that cannot be read as one certificate is refused for that, as an encoding or a certificate fault |
-| A message in another version, or a hybrid signature or key of the wrong length | refused before any signature is verified |
+| A message in a version nettls does not know, or a signature or a key whose length fits no kind | refused before any signature is verified |
+| A message whose form does not fit the kind of key held for its sender: the earlier form against a hybrid key, or the newest against an Ed25519 key | refused as a proof that does not hold, before any signature is verified |
 | A switch to anything but what was announced | refused; nothing is moved |
 | An answer signed by another key than the pinned one | refused as a proof that does not hold |
 
 A refusal changes nothing in the state of the one who refuses.
 
-## 9. What it does not do
+## 9. How a format or a key kind changes
+
+Formats and kinds of key do not last for ever, and changing one must not break a relation that
+works. A change follows one frame. The table after it says where each thing stands, and what
+does not follow the frame is named there:
+
+- **It reads what is its own and old, and writes the newest.** The form before the newest is
+  read. What nettls writes is the newest form, with the strongest kind of key it has, unless
+  the program says otherwise.
+- **Staying on the old is a stated choice.** A program that must go on writing an earlier form
+  says so through a function of its own that names the kind. Nothing falls back by itself.
+- **What is accepted follows what is held.** Nothing is negotiated with the other end, and
+  nothing is asked of it. Which form and which kind of key nettls accepts from a peer is
+  decided by what the program holds for that peer: the key it has pinned, the certificates in
+  its chain. A key is trusted while it is held; when it has been replaced, it is gone.
+- **What is trusted carries the change.** A new kind enters the way a new certificate does:
+  what is already trusted signs for what comes next. During the change a party may hold both
+  the old and the new. It writes the newest by default, and the other end accepts that once it
+  holds the new key; until then the program either brings the new key to it, with the old key
+  vouching for it or by the operator's hand, or states that it stays on the old. When the
+  change is through, only the new is used. That the old is the weaker one is a weakness of the
+  change itself, and it ends with it.
+- **A fresh start is always possible.** A program that would rather begin again with the new
+  kind does so at generation 0, with a new approval.
+
+Where each thing stands:
+
+| What | Read | Written by default | The earlier by choice |
+|---|---|---|---|
+| The approval, the receipt and the handled message | the newest form and the one before it | the newest, with the hybrid signature | the earlier form, by a constructor that names Ed25519 |
+| The sealed envelope | krypto's HPKE envelope, and nettls' own earlier form with the X25519 key it was sealed to | krypto's HPKE envelope with X-Wing | an X25519 recipient key, in the newest form |
+| The announcement and the certificates | one form and one kind of key, ECDSA P-256 | the same | a post-quantum key in the certificate is not in nettls; when it comes, it enters by this frame |
+| The announcer's own files | the form nettls writes; a previous-key file that lacks what a start needs is refused | the same | none |
+
+A signing key is replaced by the operator handing out the new one, or, by choice, by a key
+change message in which the old key vouches for the new one.
+
+## 10. What it does not do
 
 - It carries no message and opens no connection for the rotation. The program does.
 - It keeps no state for the receiver between runs, and no record of what was there last time.
@@ -153,7 +209,7 @@ A refusal changes nothing in the state of the one who refuses.
 - It does not protect the announcement against a quantum computer: the announcement is signed
   with the certificates' ECDSA P-256 keys (`THREAT-MODEL.md`).
 
-## 10. Whose is what
+## 11. Whose is what
 
 - **nettls':** making and verifying the messages, the rules in §5, the times in §7, and its own
   files.

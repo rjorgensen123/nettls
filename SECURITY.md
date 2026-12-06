@@ -120,8 +120,10 @@ What is in scope here is how the crate uses them:
 - self-signed generation: what goes into the certificate, and what is validated
 - fingerprint pinning: what is compared, and what a successful match actually proves
 - the announcement protocol (§6): the signed forms, the verification order, and what
-  a receipt commits its sender to
-- the sealed envelope: how it uses krypto's HPKE envelope, and what it authenticates
+  a receipt commits its sender to; which form of a message is verified with which kind of
+  key held for its sender, and the key change, in which an old signing key vouches for a new one
+- the sealed envelope: how it uses krypto's HPKE envelope, how it opens nettls' own earlier
+  form, and what each authenticates
 - how private key material is held in memory and written to disk
 
 **Not in scope:** that a chosen algorithm is not the one you would have chosen, that a

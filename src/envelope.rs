@@ -50,6 +50,15 @@
 //! computer. A key opens only envelopes of its own KEM, and nothing is
 //! negotiated. The AEAD is AES-256-GCM, the only one krypto's HPKE has.
 //!
+//! nettls opens an envelope in its own earlier form, magic `NETENV\x01\x00`,
+//! with the X25519 key it was sealed to *(0.12.0)*: the sender's
+//! ephemeral X25519 key, krypto's HKDF over the shared secret and both public
+//! keys, and a krypto blob whose header names its AEAD, AEGIS-256,
+//! XChaCha20-Poly1305 or AES-256-GCM. nettls never makes one: what it
+//! seals is krypto's HPKE envelope, and an existing X25519 key is sealed to by
+//! choice in that form. Such an envelope has the exposure of X25519: one
+//! computed recipient key opens it.
+//!
 //! krypto states that the HPKE operations run on a thread with a stack of
 //! 96 KiB in an optimised build and 192 KiB in a debug build. A thread with
 //! less may overflow its stack, which ends the process and is not an error
@@ -60,11 +69,16 @@ use krypto::hpke::{self, Aead, Kem};
 
 use crate::error::TlsError;
 
-/// The magic of nettls' own earlier envelope form. It is only recognised, so
-/// that such an envelope is refused with a message that says what it is.
+/// The magic of nettls' own earlier envelope form: such an envelope is opened
+/// with the X25519 key it was sealed to, and never made *(0.12.0)*.
 const EARLIER_MAGIC: &[u8; 8] = b"NETENV\x01\x00";
+/// The HKDF `info` of the earlier form *(0.12.0)*.
+const EARLIER_INFO: &[u8] = b"nettls/envelope/v1";
 /// The length of an X25519 key, public and private alike.
 pub const X25519_LEN: usize = krypto::exchange::X25519_KEY_LEN;
+/// The longest envelope in the earlier form [`open`] takes: the magic, the
+/// sender's key and krypto's largest blob *(0.12.0)*.
+const EARLIER_MAX_LEN: usize = EARLIER_MAGIC.len() + X25519_LEN + crate::KRYPTO_MAX_BLOB_BYTES;
 /// The length of an X-Wing public key *(0.12.0)*.
 pub const XWING_PUBLIC_LEN: usize = hpke::HPKE_XWING_PUBLIC_LEN;
 /// HPKE `info`: purpose separation in krypto's key schedule, so that an
@@ -241,22 +255,26 @@ pub fn seal_with(recipient_public: &[u8], plaintext: &[u8], kem: Kem) -> Result<
 
 /// Opens an envelope. **Only** the recipient can.
 ///
-/// *(0.12.0)* The key opens only envelopes of its own KEM. An envelope in
-/// nettls' own earlier form (magic `NETENV`) is not opened and is
-/// [`TlsError::Envelope`]; so is what krypto refuses as no envelope or the
-/// wrong one: not starting with `FAFH`, too long, or naming another KEM than
-/// the key's, with krypto's text. An envelope that is not sealed to this key,
-/// or was altered, cut short or given an unknown version or algorithm past its
-/// magic, is [`TlsError::ProofInvalid`]. A secret of the opening, its content
-/// included, that cannot be held in locked memory is
-/// [`TlsError::LockedMemory`].
+/// *(0.12.0)* The key opens only envelopes of its own KEM. What krypto refuses
+/// as no envelope or the wrong one, not starting with `FAFH`, too long, or
+/// naming another KEM than the key's, is [`TlsError::Envelope`] with krypto's
+/// text. An envelope that is not sealed to this key, or was altered, cut short
+/// or given an unknown version or algorithm past its magic, is
+/// [`TlsError::ProofInvalid`]. A secret of the opening, its content included,
+/// that cannot be held in locked memory is [`TlsError::LockedMemory`].
+///
+/// *(0.12.0)* An envelope in nettls' own earlier form, told by its magic
+/// `NETENV\x01\x00`, is opened as that form was: the sender's X25519 key, an
+/// HKDF bound to both public keys, and a krypto blob, whose header names its
+/// AEAD. Only an X25519 key opens it; another key is [`TlsError::Envelope`],
+/// and so is such an envelope shorter than its magic and the sender's key, or
+/// longer than those and krypto's largest blob, before the key is used, and a
+/// blob krypto refuses as no blob. A sender's key that would force a
+/// predictable shared secret, and a blob that is not sealed to this key or was
+/// altered, are [`TlsError::ProofInvalid`].
 pub fn open(key: &RecipientKey, envelope: &[u8]) -> Result<SecretBuf, TlsError> {
     if envelope.starts_with(EARLIER_MAGIC) {
-        return Err(TlsError::Envelope(
-            "this is an envelope in nettls' own earlier form (magic NETENV), which nettls does \
-             not open; the content must be sealed again"
-                .into(),
-        ));
+        return open_earlier(key, envelope);
     }
     hpke::hpke_open_with(key.kem, Aead::Aes256Gcm, &key.private, INFO, AAD, envelope).map_err(|e| {
         match e {
@@ -271,6 +289,88 @@ pub fn open(key: &RecipientKey, envelope: &[u8]) -> Result<SecretBuf, TlsError> 
             ),
         }
     })
+}
+
+/// Opens `envelope`, in nettls' own earlier form, with `key` *(0.12.0)*. The
+/// form: the 8-byte magic, the sender's 32-byte X25519 key, then a krypto
+/// blob sealed with the key [`earlier_key`] derives.
+fn open_earlier(key: &RecipientKey, envelope: &[u8]) -> Result<SecretBuf, TlsError> {
+    if key.kem != Kem::X25519 {
+        let this = match key.kem {
+            Kem::XWing => "an X-Wing key",
+            _ => "not an X25519 key",
+        };
+        return Err(TlsError::Envelope(format!(
+            "this envelope is in nettls' own earlier form (magic NETENV), sealed to an X25519 \
+             key; this key is {this} and does not open it"
+        )));
+    }
+    let header = EARLIER_MAGIC.len() + X25519_LEN;
+    if envelope.len() < header {
+        return Err(TlsError::Envelope(format!(
+            "the envelope in nettls' own earlier form is {} bytes, shorter than its magic and the \
+             sender's {X25519_LEN}-byte key",
+            envelope.len()
+        )));
+    }
+    if envelope.len() > EARLIER_MAX_LEN {
+        return Err(TlsError::Envelope(format!(
+            "the envelope in nettls' own earlier form is {} bytes, over the bound of \
+             {EARLIER_MAX_LEN} (magic, the sender's key and krypto's largest blob)",
+            envelope.len()
+        )));
+    }
+    let sender = &envelope[EARLIER_MAGIC.len()..header];
+    let blob = &envelope[header..];
+    let shared = krypto::exchange::x25519_shared(&key.private, sender).map_err(|e| match e {
+        krypto::Error::Hardening(_) => TlsError::not_held("the shared secret", e),
+        _ => TlsError::ProofInvalid(
+            "the ephemeral key in the envelope is invalid — the envelope is malformed or \
+             manipulated"
+                .into(),
+        ),
+    })?;
+    let derived = earlier_key(&shared, sender, &key.public)?;
+    krypto::open(&derived, blob).map_err(|e| match e {
+        krypto::Error::Hardening(_) => TlsError::not_held("the opened content", e),
+        krypto::Error::Format(_) => {
+            TlsError::Envelope(format!("the envelope was not accepted: {e}"))
+        }
+        _ => TlsError::ProofInvalid(
+            "could not open the envelope — it is not sealed to this key, or it was altered".into(),
+        ),
+    })
+}
+
+/// The AEAD key of an envelope in the earlier form *(0.12.0)*: krypto's HKDF
+/// over the shared secret followed by the sender's and the recipient's public
+/// key, under [`EARLIER_INFO`], with the sender's key as the salt. Binding both
+/// keys keeps a swapped sender key from deriving another key than the one
+/// sealed with.
+///
+/// The key material is built in one buffer of its exact size, never
+/// reallocated, which `SecretBuf::from_vec` wipes as it takes it over; krypto
+/// has no way to build it in locked memory. Key material that cannot be held
+/// in locked memory is [`TlsError::LockedMemory`]; a derivation krypto refuses
+/// is [`TlsError::Envelope`].
+fn earlier_key(
+    shared: &SecretBuf,
+    sender: &[u8],
+    recipient: &[u8],
+) -> Result<krypto::DerivedKey, TlsError> {
+    let material = shared.expose(|s| {
+        let mut v = Vec::with_capacity(s.len() + sender.len() + recipient.len());
+        v.extend_from_slice(s);
+        v.extend_from_slice(sender);
+        v.extend_from_slice(recipient);
+        v
+    });
+    let material =
+        SecretBuf::from_vec(material).map_err(|e| TlsError::not_held("the key material", e))?;
+    let root = krypto::MasterKey::from_bytes(material)
+        .map_err(|e| TlsError::Envelope(format!("could not build the key root: {e}")))?;
+    root.derive(EARLIER_INFO, sender)
+        .map_err(|e| TlsError::Envelope(format!("key derivation failed: {e}")))
 }
 
 /// The private and the public key length of `kem`, as krypto states them. A
@@ -397,15 +497,114 @@ mod tests {
         assert!(format!("{err}").contains("X-Wing"), "{err}");
     }
 
+    /// The envelopes in the earlier form that the released code made, one per
+    /// AEAD, from `testvectors/envelope-earlier.json`: the X25519 key they are
+    /// sealed to, their plaintext, and the envelopes.
+    fn earlier_vectors() -> (RecipientKey, Vec<u8>, Vec<Vec<u8>>) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("testvectors/envelope-earlier.json");
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let hex = |value: &serde_json::Value| krypto::hex::decode(value.as_str().unwrap()).unwrap();
+        let private = SecretBuf::from_vec(hex(&v["x25519_private_hex"])).unwrap();
+        let key =
+            RecipientKey::from_bytes_with(private, &hex(&v["x25519_public_hex"]), Kem::X25519)
+                .unwrap();
+        let envelopes = v["envelopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| hex(&e["hex"]))
+            .collect();
+        (key, hex(&v["plaintext_hex"]), envelopes)
+    }
+
     #[test]
-    fn an_envelope_in_the_earlier_form_is_refused_as_such() {
-        let (key, _) = x25519_key();
-        let mut earlier = EARLIER_MAGIC.to_vec();
-        earlier.resize(200, 0x5A);
-        let err = open(&key, &earlier).unwrap_err();
+    fn the_envelopes_of_the_earlier_form_open_with_their_x25519_key() {
+        // One per AEAD the blob header can name: AEGIS-256 (1),
+        // XChaCha20-Poly1305 (2) and AES-256-GCM (3).
+        let (key, plaintext, envelopes) = earlier_vectors();
+        let mut aeads: Vec<u8> = envelopes
+            .iter()
+            .map(|e| e[EARLIER_MAGIC.len() + 32 + 5])
+            .collect();
+        aeads.sort_unstable();
+        assert_eq!(aeads, [1, 2, 3]);
+        for envelope in &envelopes {
+            assert!(envelope.starts_with(EARLIER_MAGIC));
+            open(&key, envelope)
+                .unwrap()
+                .expose(|b| assert_eq!(b, &plaintext[..]));
+        }
+    }
+
+    #[test]
+    fn an_envelope_in_the_earlier_form_is_refused_by_an_x_wing_key() {
+        let (_, _, envelopes) = earlier_vectors();
+        let (xwing, _) = RecipientKey::generate().unwrap();
+        let err = open(&xwing, &envelopes[0]).unwrap_err();
         assert!(matches!(err, TlsError::Envelope(_)), "{err:?}");
-        assert!(format!("{err}").contains("magic NETENV"), "{err}");
-        assert!(format!("{err}").contains("sealed again"), "{err}");
+        assert!(
+            format!("{err}").contains(
+                "this envelope is in nettls' own earlier form (magic NETENV), sealed to an X25519 \
+                 key; this key is an X-Wing key and does not open it"
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn an_earlier_envelope_altered_or_for_another_key_is_proof_invalid() {
+        let (key, _, envelopes) = earlier_vectors();
+        let mut altered = envelopes[0].clone();
+        let last = altered.len() - 1;
+        altered[last] ^= 0x01;
+        let (other, _) = x25519_key();
+        for err in [
+            open(&key, &altered).unwrap_err(),
+            open(&other, &envelopes[0]).unwrap_err(),
+        ] {
+            assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+            assert!(
+                format!("{err}").contains("it is not sealed to this key, or it was altered"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_low_order_sender_key_in_an_earlier_envelope_is_proof_invalid() {
+        let (key, _, envelopes) = earlier_vectors();
+        let mut envelope = envelopes[0].clone();
+        envelope[EARLIER_MAGIC.len()..EARLIER_MAGIC.len() + X25519_LEN].fill(0);
+        let err = open(&key, &envelope).unwrap_err();
+        assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+        assert!(format!("{err}").contains("ephemeral key"), "{err}");
+    }
+
+    #[test]
+    fn an_earlier_envelope_cut_short_too_long_or_without_a_blob_is_envelope() {
+        let (key, _, envelopes) = earlier_vectors();
+        let header = EARLIER_MAGIC.len() + X25519_LEN;
+        let mut too_long = envelopes[0][..header].to_vec();
+        too_long.resize(EARLIER_MAX_LEN + 1, 0);
+        let mut no_blob = envelopes[0][..header].to_vec();
+        no_blob.extend_from_slice(b"not a krypto blob");
+        for (envelope, text) in [
+            (
+                &envelopes[0][..header - 1],
+                "is 39 bytes, shorter than its magic and the sender's 32-byte key",
+            ),
+            (
+                &too_long[..],
+                "(magic, the sender's key and krypto's largest blob)",
+            ),
+            (&no_blob[..], "the envelope was not accepted"),
+        ] {
+            let err = open(&key, envelope).unwrap_err();
+            assert!(matches!(err, TlsError::Envelope(_)), "{err:?}");
+            assert!(format!("{err}").contains(text), "{err}");
+        }
     }
 
     #[test]

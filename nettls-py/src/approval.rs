@@ -14,6 +14,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyModule;
 
 use crate::announcement::Announcement;
+use crate::signature::SignatureKind;
 use crate::{Bytes, bytes, err, hold, json_err};
 use nettls::approval as ap;
 
@@ -166,13 +167,45 @@ impl Approval {
             .map_err(err)
     }
 
+    /// `kind` names the kind of the approving party's key;
+    /// `SignatureKind.Ed25519` makes the earlier form with a 32-byte key
+    /// (0.12.0).
+    #[staticmethod]
+    fn new_with(
+        peer: &str,
+        fingerprint: &str,
+        approved_by: &str,
+        timestamp: i64,
+        key_id: &str,
+        signing_key: &[u8],
+        kind: SignatureKind,
+    ) -> PyResult<Self> {
+        let key = hold(signing_key, "a signing key")?;
+        ap::Approval::new_with(
+            peer,
+            fingerprint,
+            approved_by,
+            timestamp,
+            key_id,
+            &key,
+            kind.into(),
+        )
+        .map(|inner| Self { inner })
+        .map_err(err)
+    }
+
     fn canonical(&self) -> PyResult<Bytes> {
         self.inner.canonical().map(bytes).map_err(err)
     }
 
+    fn kind(&self) -> PyResult<SignatureKind> {
+        SignatureKind::from_rust(self.inner.kind())
+    }
+
     /// `expected_peer` is the peer the approval must be for (0.12.0).
-    /// `look_up_key(key_id)` gives the ML-DSA-65 with Ed25519 public key (1984
-    /// bytes) as `bytes`, or `None` (0.12.0).
+    /// `look_up_key(key_id)` gives the public key as `bytes`: ML-DSA-65 with
+    /// Ed25519 (1984 bytes), or Ed25519 (32 bytes) for a key held in the
+    /// earlier kind; or `None` (0.12.0).
     fn verify(&self, expected_peer: &str, look_up_key: &Bound<'_, PyAny>) -> PyResult<()> {
         with_lookup(look_up_key, |f| self.inner.verify(expected_peer, f))
     }
@@ -218,8 +251,8 @@ impl Approval {
 
 /// `nettls::approval::Context`: what it takes to verify a recognition.
 /// `peer` is the counterpart the caller expects (0.12.0). `keys(key_id)` gives
-/// the ML-DSA-65 with Ed25519 public key (1984 bytes) as `bytes`, or `None`
-/// (0.12.0).
+/// the public key as `bytes`, ML-DSA-65 with Ed25519 (1984 bytes) or Ed25519
+/// (32 bytes) for a key held in the earlier kind, or `None` (0.12.0).
 #[pyclass(module = "nettls_py.approval", name = "Context")]
 pub(crate) struct Context {
     #[pyo3(get, set)]

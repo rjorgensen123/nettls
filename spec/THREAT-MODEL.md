@@ -1,6 +1,6 @@
 # THREAT-MODEL (nettls) — post-quantum focus
 
-**Spec version:** 0.6 (2026-12-06) · **Applies from:** nettls 0.12.0
+**Spec version:** 0.7 (2026-12-06) · **Applies from:** nettls 0.12.0
 **Status:** the beginning of nettls' own specification, written with the post-quantum question
 as the focus. Everything else the full specification will cover is left for later, deliberately.
 Changes in 0.2: the post-quantum hybrid key exchange is adopted (§4) — the aws-lc-rs provider
@@ -15,6 +15,8 @@ Changes in 0.5: the sealed envelope is krypto's HPKE envelope with X-Wing; an X2
 key is used only where the caller names it (§4, §5).
 Changes in 0.6: the approval, the receipt and the handled message are signed with krypto's
 hybrid signature; the announcement and the support statement stay on the certificate's key (§4).
+Changes in 0.7: nettls reads the earlier forms of its own messages and of the sealed envelope,
+and a signing key can be replaced with the old key vouching for the new one (§1, §2, §4).
 
 This document says what nettls is meant to withstand, so the design can be judged and not only
 the code. It stands on nettls alone and on public sources (References).
@@ -26,15 +28,16 @@ ECDSA P-256 certificates it generates, SHA-256 fingerprint pinning on the client
 announcement protocol for asynchronous certificate rotation with two-signature continuity. TLS
 and certificate generation are rustls and rcgen on that provider, except the cipher of the
 opt-in AEGIS-256 TLS suite, which is the `aegis` crate. The primitives outside them (signatures,
-key derivation, encryption at rest) are krypto's, and so is the sealed envelope as a whole, its
-format included; nettls owns the X.509/TLS domain and its other formats.
+key derivation, encryption at rest) are krypto's, and so is the sealed envelope nettls makes,
+its format included; nettls owns the X.509/TLS domain, its other formats, and the earlier
+envelope form, which it opens and never makes.
 
 ## 2. What is protected
 
 | Ref | Asset | Examples |
 |---|---|---|
 | A1 | Traffic on the TLS channel | confidentiality and integrity of everything sent over it |
-| A2 | Private keys | the keys of the current, the previous and the next serving certificate; the hybrid signing keys (ML-DSA-65 with Ed25519) and the envelope recipient's key (X-Wing, or X25519 where the caller has chosen it), which the caller holds and hands in for a call |
+| A2 | Private keys | the keys of the current, the previous and the next serving certificate; the signing keys (the hybrid, ML-DSA-65 with Ed25519, or an Ed25519 key where the program stays on the earlier form) and the envelope recipient's key (X-Wing, or X25519 where the caller has chosen it), which the caller holds and hands in for a call |
 | A3 | Rotation state | the announcer's own files (its key pairs, the previous-key file, the pending-rotation file), the announcement archive, and the peer state the caller stores |
 
 What nettls holds about a peer is public: a fingerprint, a certificate, or a public signing key
@@ -69,11 +72,17 @@ the caller hands in.
   is used only where the program has allowed it in its transport policy, typically a server
   that also answers browsers; a connection that ends on one has no protection against N1/N3,
   and that is the program's stated choice, not a fallback this crate makes.
-- **Against N3 on the messages signed with keys the caller holds, the promise is the hybrid.**
-  The operator's approval, the receipt and the handled message are signed with krypto's hybrid
-  signature, ML-DSA-65 with Ed25519: forging one takes breaking both parts (krypto's
-  `spec/THREAT-MODEL.md` has the exact claim and its conditions). A CRQC cannot forge an
-  approval, and with it a generation 0, or an answer to an announcement. The keys are made
+- **Against N3 on the messages signed with keys the caller holds, the promise is the hybrid,
+  where a hybrid key is what is held.** The operator's approval, the receipt and the handled
+  message are signed by default with krypto's hybrid signature, ML-DSA-65 with Ed25519:
+  forging one takes breaking both parts (krypto's `spec/THREAT-MODEL.md` has the exact claim
+  and its conditions). Where the program holds a hybrid key for a party, a CRQC cannot forge
+  that party's approval, and with it a generation 0, or its answer to an announcement, and a
+  message in the earlier form is refused. Where the program holds an Ed25519 key for a
+  party, the earlier form is read, and whoever can forge Ed25519 can forge that party's
+  messages, an approval included. A key change in which an Ed25519 key vouches for a new key
+  is as strong as that Ed25519 key: it is a way through the change for use before a CRQC
+  exists, and a party whose old key may be compromised starts again instead. The keys are made
   new: the rule krypto follows is that an Ed25519 key from before is not taken into a hybrid
   key, and neither krypto nor nettls has a function that does it; neither can see what a
   caller puts together itself.
@@ -92,7 +101,9 @@ the caller hands in.
   secure as long as either part holds, with AES-256-GCM for the content. An envelope recorded
   today stays closed to a CRQC. A caller that holds an X25519 recipient key from before can go
   on using it by naming that choice; an envelope sealed to such a key has the exposure of
-  X25519, and one computed recipient key opens every envelope sealed to it.
+  X25519, and one computed recipient key opens every envelope sealed to it. nettls also opens
+  an envelope in its own earlier form with the X25519 key it was sealed to, and such an
+  envelope has that exposure too.
 - **At rest, a locked file is argon2id and krypto's AEAD**, AEGIS-256 unless another is chosen:
   about 128 bits against Grover for the cipher, and no stronger than the password the key is
   derived from. Not the urgent exposure. Data at rest follows krypto's rule: the data names its

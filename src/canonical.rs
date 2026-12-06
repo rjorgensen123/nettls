@@ -12,6 +12,10 @@
 //! not in the signature. Gathering the byte construction in one place means it
 //! can be tested against committed vectors without anything else being built.
 //!
+//! The approval, the receipt and the handled message each have two forms: the
+//! newest, signed with the hybrid signature, and the earlier one, signed with
+//! Ed25519 alone, with the same lines under its own first line *(0.12.0)*.
+//!
 //! ## The form, normative (§6.4, §6.5, §6.6, §8.5b)
 //!
 //! - **UTF-8**
@@ -24,18 +28,31 @@
 
 use crate::error::TlsError;
 use crate::fingerprint::same_fingerprint;
+use crate::signature::SignatureKind;
 
 /// `nettls-approve/v2` — the operator approval (§6.4), signed with the hybrid
 /// signature *(0.12.0)*.
 pub const APPROVE_V2: &str = "nettls-approve/v2";
+/// `nettls-approve/v1` — the operator approval in its earlier form, signed
+/// with Ed25519 alone: read, and written only by choice *(0.12.0)*.
+pub const APPROVE_V1: &str = "nettls-approve/v1";
 /// `nettls-rotate/v2` — announcement of the next certificate (§6.5).
 pub const ROTATE_V2: &str = "nettls-rotate/v2";
 /// `nettls-rotate-ack/v3` — receipt confirming the announcement is stored
 /// (§6.6), signed with the hybrid signature *(0.12.0)*.
 pub const ROTATE_ACK_V3: &str = "nettls-rotate-ack/v3";
+/// `nettls-rotate-ack/v2` — the receipt in its earlier form, signed with
+/// Ed25519 alone: read, and written only by choice *(0.12.0)*.
+pub const ROTATE_ACK_V2: &str = "nettls-rotate-ack/v2";
 /// `nettls-rotate-handled/v2` — the acknowledgement once more, for an
 /// announcement already handled, signed with the hybrid signature *(0.12.0)*.
 pub const ROTATE_HANDLED_V2: &str = "nettls-rotate-handled/v2";
+/// `nettls-rotate-handled/v1` — the handled message in its earlier form,
+/// signed with Ed25519 alone: read, and written only by choice *(0.12.0)*.
+pub const ROTATE_HANDLED_V1: &str = "nettls-rotate-handled/v1";
+/// `nettls-keychange/v1` — a key change: the old signing key vouches for the
+/// new one *(0.12.0)*.
+pub const KEYCHANGE_V1: &str = "nettls-keychange/v1";
 /// `nettls-pairsecret/v1` — rotation of the pair secret (§8.5b).
 pub const PAIRSECRET_V1: &str = "nettls-pairsecret/v1";
 
@@ -147,6 +164,34 @@ pub(crate) fn require_version(v: &str, expected: &str) -> Result<(), TlsError> {
     Ok(())
 }
 
+/// The form of a message read from JSON, by its version field `v`: `newest`,
+/// signed with the hybrid, or `earlier`, signed with Ed25519 alone
+/// *(0.12.0)*. Any other `v` is [`TlsError::Proof`] naming both, by its length
+/// when it is over 64 bytes and escaped otherwise, as [`require_version`]
+/// gives it.
+pub(crate) fn version_kind(
+    v: &str,
+    newest: &str,
+    earlier: &str,
+) -> Result<SignatureKind, TlsError> {
+    if v.len() > MAX_VERSION_LEN {
+        return Err(TlsError::Proof(format!(
+            "unknown message version: v is {} bytes, over the bound of {MAX_VERSION_LEN} bytes; \
+             expected \"{newest}\" or the earlier \"{earlier}\"",
+            v.len()
+        )));
+    }
+    if v == newest {
+        Ok(SignatureKind::MlDsa65Ed25519)
+    } else if v == earlier {
+        Ok(SignatureKind::Ed25519)
+    } else {
+        Err(TlsError::Proof(format!(
+            "unknown message version {v:?}, expected \"{newest}\" or the earlier \"{earlier}\""
+        )))
+    }
+}
+
 /// Joins the lines into canonical form: LF between, **no** trailing LF.
 fn assemble(lines: &[&str]) -> Vec<u8> {
     lines.join("\n").into_bytes()
@@ -228,11 +273,44 @@ pub fn approve_v2(
     approved_by: &str,
     timestamp: i64,
 ) -> Result<Vec<u8>, TlsError> {
+    approve_lines(APPROVE_V2, peer, fingerprint, approved_by, timestamp)
+}
+
+/// **§6.4** — the operator approval in its earlier form *(0.12.0)*.
+///
+/// ```text
+/// nettls-approve/v1
+/// <peer>
+/// <fingerprint>
+/// <approved_by>
+/// <timestamp>
+/// ```
+///
+/// The fields of [`approve_v2`], validated the same way, under the earlier
+/// first line. Signed once, with the approving party's Ed25519 key, over these
+/// bytes alone, with no context.
+pub fn approve_v1(
+    peer: &str,
+    fingerprint: &str,
+    approved_by: &str,
+    timestamp: i64,
+) -> Result<Vec<u8>, TlsError> {
+    approve_lines(APPROVE_V1, peer, fingerprint, approved_by, timestamp)
+}
+
+/// The approval's lines under the first line `version`.
+fn approve_lines(
+    version: &str,
+    peer: &str,
+    fingerprint: &str,
+    approved_by: &str,
+    timestamp: i64,
+) -> Result<Vec<u8>, TlsError> {
     require_component_name(peer, "peer")?;
     require_fingerprint(fingerprint, "fingerprint")?;
     require_name(approved_by, "approved_by", 64)?;
     let t = timestamp.to_string();
-    Ok(assemble(&[APPROVE_V2, peer, fingerprint, approved_by, &t]))
+    Ok(assemble(&[version, peer, fingerprint, approved_by, &t]))
 }
 
 /// **§6.5** — the announcement: "here is my next certificate".
@@ -319,11 +397,45 @@ pub fn rotate_ack_v3(
     new_fp: &str,
     sent_at: i64,
 ) -> Result<Vec<u8>, TlsError> {
+    ack_lines(ROTATE_ACK_V3, acker, announcer, new_fp, sent_at)
+}
+
+/// **§6.6** — the receipt in its earlier form *(0.12.0)*.
+///
+/// ```text
+/// nettls-rotate-ack/v2
+/// <acker>
+/// <announcer>
+/// <new_fp>
+/// <sent_at>
+/// ```
+///
+/// The fields of [`rotate_ack_v3`], validated the same way, under the earlier
+/// first line. Signed once, with the acker's Ed25519 key, over these bytes
+/// alone, with no context.
+pub fn rotate_ack_v2(
+    acker: &str,
+    announcer: &str,
+    new_fp: &str,
+    sent_at: i64,
+) -> Result<Vec<u8>, TlsError> {
+    ack_lines(ROTATE_ACK_V2, acker, announcer, new_fp, sent_at)
+}
+
+/// The lines of a receipt or a handled message under the first line
+/// `version`.
+fn ack_lines(
+    version: &str,
+    acker: &str,
+    announcer: &str,
+    new_fp: &str,
+    sent_at: i64,
+) -> Result<Vec<u8>, TlsError> {
     require_component_name(acker, "acker")?;
     require_component_name(announcer, "announcer")?;
     require_fingerprint(new_fp, "new_fp")?;
     let t = sent_at.to_string();
-    Ok(assemble(&[ROTATE_ACK_V3, acker, announcer, new_fp, &t]))
+    Ok(assemble(&[version, acker, announcer, new_fp, &t]))
 }
 
 /// The handled message: "this I have handled; here is the acknowledgement
@@ -347,11 +459,108 @@ pub fn rotate_handled_v2(
     new_fp: &str,
     sent_at: i64,
 ) -> Result<Vec<u8>, TlsError> {
-    require_component_name(acker, "acker")?;
-    require_component_name(announcer, "announcer")?;
-    require_fingerprint(new_fp, "new_fp")?;
+    ack_lines(ROTATE_HANDLED_V2, acker, announcer, new_fp, sent_at)
+}
+
+/// The handled message in its earlier form *(0.12.0)*.
+///
+/// ```text
+/// nettls-rotate-handled/v1
+/// <acker>
+/// <announcer>
+/// <new_fp>
+/// <sent_at>
+/// ```
+///
+/// The fields of [`rotate_ack_v2`], validated the same way, under a first
+/// line of its own. Signed once, with the acker's Ed25519 key, over these
+/// bytes alone, with no context.
+pub fn rotate_handled_v1(
+    acker: &str,
+    announcer: &str,
+    new_fp: &str,
+    sent_at: i64,
+) -> Result<Vec<u8>, TlsError> {
+    ack_lines(ROTATE_HANDLED_V1, acker, announcer, new_fp, sent_at)
+}
+
+/// The owner kind of a key change that names a component, whose name follows
+/// [`require_component_name`] *(0.12.0)*.
+pub(crate) const OWNER_COMPONENT: &str = "component";
+/// The owner kind of a key change that names a key id, such as `portal` or
+/// `op:<name>`, which follows [`require_name`] with at most 64 characters
+/// *(0.12.0)*.
+pub(crate) const OWNER_KEY_ID: &str = "key-id";
+/// The longest owner kind shown in an error, in bytes; a longer one is given
+/// by its length *(0.12.0)*.
+const MAX_OWNER_KIND_SHOWN: usize = 16;
+
+/// Requires `owner_kind` to be `component` or `key-id`, and `owner`, named
+/// `field`, to follow that kind's rule: a component name, or a name of at most
+/// 64 characters for a key id *(0.12.0)*. A value outside its rule is
+/// [`TlsError::Params`]; an unknown owner kind over 16 bytes is given by its
+/// length, a shorter one escaped.
+pub(crate) fn require_owner(owner_kind: &str, owner: &str, field: &str) -> Result<(), TlsError> {
+    match owner_kind {
+        OWNER_COMPONENT => require_component_name(owner, field),
+        OWNER_KEY_ID => require_name(owner, field, 64),
+        other if other.len() > MAX_OWNER_KIND_SHOWN => Err(TlsError::Params(format!(
+            "owner_kind is {} bytes, over the bound of {MAX_OWNER_KIND_SHOWN} bytes; known: \
+             {OWNER_COMPONENT}, {OWNER_KEY_ID}",
+            other.len()
+        ))),
+        other => Err(TlsError::Params(format!(
+            "owner_kind: unknown value {other:?} — known: {OWNER_COMPONENT}, {OWNER_KEY_ID}"
+        ))),
+    }
+}
+
+/// The key change: "the key that was mine vouches for the key that is mine
+/// now" *(0.12.0)*.
+///
+/// ```text
+/// nettls-keychange/v1
+/// <owner_kind>        component | key-id
+/// <owner>
+/// <old_key_sha256>
+/// <new_key_sha256>
+/// <sent_at>
+/// ```
+///
+/// `owner` follows the rule of `owner_kind`: a component name, as an acker's,
+/// or a key id of at most 64 characters, as an approval's `key_id`. The owner
+/// kind is signed, so a change for the component `portal` is not one for the
+/// key id `portal`. The two hashes are the SHA-256 of the old and of the new
+/// public key, 64 lowercase hex characters each, and must differ. Signed
+/// twice: by the old key, which vouches, and by the new key, which shows it is
+/// held; a hybrid signature under the first line as its context, an Ed25519
+/// one over these bytes alone.
+pub fn keychange_v1(
+    owner_kind: &str,
+    owner: &str,
+    old_key_sha256: &str,
+    new_key_sha256: &str,
+    sent_at: i64,
+) -> Result<Vec<u8>, TlsError> {
+    require_owner(owner_kind, owner, "owner")?;
+    require_fingerprint(old_key_sha256, "old_key_sha256")?;
+    require_fingerprint(new_key_sha256, "new_key_sha256")?;
+    if same_fingerprint(old_key_sha256, new_key_sha256) {
+        return Err(TlsError::Params(
+            "old_key_sha256 and new_key_sha256 are the same: the old and the new key are the \
+             same key"
+                .into(),
+        ));
+    }
     let t = sent_at.to_string();
-    Ok(assemble(&[ROTATE_HANDLED_V2, acker, announcer, new_fp, &t]))
+    Ok(assemble(&[
+        KEYCHANGE_V1,
+        owner_kind,
+        owner,
+        old_key_sha256,
+        new_key_sha256,
+        &t,
+    ]))
 }
 
 /// **§8.5b** — rotation of the pair secret.

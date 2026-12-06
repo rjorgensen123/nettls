@@ -164,9 +164,13 @@ impl Node {
             }
             "ack" => {
                 // A `Handled` comes in the receipt's place, with the same
-                // fields under its own `v` (0.12.0); a node that does not know
-                // it reads it as a receipt and refuses it by that `v`.
-                if m["receipt"]["v"] == nettls::canonical::ROTATE_HANDLED_V2 {
+                // fields under its own `v`, in its newest or its earlier form
+                // (0.12.0); a node that does not know it reads it as a receipt
+                // and refuses it by that `v`.
+                let v = &m["receipt"]["v"];
+                if v == nettls::canonical::ROTATE_HANDLED_V2
+                    || v == nettls::canonical::ROTATE_HANDLED_V1
+                {
                     let handled = match serde_json::from_value::<HandledJson>(m["receipt"].clone())
                     {
                         Ok(j) => match Handled::from_json(&j) {

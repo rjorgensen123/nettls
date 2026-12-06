@@ -115,12 +115,13 @@ The complete, machine-verified contract is [`docs/API.md`](docs/API.md). The sha
 | `pin` | `pinned_client_config()` — static fingerprint pinning, full handshake-signature verification |
 | `resolver` | `RotatingResolver` — swap the served certificate without a restart |
 | `announcement` | `Announcement` (two-signature "here is my next certificate"), `Receipt` (signed ack), `Handled` (the ack once more, for an announcement already handled), `IdentityJson`, append-only archive |
-| `approval` | `Approval` (the operator's approval as a signature, ML-DSA-65 with Ed25519 *(0.12.0)*), `Recognition` — one verification path for generation 0 and n |
+| `approval` | `Approval` (the operator's approval as a signature, ML-DSA-65 with Ed25519 *(0.12.0)*; the earlier Ed25519 form read, and written by choice *(0.12.0)*), `Recognition` — one verification path for generation 0 and n |
+| `keychange` | `KeyChange` — the old signing key vouches for the new one, by choice; `verify` against the key held gives the new key back *(0.12.0)* |
 | `generations` | `Generations` (previous/current/next — two non-overlapping roles), `Trust` (live client config) |
 | `announcer` | `Schedule` (state machine), `Announcer` (binds it all: prepare → acked → `roll_if_ready_gated`), `Mode`/`check_mode`, `Status`, `ClockDrift`, `FallToMode1` |
 | `lockbox` | `lock`/`unlock` local state with a password (argon2id + FAFN; AEGIS-256 default) |
-| `envelope` | sealed envelopes to one recipient, krypto's HPKE with X-Wing (ML-KEM-768 with X25519) by default (0.12.0) — the carrier never sees the contents |
-| `canonical` + `signature` | the normative byte forms and the two signature types (ECDSA P-256 with the certificate's key; ML-DSA-65 with Ed25519, krypto's hybrid *(0.12.0)*) |
+| `envelope` | sealed envelopes to one recipient, krypto's HPKE with X-Wing (ML-KEM-768 with X25519) by default (0.12.0) — the carrier never sees the contents; nettls opens its own earlier envelope form with its X25519 key, and never makes it *(0.12.0)* |
+| `canonical` + `signature` | the normative byte forms and the two signature types (ECDSA P-256 with the certificate's key; ML-DSA-65 with Ed25519, krypto's hybrid *(0.12.0)*, and Ed25519 alone for the earlier form *(0.12.0)*) |
 | `pem` | `encode(label, der)` — PEM out in RFC 7468 form; reading goes through `rustls-pki-types` |
 | `capability` | `SupportStatement`/`choose` — the signed AEAD support statement: a fallback is an authenticated exception, never a silent one |
 | `transport` | `TransportPolicy`/`TransportCipher` (0.8.3), `TransportVersion`/`TransportGroup` (0.12.0) — the channel's TLS versions, key-exchange groups and cipher are the consumer's choice; TLS 1.3, X25519MLKEM768 and AES-256-GCM, each alone, by default |

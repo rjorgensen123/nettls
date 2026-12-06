@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 
 import krypto_py
@@ -27,3 +28,12 @@ def hybrid_public(signing_key: bytes) -> bytes:
     key (64 bytes). The hybrid signature is krypto's, in Rust too."""
     private = krypto_py.SecretBuf.from_vec(bytearray(signing_key))
     return krypto_py.sign.mldsa65_ed25519_public(private)
+
+
+def ed25519_public(seed: bytes) -> bytes:
+    """The Ed25519 public key (32 bytes) for an Ed25519 private key (32 bytes),
+    the kind of the earlier form (0.12.0)."""
+    # krypto marks Ed25519 alone as deprecated; the earlier form is signed with it, and krypto has no other function for its public key.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        return krypto_py.sign.ed25519_public(krypto_py.SecretBuf.from_vec(bytearray(seed)))

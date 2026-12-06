@@ -9,10 +9,10 @@ the [README](README.md) and under [`docs/`](docs/Home.md).
 
 | Path | What it is |
 |---|---|
-| `src/` | The crate. `lib.rs` is the public root; each module is one area: `provider` (the crypto provider), `material` (certificate and key, and what can be said about them), `pin` (fingerprint pinning on the client side), `resolver` (swapping the served certificate without a restart), `announcement` (the announcement, the receipt, the handled message and the archive), `approval` (recognitions), `generations` (the generation pair), `announcer` (the rotation), `canonical` (what gets signed), `signature` (signing and verification), `lockbox` (local state locked with a password), `envelope` (sealed envelopes), `capability` (the signed AEAD support statement), `transport` (the TLS channel's cipher), `aegis` (the AEGIS-256 TLS suite), `status` (the status report), `pem` (PEM out), `error`; private: `files` (nettls' own files, the one module that touches the file system), `fingerprint`, `pkcs8`, `secret` (private keys in memory) |
+| `src/` | The crate. `lib.rs` is the public root; each module is one area: `provider` (the crypto provider), `material` (certificate and key, and what can be said about them), `pin` (fingerprint pinning on the client side), `resolver` (swapping the served certificate without a restart), `announcement` (the announcement, the receipt, the handled message and the archive), `approval` (recognitions), `generations` (the generation pair), `announcer` (the rotation), `canonical` (what gets signed), `signature` (signing and verification), `keychange` (the old signing key vouching for the new one), `lockbox` (local state locked with a password), `envelope` (sealed envelopes), `capability` (the signed AEAD support statement), `transport` (the TLS channel's cipher), `aegis` (the AEGIS-256 TLS suite), `status` (the status report), `pem` (PEM out), `error`; private: `files` (nettls' own files, the one module that touches the file system), `fingerprint`, `pkcs8`, `secret` (private keys in memory) |
 | `nettls-py/` | The Python binding, built from the same code. `src/` has one file per public nettls module, and `stream.rs`, which only Python has; `python/nettls_py/` is the Python package, with `sslcontext.py`; `tests/` holds the binding's tests |
 | `tests/` | Integration tests, one file per area |
-| `testvectors/` | `canonical.json`, the normative vectors, and `errors.json`, the error corpus |
+| `testvectors/` | `canonical.json`, the normative vectors, and `errors.json`, the error corpus; `canonical-earlier.json`, the earlier form of the approval, the receipt and the handled message as nettls made them before the hybrid signature, and `envelope-earlier.json`, envelopes in the earlier form made by the released code *(0.12.0)* |
 | `examples/ringnode.rs` | A ring node in Rust, which the Python ring tests run |
 | `docs/` | `API.md` is the contract; `Usage.md`, `Python.md` and `Home.md` explain; `Reviews.md` lists the reviews |
 | `.gitea/workflows/`, `.github/workflows/` | CI on Gitea and on GitHub, with the same checks in both |
@@ -139,13 +139,17 @@ new need gets a new version beside the old one. The handled message *(0.12.0)* i
 `nettls-rotate-handled/v2` beside the receipt, `nettls-rotate-ack/v3`. The one who receives an
 announcement it has already handled sends the receipt first, unchanged, and then the handled
 message; the one who announces treats a verified handled message as a receipt, and once the peer
-is struck, another valid acknowledgement from it changes nothing. A format may also be replaced:
-the sealed envelope *(0.12.0)* is krypto's HPKE envelope, and the form nettls had before is refused
-with a text that says so. So are the approval, the receipt and the handled message *(0.12.0)*:
-they are signed with krypto's hybrid signature, ML-DSA-65 with Ed25519, under new versions
-(`nettls-approve/v2`, `nettls-rotate-ack/v3`, `nettls-rotate-handled/v2`), and a message in the
-Ed25519 form before them is refused as an unknown version; a node on a nettls from before the
-hybrid signature refuses the new ones the same way. Section numbers such as `§6.5` in comments and
+is struck, another valid acknowledgement from it changes nothing. A format may also be replaced,
+and then nettls reads its own earlier form and writes the newest *(0.12.0)*: the sealed envelope is
+krypto's HPKE envelope, and an envelope in the form nettls had before, magic `NETENV`, is opened
+with the X25519 key it was sealed to and never made. The approval, the receipt and the handled
+message are signed with krypto's hybrid signature, ML-DSA-65 with Ed25519, under new versions
+(`nettls-approve/v2`, `nettls-rotate-ack/v3`, `nettls-rotate-handled/v2`); their Ed25519 form
+before them is read, verified with an Ed25519 key the program holds for the sender, and written
+only by choice, with a `new_with` that names `SignatureKind::Ed25519`. A message is verified with
+the kind of the key held for its sender, and a form that does not fit is refused. A node on a
+nettls from before the hybrid signature refuses the new versions as unknown. A key change
+(`nettls-keychange/v1`) lets an old signing key vouch for a new one *(0.12.0)*. Section numbers such as `§6.5` in comments and
 docs refer to the specification the crate was built from; it is not in this repository.
 
 **The canonical bytes are held by normative vectors** in `testvectors/canonical.json`. Guard:
@@ -153,7 +157,15 @@ docs refer to the specification the crate was built from; it is not in this repo
 `test_vectors_match_byte_for_byte` and `test_no_vector_is_missing` in
 `nettls-py/tests/test_nettls.py`. `testvectors/canonical.json` is regenerated with
 `WRITE_VECTORS=1 cargo test --test testvectors`, which writes what the code builds and does not
-compare.
+compare. The earlier form is held by `testvectors/canonical-earlier.json`, the three messages as
+nettls made them before the hybrid signature (the approval and the receipt were released in that
+form), with their Ed25519 signatures compared byte for byte, and by
+`testvectors/envelope-earlier.json`, envelopes the released code made, one per AEAD *(0.12.0)*. No
+test writes either. Guards: `the_earlier_vectors_match_byte_for_byte` and
+`messages_the_released_code_made_in_the_earlier_form_verify` in `tests/testvectors.rs`,
+`the_envelopes_of_the_earlier_form_open_with_their_x25519_key` in `src/envelope.rs`; from Python,
+`test_the_earlier_vectors_come_out_byte_for_byte_and_verify` and
+`test_the_envelopes_of_the_earlier_form_open_with_their_x25519_key`.
 
 ## The public surface
 

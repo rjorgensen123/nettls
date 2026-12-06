@@ -261,8 +261,8 @@ def receipt_errors(base: dict) -> list[dict]:
         _m(
             base,
             "v",
-            "nettls-rotate-ack/v2",
-            "the version before the hybrid signature",
+            "nettls-rotate-ack/v9",
+            "a version neither the newest form (v3) nor the earlier one (v2) has",
             "ack_wrong_version",
         ),
         _m(base, "acker", NAME_WITH_LF, "newline in a name", "ack_acker_newline"),
@@ -293,8 +293,8 @@ def approval_errors(base: dict) -> list[dict]:
         _m(
             base,
             "v",
-            "nettls-approve/v1",
-            "the version before the hybrid signature",
+            "nettls-approve/v9",
+            "a version neither the newest form (v2) nor the earlier one (v1) has",
             "ap_wrong_version",
         ),
         _m(base, "peer", NAME_WITH_LF, "newline in a name", "ap_peer_newline"),

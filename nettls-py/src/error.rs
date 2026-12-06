@@ -51,7 +51,7 @@ pyo3::create_exception!(
     nettls_py,
     ParamsError,
     TlsError,
-    "`TlsError::Params`: invalid parameters from the caller, or a password or a secret over krypto's size limit (0.12.0); also a pinned or looked-up public key that is not an ML-DSA-65 with Ed25519 public key of 1984 bytes (0.12.0)."
+    "`TlsError::Params`: invalid parameters from the caller, or a password or a secret over krypto's size limit (0.12.0); also a pinned or looked-up public key of neither 32 bytes (Ed25519) nor 1984 bytes (ML-DSA-65 with Ed25519), or one krypto refuses (0.12.0)."
 );
 pyo3::create_exception!(
     nettls_py,

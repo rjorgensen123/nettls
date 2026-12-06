@@ -107,8 +107,8 @@ Just as important as what it can:
 | TLS | [rustls](https://github.com/rustls/rustls) with **aws-lc-rs** as the crypto engine, `prefer-post-quantum` (X25519MLKEM768 hybrid on TLS 1.3) |
 | Protocol versions | TLS 1.3 by default; TLS 1.2 where the program allows it, for compatibility *(0.12.0)* |
 | Key type on own certificates | **ECDSA P-256** |
-| Signatures when identity changes | ECDSA P-256 with the certificate's key for the announcement; **ML-DSA-65 with Ed25519**, krypto's hybrid, for the approval, the receipt and the handled message *(0.12.0)* — via krypto |
-| Sealing to one recipient | **HPKE with X-Wing** (ML-KEM-768 with X25519) — krypto's envelope; an existing X25519 key only by choice *(0.12.0)* |
+| Signatures when identity changes | ECDSA P-256 with the certificate's key for the announcement; **ML-DSA-65 with Ed25519**, krypto's hybrid, for the approval, the receipt and the handled message *(0.12.0)*, whose earlier Ed25519 form is read from a peer whose key is held in that kind *(0.12.0)* — via krypto |
+| Sealing to one recipient | **HPKE with X-Wing** (ML-KEM-768 with X25519) — krypto's envelope; an existing X25519 key only by choice *(0.12.0)*; nettls' own earlier form opened, never made *(0.12.0)* |
 | Secrets in memory, encryption at rest | **krypto** — nettls's `lock` uses AEGIS-256 by default, AES-256-GCM as the interop bridge |
 | Max lifetime of an own certificate | 397 days — browsers reject longer |
 | Python | **PyO3** — `nettls-py` runs this same Rust code *(0.11.0)* |

@@ -38,14 +38,14 @@ it is breaking regardless of semver:**
 
 | What | Value |
 |---|---|
-| Canonical prefixes | `nettls-approve/v2` *(0.12.0)* · `nettls-rotate/v2` · `nettls-rotate-ack/v3` *(0.12.0)* · `nettls-pairsecret/v1` · `nettls-algsupport/v1` *(additive, 0.8.2)* · `nettls-rotate-handled/v2` *(0.12.0)*. The approval, the receipt and the handled message are signed with ML-DSA-65 with Ed25519, krypto's hybrid signature, under their prefix as the context; their earlier versions, `nettls-approve/v1`, `nettls-rotate-ack/v2` and `nettls-rotate-handled/v1`, signed with Ed25519, are refused as unknown versions *(0.12.0)* |
+| Canonical prefixes | `nettls-approve/v2` *(0.12.0)* · `nettls-rotate/v2` · `nettls-rotate-ack/v3` *(0.12.0)* · `nettls-pairsecret/v1` · `nettls-algsupport/v1` *(additive, 0.8.2)* · `nettls-rotate-handled/v2` *(0.12.0)* · `nettls-keychange/v1` *(0.12.0)*. The approval, the receipt and the handled message are signed with ML-DSA-65 with Ed25519, krypto's hybrid signature, under their prefix as the context. Their earlier versions, `nettls-approve/v1`, `nettls-rotate-ack/v2` and `nettls-rotate-handled/v1`, are signed with Ed25519 alone over the canonical bytes, with no context; they are read, verified with an Ed25519 key the program holds for the sender, and written only by choice *(0.12.0)* |
 | Canonical form | UTF-8, LF between lines, **no** trailing LF; `prev` serializes as `-` when absent |
 | JSON field names | all English: `approved_by`, `timestamp`, `mode`, `announcement`, …; a key the type does not know is refused when the JSON is read *(0.12.0)* |
 | Mode values | `"pinning"` and `"rolling"` |
 | File names on disk | `cert.pem` · `key.pem` · `pending-rotation.json` · `announcements.jsonl` · `material.locked` (the material, locked with the password) · `previous-key.locked`, or `previous-key.json` without a password (the previous key) · `new/` (the next identity, before the switch) |
-| Blob magics | `NETTLS\x01\x00` (lockbox) · FAFN (krypto) · `FAFH` (the envelope, which is krypto's HPKE envelope as it is *(0.12.0)*; an envelope in nettls' own earlier form, magic `NETENV\x01\x00`, is not opened) |
-| KDF labels | `nettls/local-state/v1` (lockbox); the `key_id` in the FAFN header beside it is `nettls-local-st1`, not part of the derivation · `nettls/envelope/v2`, the HPKE `info` of the envelope, with no associated data *(0.12.0)* |
-| Test vectors | `testvectors/canonical.json` + `errors.json` — `canonical_hex` values byte-identical since 0.6, except the first line of the approval, the receipt and the handled message, whose versions changed *(0.12.0)*; their hybrid signatures are verified, never compared *(0.12.0)* |
+| Blob magics | `NETTLS\x01\x00` (lockbox) · FAFN (krypto) · `FAFH` (the envelope, which is krypto's HPKE envelope as it is *(0.12.0)*) · `NETENV\x01\x00` (nettls' own earlier envelope form: opened with the X25519 key it was sealed to, never made *(0.12.0)*) |
+| KDF labels | `nettls/local-state/v1` (lockbox); the `key_id` in the FAFN header beside it is `nettls-local-st1`, not part of the derivation · `nettls/envelope/v2`, the HPKE `info` of the envelope, with no associated data *(0.12.0)* · `nettls/envelope/v1`, the HKDF `info` of the earlier envelope form, read only, with the sender's key as the salt; the `key_id` in its FAFN header is `nettls-envelope1`, not part of the derivation *(0.12.0)* |
+| Test vectors | `testvectors/canonical.json` + `errors.json` — `canonical_hex` values byte-identical since 0.6, except the first line of the approval, the receipt and the handled message, whose versions changed *(0.12.0)*; their hybrid signatures are verified, never compared *(0.12.0)* · `testvectors/canonical-earlier.json`: the earlier form of those three, with their Ed25519 signatures, compared byte for byte *(0.12.0)* · `testvectors/envelope-earlier.json`: envelopes in the earlier form, made by the released code *(0.12.0)* |
 
 ---
 
@@ -92,9 +92,9 @@ capital letters `A`–`Z`, digits and single spaces, with no space first or last
 
 | Traits | Types |
 |---|---|
-| `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` | `CertOrigin`, `Received`, `Drift`; `Rejection` with `Display` *(0.12.0)*; `Expiry` with `Default`; `TransportCipher`, `TransportVersion`, `TransportGroup` with `Hash`; `Level`, `PeerState` with `Serialize`; `Mode` with `Serialize`, `Deserialize` and `Display` (`pinning`, `rolling`) |
-| `Debug`, `Clone`, `PartialEq`, `Eq` | `Generations`, `TransportPolicy` (with `Default`), `Announcement`, `Receipt`, `Handled`, `Approval`, `Recognition`, `ChainState`, `Status`, `ModeCheck`, `Deviation`, `FallToMode1`, `OwnTrio` |
-| `Debug`, `Clone`, `Serialize`, `Deserialize` | `AnnouncementJson`, `ReceiptJson`, `HandledJson`, `ApprovalJson`, `IdentityJson`, `SupportStatement` |
+| `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` | `CertOrigin`, `Received`, `Drift`, `SignatureKind` and `KeyOwner` *(0.12.0)*; `Rejection` with `Display` *(0.12.0)*; `Expiry` with `Default`; `TransportCipher`, `TransportVersion`, `TransportGroup` with `Hash`; `Level`, `PeerState` with `Serialize`; `Mode` with `Serialize`, `Deserialize` and `Display` (`pinning`, `rolling`) |
+| `Debug`, `Clone`, `PartialEq`, `Eq` | `Generations`, `TransportPolicy` (with `Default`), `Announcement`, `Receipt`, `Handled`, `Approval`, `KeyChange` *(0.12.0)*, `Recognition`, `ChainState`, `Status`, `ModeCheck`, `Deviation`, `FallToMode1`, `OwnTrio` |
+| `Debug`, `Clone`, `Serialize`, `Deserialize` | `AnnouncementJson`, `ReceiptJson`, `HandledJson`, `ApprovalJson`, `KeyChangeJson` *(0.12.0)*, `IdentityJson`, `SupportStatement` |
 | `Debug`, `Clone`, `Serialize` | `PeerReport`, `IdentityReport`, `RotationReport`, `Report`, `Summary` |
 | `Debug`, `Clone` | `SelfSignedParams` (with `Default`), `Schedule`, `ClockDrift` (with `Default`), `RotatingResolver` (a clone shares the state) |
 | `Clone`, `PartialEq`, `Eq`; `Debug` shows the first 16 hex digits of the fingerprint | `Generation` |
@@ -699,9 +699,12 @@ when absent.
 impl Receipt {
     pub fn new(acker: &str, announcer: &str, new_fp: &str, sent_at: i64, signing_key: &krypto::SecretBuf)
         -> Result<Self, TlsError>;   // hybrid private key, 64 bytes (0.12.0)
+    pub fn new_with(acker: &str, announcer: &str, new_fp: &str, sent_at: i64,
+                    signing_key: &krypto::SecretBuf, kind: SignatureKind) -> Result<Self, TlsError>;   // (0.12.0)
     pub fn canonical(&self) -> Result<Vec<u8>, TlsError>;
+    pub fn kind(&self) -> SignatureKind;   // (0.12.0)
     pub fn verify(&self, expected_acker: &str, pinned_pubkey: &[u8], expected_new_fp: &str)
-        -> Result<(), TlsError>;   // expected_acker (0.12.0); pinned_pubkey: 1984 bytes (0.12.0)
+        -> Result<(), TlsError>;   // expected_acker (0.12.0); pinned_pubkey: 1984 or 32 bytes (0.12.0)
     pub fn to_json(&self) -> Result<ReceiptJson, TlsError>;
     pub fn from_json(j: &ReceiptJson) -> Result<Self, TlsError>;
     pub fn acker(&self) -> &str;
@@ -722,15 +725,39 @@ computer, and Ed25519 still holds against anyone without one. The private key, w
 makes with `krypto::sign::mldsa65_ed25519_keypair` and holds, is 64 bytes; the public key the peer
 pins is 1984 bytes; `sig` is 3373 bytes, exactly 6746 lowercase hex characters. `new` with a
 private key of another length is `Sign`, with krypto's text, which gives both lengths; a failure
-inside krypto is `Sign` with krypto's reason. `verify` refuses a `pinned_pubkey` that is not 1984
-bytes, or whose Ed25519 half krypto refuses, with `Params`, after the acker and the fingerprint
-are checked and before the signature is; a signature that does not hold is `ProofInvalid`.
+inside krypto is `Sign` with krypto's reason. For a receipt in this form, `verify` refuses a
+`pinned_pubkey` of neither 1984 nor 32 bytes, or a 1984-byte key whose Ed25519 half krypto refuses,
+with `Params`, after the acker and the fingerprint are checked and before the signature is; a
+32-byte key is the earlier kind, below; a signature that does not hold is `ProofInvalid`.
 `from_json` refuses a `sig` that is not exactly 6746 lowercase hex characters with `Proof`. The
 signature's ML-DSA half is randomized, so two receipts with the same fields have different
 signatures. krypto states that signing runs on a thread with a stack of 320 KiB in an optimised
 build and 576 KiB in a debug build, as it measured them on x86-64 Linux; a thread with less may
 overflow its stack, which ends the process and is not an error nettls can return. The handled
 message and the approval are signed the same way.
+
+**The earlier form** *(0.12.0)*. `nettls-rotate-ack/v2` is the receipt signed with the acker's
+Ed25519 key alone, over the canonical bytes, with no context: `sig` is 64 bytes, exactly 128
+lowercase hex characters. `new_with(…, SignatureKind::Ed25519)` makes it, with a 32-byte Ed25519
+private key, for a peer that holds the acker's key in that kind; a key of another length is
+`Sign`, with krypto's text. `new` and `new_with(…, SignatureKind::MlDsa65Ed25519)` make the newest
+form. `from_json` reads both versions, and `v` decides the form; another `v` is `Proof`, naming
+both, and a `sig` that is not exactly the length of the form's signature in lowercase hex is
+`Proof`. `kind()` says which form a receipt is in. `to_json` writes the version of the receipt's
+form.
+
+**Which key verifies which form** *(0.12.0)*. The length of `pinned_pubkey` decides, before any
+signature is checked: 1984 bytes is an ML-DSA-65 with Ed25519 key, 32 bytes an Ed25519 key. A
+receipt whose form does not fit the kind of the key is `ProofInvalid`: one in the earlier form
+against a 1984-byte key ("a message weaker than the key held is not accepted"), and the Ed25519
+half inside that key is never used to check it; a hybrid one against a 32-byte key ("a message is
+verified only with the kind of key held for its sender"). A key of any other length is `Params`,
+naming the length the form takes. An Ed25519 key krypto refuses, one that is not a curve point or
+not the canonical encoding of its point, is `Params`; an Ed25519 signature that does not hold is
+`ProofInvalid`, and so, as krypto checks strictly, is one under a key of small order. While the
+program holds an Ed25519 key for a peer, that peer's receipts can be forged by whoever can forge
+Ed25519, which a quantum computer can. krypto marks its Ed25519 functions as on the way out, so the
+earlier form is read and written for as long as krypto has them.
 
 `verify` requires the expected acker, the pinned key and the expected fingerprint: a genuine
 receipt from another peer is refused before anything else *(0.12.0)*, and a genuine receipt for a
@@ -745,9 +772,12 @@ not shown *(0.12.0)*.
 impl Handled {
     pub fn new(acker: &str, announcer: &str, new_fp: &str, sent_at: i64, signing_key: &krypto::SecretBuf)
         -> Result<Self, TlsError>;   // hybrid private key, 64 bytes (0.12.0)
+    pub fn new_with(acker: &str, announcer: &str, new_fp: &str, sent_at: i64,
+                    signing_key: &krypto::SecretBuf, kind: SignatureKind) -> Result<Self, TlsError>;   // (0.12.0)
     pub fn canonical(&self) -> Result<Vec<u8>, TlsError>;
+    pub fn kind(&self) -> SignatureKind;   // (0.12.0)
     pub fn verify(&self, expected_acker: &str, pinned_pubkey: &[u8], expected_new_fp: &str)
-        -> Result<(), TlsError>;   // expected_acker (0.12.0); pinned_pubkey: 1984 bytes (0.12.0)
+        -> Result<(), TlsError>;   // expected_acker (0.12.0); pinned_pubkey: 1984 or 32 bytes (0.12.0)
     pub fn to_json(&self) -> Result<HandledJson, TlsError>;
     pub fn from_json(j: &HandledJson) -> Result<Self, TlsError>;
     pub fn acker(&self) -> &str;
@@ -766,7 +796,10 @@ key as the receipt is, under that line as the context *(0.12.0)*, so a receipt's
 holds for it, nor the other way round. `verify` requires the expected acker *(0.12.0)*, the pinned
 key and the expected fingerprint, as for a receipt, and checks `expected_acker` and
 `expected_new_fp` by their rules first, and the pinned key as for a receipt *(0.12.0)*. `to_json`
-fails with `TlsError::Encode` when the signature cannot be encoded as hex.
+fails with `TlsError::Encode` when the signature cannot be encoded as hex. Its earlier form,
+`nettls-rotate-handled/v1`, is signed with the acker's Ed25519 key alone, made with
+`new_with(…, SignatureKind::Ed25519)`, read, and verified, as the receipt's earlier form is
+*(0.12.0)*.
 
 For the one who announces, a `Handled` that verifies counts as a receipt: an earlier receipt may
 have been lost, but the peer is ready. Hand it to `Announcer::acked_handled`, which verifies it
@@ -774,7 +807,7 @@ before it strikes the peer, as `Announcer::acked` does a receipt *(0.12.0)*.
 
 The announcer takes the receipt and the handled message in either order: once the peer is struck,
 another valid acknowledgement from it gets `Ok` and changes nothing. A node on a nettls from before
-the hybrid signature refuses both by their version *(0.12.0)*.
+the hybrid signature refuses both in their newest form by their version *(0.12.0)*.
 
 ### `IdentityJson` — what a service publishes
 
@@ -821,7 +854,10 @@ signatures are not verified *(0.12.0)*.
 impl Approval {
     pub fn new(peer: &str, fingerprint: &str, approved_by: &str, timestamp: i64,
                key_id: &str, signing_key: &krypto::SecretBuf) -> Result<Self, TlsError>;   // 64 bytes (0.12.0)
+    pub fn new_with(peer: &str, fingerprint: &str, approved_by: &str, timestamp: i64, key_id: &str,
+                    signing_key: &krypto::SecretBuf, kind: SignatureKind) -> Result<Self, TlsError>;   // (0.12.0)
     pub fn canonical(&self) -> Result<Vec<u8>, TlsError>;
+    pub fn kind(&self) -> SignatureKind;   // (0.12.0)
     pub fn verify(&self, expected_peer: &str, look_up_key: &dyn Fn(&str) -> Option<Vec<u8>>)
         -> Result<(), TlsError>;   // expected_peer (0.12.0)
     pub fn fingerprint(&self) -> &str;
@@ -835,7 +871,7 @@ impl Approval {
 
 pub struct Context<'a> {
     pub peer: &'a str,                                  // the counterpart expected (0.12.0)
-    pub keys: &'a dyn Fn(&str) -> Option<Vec<u8>>,      // key_id → hybrid public key, 1984 bytes (0.12.0)
+    pub keys: &'a dyn Fn(&str) -> Option<Vec<u8>>,      // key_id → public key: hybrid, 1984 bytes, or Ed25519, 32 (0.12.0)
     pub previous_der: Option<&'a [u8]>,                 // the receiver's previous generation
     pub current_der: Option<&'a [u8]>,                  // the receiver's current generation
 }
@@ -862,13 +898,95 @@ does not verify.
 The approval is signed as a receipt is *(0.12.0)*: with the approving party's ML-DSA-65 with
 Ed25519 key, under its first line, `nettls-approve/v2`, as the context; `sig` is exactly 6746
 lowercase hex characters. `new` takes the 64-byte private key, and a key of another length is
-`Sign`, with krypto's text. The key `look_up_key` gives for `key_id` must be 1984 bytes; another
-length, or an Ed25519 half krypto refuses, is `Params`, named by the `key_id`, before the signature
-is checked, and a signature that does not hold is `ProofInvalid`. krypto states the same stack for
-signing as for a receipt.
+`Sign`, with krypto's text. The key `look_up_key` gives for `key_id` is 1984 bytes; one of neither
+1984 nor 32 bytes, or an Ed25519 half krypto refuses, is `Params`, named by the `key_id`, before the
+signature is checked, and a signature that does not hold is `ProofInvalid`. krypto states the same
+stack for signing as for a receipt.
+
+Its earlier form, `nettls-approve/v1`, is signed with the approving party's Ed25519 key alone, made
+with `new_with(…, SignatureKind::Ed25519)`, read, and verified against a 32-byte key the registry
+gives for `key_id`, as the receipt's earlier form is *(0.12.0)*. The length of the key the lookup
+gives decides which form verifies; an approval whose form does not fit it is `ProofInvalid`. While
+the registry holds an Ed25519 key for a `key_id`, approvals under it can be forged by whoever can
+forge Ed25519, which a quantum computer can, and a forged approval is a generation 0.
 
 `Approval::to_json` fails with `TlsError::Encode` when the signature cannot be encoded as hex
 *(0.12.0)*.
+
+---
+
+## `keychange` — the old signing key vouches for the new one *(0.12.0)*
+
+```rust
+#[non_exhaustive]
+pub enum KeyOwner { Component, KeyId }     // "component" / "key-id" on the wire
+
+impl KeyChange {
+    pub fn new(owner_kind: KeyOwner, owner: &str, sent_at: i64,
+               old_signing_key: &krypto::SecretBuf, old_kind: SignatureKind,
+               new_signing_key: &krypto::SecretBuf) -> Result<Self, TlsError>;
+    pub fn canonical(&self) -> Result<Vec<u8>, TlsError>;
+    pub fn verify(&self, expected_owner_kind: KeyOwner, expected_owner: &str, held_key: &[u8])
+        -> Result<Vec<u8>, TlsError>;   // the new public key, 1984 bytes
+    pub fn owner_kind(&self) -> KeyOwner;
+    pub fn owner(&self) -> &str;
+    pub fn old_kind(&self) -> SignatureKind;
+    pub fn sent_at(&self) -> i64;
+    pub fn to_json(&self) -> Result<KeyChangeJson, TlsError>;
+    pub fn from_json(j: &KeyChangeJson) -> Result<Self, TlsError>;
+}
+```
+
+`KeyChangeJson`: `v` · `owner_kind` · `owner` · `old_key_sha256` · `new_key_sha256` · `new_key` ·
+`sent_at` · `sig_old` · `sig_new` *(field names ARE the wire names)*; a key the type does not know is
+refused when the JSON is read.
+
+A signing key the program holds for a peer, the key that signs a component's receipts and handled
+messages or the key behind an approval's `key_id`, is replaced in one of two ways: the operator hands
+out the new public key, or, by choice, the owner sends a key change. The key change is signed by the
+old key, which vouches for the new one, and by the new key, which shows it is held, over the
+canonical form `keychange_v1` gives (`nettls-keychange/v1`, the owner kind, the owner, the SHA-256
+of the old and of the new public key, `sent_at`). The program that holds the old key verifies it and
+gets the new public key back, and stores it in the old one's place; nettls keeps no state. One
+message serves both owners: a `Component` by its component name, a `KeyId`, such as `portal` or
+`op:<name>`, by the rule of an approval's `key_id`. The owner kind is signed, so a change for the
+component `portal` is not one for the key id `portal`.
+
+The old key is Ed25519 (`old_kind` `SignatureKind::Ed25519`, a 32-byte private key, `sig_old` 64
+bytes, over the canonical bytes alone) or ML-DSA-65 with Ed25519 (a 64-byte private key, `sig_old`
+3373 bytes, under the first line as its context). The new key is always ML-DSA-65 with Ed25519,
+and never the same key as the old: `new` has no way to name another kind. The JSON, and so
+`to_json().new_key`, carries the new key as the message states it, unverified. `verify` is the only
+way to get it with the proof that the held key vouches for it, and a program stores only what
+`verify` returns.
+
+**A key change is only as strong as the old key.** Whoever holds a stolen old key, or can forge its
+signatures, as a quantum computer can for Ed25519, can carry the trust to a key of their own. Where
+the old key may be compromised, start fresh: hand out a new key, and for an operator's key make a new
+approval. nettls keeps no record of a key change, so two changes from the same old key both verify
+for as long as the old key is held; `sent_at`, the signer's own clock, is there for the program to
+choose. A change from an Ed25519 key rests on krypto's Ed25519 functions, which krypto marks as on
+the way out.
+
+`new` refuses an `owner` outside its kind's rule, and an old and a new key that are the same key,
+with `Params`; a key of the wrong length, or a failure inside krypto, is `Sign`, naming the old or
+the new key. krypto states the same stack for signing as for a receipt.
+
+`verify` checks, in this order: `expected_owner` by its kind's rule (`Params`); the owner and its
+kind are the expected ones (`ProofInvalid`); `held_key` is 32 bytes (Ed25519) or 1984 bytes
+(ML-DSA-65 with Ed25519), which decides its kind before any cryptography (`Params`); its kind is
+that of `sig_old`, and its SHA-256 is the one the change names as the old key's (`ProofInvalid`);
+the old key's signature holds; the new key's SHA-256 is the one the change names; the new key's
+signature holds (`ProofInvalid`, naming which signature). A held key krypto refuses is `Params`; a
+new key krypto refuses is `ProofInvalid`, since it comes with the message. The SHA-256 values in
+the texts are of public keys.
+
+`from_json` refuses with `Proof`: a `v` that is not `nettls-keychange/v1`; an `owner_kind`, `owner`,
+`old_key_sha256` or `new_key_sha256` outside its rule, or two equal hashes, as `keychange_v1` does; a
+`new_key` that is not exactly 3968 lowercase hex characters; a `sig_old` that is not exactly 128 or
+6746, whose length gives the old key's kind; a `sig_new` that is not exactly 6746; the lengths
+before anything is decoded. `to_json` fails with `TlsError::Encode` when a key or a signature
+cannot be encoded as hex.
 
 ---
 
@@ -965,9 +1083,9 @@ and `expected_new_fp`. The state machine does not know the announcement, so the 
 fingerprint. A peer that has already acknowledged and acknowledges again with a valid message gets
 `Ok`, and nothing changes. Before anything else, `peer` must be a component name and
 `expected_new_fp` 64 lowercase hex characters; a value outside its rule is `Params`, and is not
-shown *(0.12.0)*. A `pinned_pubkey` that is not 1984 bytes, or whose Ed25519 half krypto refuses,
-is `Params` from `verify` *(0.12.0)*. Any other refusal is `TlsError::ProofInvalid`. A refusal
-changes nothing.
+shown *(0.12.0)*. A `pinned_pubkey` of neither 1984 nor 32 bytes, or one krypto refuses, is
+`Params` from `verify` *(0.12.0)*. Any other refusal is `TlsError::ProofInvalid`, a message whose
+form does not fit the kind of `pinned_pubkey` included *(0.12.0)*. A refusal changes nothing.
 `remove_peer` takes no proof: it is the operator's named way out, not an acknowledgement.
 
 Peer names are checked when they are given (`Schedule::new`, `add_peer`, `Announcer::add_peer`)
@@ -1068,9 +1186,9 @@ the peers, and the message must verify as from `peer`, against the key and the f
 announced. A peer that has already acknowledged and acknowledges again with a valid message gets
 `Ok`, and nothing changes: a receipt and a handled message can arrive one after the other. A `peer`
 that is not a component name is refused first with `Params`, and is not shown *(0.12.0)*; a key
-that is not 1984 bytes, or whose Ed25519 half krypto refuses, is `Params` from `verify`
-*(0.12.0)*; any other refusal is `TlsError::ProofInvalid`. On a refusal neither the waiting list
-nor the saved promise changes.
+of neither 1984 nor 32 bytes, or one krypto refuses, is `Params` from `verify` *(0.12.0)*; any
+other refusal is `TlsError::ProofInvalid`, a message whose form does not fit the kind of the key
+included *(0.12.0)*. On a refusal neither the waiting list nor the saved promise changes.
 `acked_handled` saves the promise as `acked` does. `remove_peer` takes no proof: it is the
 operator's named way out, not an acknowledgement.
 
@@ -1421,12 +1539,17 @@ signature of the approval, the receipt and the handled message is `krypto::sign:
 *(0.12.0)* (private keys as `krypto::SecretBuf`; the constants `MLDSA65_ED25519_PRIVATE_LEN` (64),
 `MLDSA65_ED25519_PUBLIC_LEN` (1984) and `MLDSA65_ED25519_SIG_LEN` (3373) are krypto's), and ECDSA
 P-256 is `krypto::sign::ecdsa_p256_*`. nettls has no public function of its own for the hybrid: the
-messages sign and verify with it, and a caller makes its key with krypto. The announcement and the
+messages sign and verify with it, and a caller makes its key with krypto. The earlier form of the
+approval, the receipt and the handled message, and the old key of a key change, use Ed25519 alone,
+`krypto::sign::ed25519_*`, which krypto marks as on the way out *(0.12.0)*. The announcement and the
 support statement are signed with ECDSA P-256, with the certificate's key, and the TLS handshake
 with the certificate's key, which is ECDSA P-256 for the certificates nettls makes; ECDSA P-256
 does not hold against a quantum computer *(0.12.0)*. What remains here is the §6 domain:
 
 ```rust
+#[non_exhaustive]
+pub enum SignatureKind { MlDsa65Ed25519, Ed25519 }        // the kind of a signing key the caller holds (0.12.0)
+
 pub fn from_hex(s: &str) -> Result<Vec<u8>, TlsError>;    // §6.5 field: non-empty + krypto::hex::decode
                                                           // (lowercase, fail-closed; never panics on UTF-8)
 
@@ -1441,11 +1564,22 @@ with an uncompressed point of 65 bytes: another key kind is `ProofInvalid`, and 
 exactly one certificate are `Certificate`. More than 1 MiB of DER is `Params`, refused before it
 is parsed *(0.12.0)*. `verify_p256` reads the key the same way.
 
+`SignatureKind` *(0.12.0)* names the kind of a key the caller holds for the approval, the receipt,
+the handled message and the key change. `MlDsa65Ed25519`, krypto's hybrid, is the newest and the
+default: a 64-byte private key, a 1984-byte public key, a 3373-byte signature under the message's
+first line as its context. `Ed25519` is the earlier form: a 32-byte private key, a 32-byte public
+key, a 64-byte signature over the canonical bytes alone; it is written only where a `new_with`
+names it, and it does not hold against a quantum computer. A message is verified with the kind of
+the public key the caller hands in, told by its length; the message's `v` gives its form, and a
+form that does not fit the key is refused.
+
 ## `canonical` — what actually gets signed
 
 Domain separators: `APPROVE_V2` *(0.12.0)* · `ROTATE_V2` · `ROTATE_ACK_V3` *(0.12.0)* ·
-`PAIRSECRET_V1` · `ROTATE_HANDLED_V2` *(0.12.0)*. For the approval, the receipt and the handled
-message the separator is also the context of the hybrid signature *(0.12.0)*.
+`PAIRSECRET_V1` · `ROTATE_HANDLED_V2` *(0.12.0)* · `KEYCHANGE_V1` *(0.12.0)*, and the earlier
+forms' `APPROVE_V1`, `ROTATE_ACK_V2` and `ROTATE_HANDLED_V1` *(0.12.0)*. For the approval, the
+receipt, the handled message and the key change the separator is also the context of the hybrid
+signature *(0.12.0)*; the earlier forms' Ed25519 signatures have no context.
 
 ```rust
 pub const APPROVE_V2: &str = "nettls-approve/v2";               // (0.12.0)
@@ -1453,6 +1587,10 @@ pub const ROTATE_V2: &str = "nettls-rotate/v2";
 pub const ROTATE_ACK_V3: &str = "nettls-rotate-ack/v3";         // (0.12.0)
 pub const ROTATE_HANDLED_V2: &str = "nettls-rotate-handled/v2"; // (0.12.0)
 pub const PAIRSECRET_V1: &str = "nettls-pairsecret/v1";
+pub const APPROVE_V1: &str = "nettls-approve/v1";               // the earlier form (0.12.0)
+pub const ROTATE_ACK_V2: &str = "nettls-rotate-ack/v2";         // the earlier form (0.12.0)
+pub const ROTATE_HANDLED_V1: &str = "nettls-rotate-handled/v1"; // the earlier form (0.12.0)
+pub const KEYCHANGE_V1: &str = "nettls-keychange/v1";           // (0.12.0)
 
 pub fn approve_v2(peer: &str, fingerprint: &str, approved_by: &str, timestamp: i64) -> Result<Vec<u8>, TlsError>;   // (0.12.0)
 pub fn rotate_v2(announcer: &str, prev_fp: Option<&str>, curr_fp: &str, new_fp: &str, sent_at: i64)
@@ -1462,6 +1600,14 @@ pub fn rotate_handled_v2(acker: &str, announcer: &str, new_fp: &str, sent_at: i6
     -> Result<Vec<u8>, TlsError>;   // the receipt's fields under its own first line (0.12.0)
 pub fn pairsecret_v1(a: &str, b: &str, sealed_a_sha256: &str, sealed_b_sha256: &str, sent_at: i64)
     -> Result<Vec<u8>, TlsError>;
+pub fn approve_v1(peer: &str, fingerprint: &str, approved_by: &str, timestamp: i64)
+    -> Result<Vec<u8>, TlsError>;   // the fields of approve_v2 under the earlier first line (0.12.0)
+pub fn rotate_ack_v2(acker: &str, announcer: &str, new_fp: &str, sent_at: i64)
+    -> Result<Vec<u8>, TlsError>;   // the fields of rotate_ack_v3 under the earlier first line (0.12.0)
+pub fn rotate_handled_v1(acker: &str, announcer: &str, new_fp: &str, sent_at: i64)
+    -> Result<Vec<u8>, TlsError>;   // the fields of rotate_handled_v2 under the earlier first line (0.12.0)
+pub fn keychange_v1(owner_kind: &str, owner: &str, old_key_sha256: &str, new_key_sha256: &str,
+                    sent_at: i64) -> Result<Vec<u8>, TlsError>;   // (0.12.0)
 
 pub fn require_fingerprint(v: &str, field: &str) -> Result<(), TlsError>;
 pub fn require_component_name(v: &str, field: &str) -> Result<(), TlsError>;   // strict: [a-z0-9-]{1,32}
@@ -1473,12 +1619,14 @@ pub fn require_name(v: &str, field: &str, max: usize) -> Result<(), TlsError>; /
 
 | Rule (each refusal is `Params` when the program gives the value, `Proof` when it is read with `from_json` or `verify` *(0.12.0)*) | Fields |
 |---|---|
-| component name, `require_component_name`: `[a-z0-9-]{1,32}` | `peer` (`approve_v2`), `announcer`, `acker`, `a`, `b`, `component` (`algsupport_v1`) |
-| fingerprint, `require_fingerprint`: exactly 64 lowercase hex characters, no prefix | `fingerprint`, `prev_fp` (when given), `curr_fp`, `new_fp`, `sealed_a_sha256`, `sealed_b_sha256` |
-| name, `require_name`: not empty, at most `max` characters (characters, not bytes), no control characters; more than `4 * max` bytes is refused as too long before the characters are counted, with the same text *(0.12.0)* | `approved_by` and an approval's `key_id`, both with `max` 64 |
+| component name, `require_component_name`: `[a-z0-9-]{1,32}` | `peer` (`approve_v2`, `approve_v1`), `announcer`, `acker`, `a`, `b`, `component` (`algsupport_v1`), `owner` of a key change whose `owner_kind` is `component` *(0.12.0)* |
+| fingerprint, `require_fingerprint`: exactly 64 lowercase hex characters, no prefix | `fingerprint`, `prev_fp` (when given), `curr_fp`, `new_fp`, `sealed_a_sha256`, `sealed_b_sha256`, `old_key_sha256`, `new_key_sha256` *(0.12.0)* |
+| name, `require_name`: not empty, at most `max` characters (characters, not bytes), no control characters; more than `4 * max` bytes is refused as too long before the characters are counted, with the same text *(0.12.0)* | `approved_by` and an approval's `key_id`, both with `max` 64; `owner` of a key change whose `owner_kind` is `key-id`, with `max` 64 *(0.12.0)* |
 
 `rotate_v2` also refuses `prev_fp`, `curr_fp` and `new_fp` that are not all different, and
-`algsupport_v1` an empty token list.
+`algsupport_v1` an empty token list. `keychange_v1` refuses an `owner_kind` that is not `component`
+or `key-id` (one over 16 bytes by its length, a shorter one escaped), and an `old_key_sha256` equal
+to `new_key_sha256` *(0.12.0)*.
 
 `from_json` of `Announcement`, `Receipt`, `Handled` and `Approval` checks the fields by these rules
 (`Proof`, with the rule's text *(0.12.0)*), and `new_cert_pem` against `MAX_CERT_PEM_LEN` (`Proof`
@@ -1489,7 +1637,10 @@ without `sig_prev` or the
 reverse, and a signature that is empty or not lowercase hex. An announcement's signature longer than
 144 hex characters, the 72 bytes of the longest DER-encoded ECDSA P-256 signature, is refused before
 it is decoded *(0.12.0)*, and so is a receipt's, a handled message's or an approval's that is not
-exactly 6746 hex characters, the 3373 bytes of an ML-DSA-65 with Ed25519 signature *(0.12.0)*.
+exactly the length of its form's signature: 6746 hex characters, the 3373 bytes of an ML-DSA-65
+with Ed25519 signature, or in the earlier form 128, the 64 bytes of an Ed25519 signature
+*(0.12.0)*. For those three, `v` is the newest version or the earlier one, and decides the form;
+another `v` is refused naming both *(0.12.0)*.
 `Announcement::from_json` does not check that the fingerprints differ, that `new_cert_pem` is a
 certificate, or that `new_fingerprint` is its hash; `verify` does, and gives `Proof` for an announcement that names one
 certificate twice *(0.12.0)*.
@@ -1568,7 +1719,14 @@ cannot open.
 - krypto states that the HPKE operations run on a thread with a stack of 96 KiB in an optimised
   build and 192 KiB in a debug build. A thread with less may overflow its stack, which ends the
   process and is not an error nettls can return.
-- An envelope in nettls' own earlier form (magic `NETENV`) is not opened.
+- **An envelope in nettls' own earlier form** *(0.12.0)*, magic `NETENV\x01\x00`, is opened by
+  `open` with the X25519 key it was sealed to, a `RecipientKey` made with
+  `from_bytes_with(private, public, Kem::X25519)`; `open` tells the two forms apart by the magic.
+  The form is the sender's ephemeral X25519 key, then a krypto blob sealed with a key krypto's HKDF
+  derives from the shared secret and both public keys; the blob's header names its AEAD,
+  AEGIS-256, XChaCha20-Poly1305 or AES-256-GCM. nettls never makes one: `seal` and `seal_with`
+  make krypto's HPKE envelope, to an X25519 key too, by choice. Such an envelope has the exposure of
+  X25519: one computed recipient key opens it.
 
 The envelope has **no sender** *(0.11.0)*: anyone with the recipient's public key can seal one,
 and an old one can be delivered again. Who sealed it, and when, must come from the channel or
@@ -1577,11 +1735,15 @@ the content.
 *(0.12.0)* A public key of the wrong length, one krypto refuses, or one whose X25519 part is
 low-order, a private key of the wrong length, a private and a public key that do not belong
 together, a KEM krypto no longer makes key pairs for or nettls does not know, and a plaintext over
-`krypto::MAX_DATA_BYTES`, are `Params`. An envelope in the earlier form, one that does not start
-with `FAFH`, one over krypto's limit (`krypto::hpke::MAX_HPKE_ENVELOPE_BYTES`, or the smaller
-limit for the KEM it names), and one that names another KEM than the key's, are `Envelope`,
-refused before the key is used. A key generation or seal krypto cannot carry out is `Envelope`,
-with krypto's text, which names what failed: krypto gives a failed random source and locked
+`krypto::MAX_DATA_BYTES`, are `Params`. An envelope that does not start with `FAFH` or the
+earlier form's magic, one over krypto's limit (`krypto::hpke::MAX_HPKE_ENVELOPE_BYTES`, or the
+smaller limit for the KEM it names), and one that names another KEM than the key's, are
+`Envelope`, refused before the key is used. An envelope in the earlier form given to a key that is
+not X25519, shorter than its magic and the sender's 32-byte key, or longer than those and krypto's
+largest blob, is `Envelope`, refused before the key is used, and so is one whose blob krypto
+refuses as no blob; one whose sender's key would force a predictable shared secret, or whose blob
+is not sealed to this key or was altered, is `ProofInvalid` *(0.12.0)*. A key generation or seal
+krypto cannot carry out is `Envelope`, with krypto's text, which names what failed: krypto gives a failed random source and locked
 memory that cannot be had as one class, so nettls claims neither. A new pair whose keys do not
 have the KEM's lengths, and a probe that opens to other content than was sealed, are `Envelope`
 too. An envelope not sealed to the key, or altered, cut short or given an unknown version or
@@ -1646,14 +1808,14 @@ pub enum TlsError {
 | `Certificate` | the certificate could not be parsed; also a leaf certificate rustls cannot read when it checks the key against it *(0.12.0)*; also, at a switch or at a start that finishes one, a certificate in `new/` whose validity dates cannot be read *(0.12.0)* |
 | `Generate` | generation failed |
 | `Rustls` | rustls rejected the config |
-| `Params` | invalid parameters the program gives in; the same check on a value read with `from_json` or `verify` is `Proof` *(0.12.0)*; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; also an announcement to verify without a current generation *(0.12.0)*; also a public key given to `Receipt::verify`, `Handled::verify` (and so to `acked` and `acked_handled`) or by an approval's key lookup that is not 1984 bytes, or whose Ed25519 half krypto refuses *(0.12.0)* |
+| `Params` | invalid parameters the program gives in; the same check on a value read with `from_json` or `verify` is `Proof` *(0.12.0)*; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; also an announcement to verify without a current generation *(0.12.0)*; also a public key given to `Receipt::verify`, `Handled::verify` (and so to `acked` and `acked_handled`) or by an approval's key lookup of neither 1984 bytes (ML-DSA-65 with Ed25519) nor 32 bytes (Ed25519), or one krypto refuses *(0.12.0)*; also a held key given to `KeyChange::verify` of neither length, or one krypto refuses *(0.12.0)* |
 | `Fingerprint` | the fingerprint has the wrong shape |
 | `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json`, an announcement `verify` finds naming one certificate twice, the statement's `component` and `supported` in `SupportStatement::verify`, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a `pending-rotation.json` that cannot be parsed, not UTF-8 included, with the file's path in the text, in fixed words *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both, or whose `fingerprint`, `current` or `pkcs8` cannot be used, with the file's path in the text *(0.12.0)* |
-| `ProofInvalid` | read but does not hold; also a sealed value, the blob in a locked file or *(0.12.0)* the envelope, that starts with krypto's magic but was cut short, or altered so that it no longer authenticates; an envelope that names another KEM than the key's, or is longer than krypto allows, is `Envelope` |
+| `ProofInvalid` | read but does not hold; also a message whose form does not fit the kind of the key held for its sender, and a key change not from the key held or whose new key or signatures do not hold *(0.12.0)*; also a sealed value, the blob in a locked file or *(0.12.0)* the envelope, that starts with krypto's magic but was cut short, or altered so that it no longer authenticates; an envelope that names another KEM than the key's, or is longer than krypto allows, is `Envelope` |
 | `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous), or an approval signed with a key not in the registry |
-| `Sign` | signing failed, with krypto's reason; also a hybrid private key given to `Receipt::new`, `Handled::new` or `Approval::new` that is not 64 bytes, with krypto's text, which gives both lengths *(0.12.0)*; also `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is not a usable ECDSA P-256 key *(0.12.0)* |
+| `Sign` | signing failed, with krypto's reason; also a hybrid private key given to `Receipt::new`, `Handled::new` or `Approval::new` that is not 64 bytes, with krypto's text, which gives both lengths *(0.12.0)*; also a private key given to a `new_with` or to `KeyChange::new` that is not of the length its kind takes, with krypto's text *(0.12.0)*; also `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is not a usable ECDSA P-256 key *(0.12.0)* |
 | `Negotiation` | no *authenticated* common AEAD — the connection must fail, never silently weaken *(0.8.2)* |
-| `Envelope` | the sealed envelope or the password lock failed: a locked file too short for its header and salt, wrong format, or a key, derivation or sealing step *(0.11.0)*, except, in the password lock, memory for the key, which is `LockedMemory`, and a nonce that cannot be drawn, which is `Random` *(0.12.0)*; longer than krypto allows for a blob or an envelope *(0.12.0)*, except a locked file on disk, which is `Io` before it is read *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)*; an envelope that names another KEM than the key's *(0.12.0)*; a sealed value cut short, or altered so that it no longer authenticates, is `ProofInvalid` |
+| `Envelope` | the sealed envelope or the password lock failed: a locked file too short for its header and salt, wrong format, or a key, derivation or sealing step *(0.11.0)*, except, in the password lock, memory for the key, which is `LockedMemory`, and a nonce that cannot be drawn, which is `Random` *(0.12.0)*; longer than krypto allows for a blob or an envelope *(0.12.0)*, except a locked file on disk, which is `Io` before it is read *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)*; an envelope that names another KEM than the key's *(0.12.0)*; an envelope in nettls' own earlier form given to a key that is not X25519, or shorter than its magic and the sender's key, or longer than those and krypto's largest blob *(0.12.0)*; a sealed value cut short, or altered so that it no longer authenticates, is `ProofInvalid` |
 | `LockedMemory` | a secret could not be held in locked memory (`mlock`, `RLIMIT_MEMLOCK`) *(0.11.0)*, also while the pair in `new/` is loaded to restore a promised rotation at start *(0.12.0)*; a secret over krypto's size limit is `Params` *(0.12.0)* |
 | `Random` | random numbers could not be obtained; the message says why *(0.11.0)* |
 | `LockPoisoned` | a thread panicked while holding one of the crate's locks — a bug, not an input error *(0.11.0)* |
@@ -1715,8 +1877,9 @@ header, hard failure).
 
 **Deliberate non-mechanisms** *(decided 2026-08-27)*: the **request-signing keys** (ML-DSA-65
 with Ed25519 for the approval, the receipt and the handled message *(0.12.0)*) **do not rotate on a
-schedule** — §6 rotates certificates; the signing keys are static, and their
-replacement is *regeneration per service + a new operator approval* (the gen 0 path). The
+schedule** — §6 rotates certificates; the signing keys are static. A signing key is replaced by a
+new key that the operator hands out, or, by choice, by a key change message in which the old key
+vouches for the new one (`keychange` *(0.12.0)*); nothing replaces it by itself. The
 trust model leans on the gen 0/init step by design. And the crate has **no CA/issuer role**:
 it offers certificate functions (self-signed issuance, pinning, §6 rotation) — it never issues
 on anyone's behalf.
@@ -1775,11 +1938,11 @@ How the Rust forms read in Python:
 | `Result<T, TlsError>` | `T`, or an exception |
 | `TlsError::Pem`, `TlsError::Params`, … | `PemError`, `ParamsError`, …, all subclasses of `TlsError`, also in `nettls_py.error`. `IoError` has no `path` or `detail` attribute; its message carries them. `TlsError` derives from `Exception`, so `IoError` is not an `OSError`. `RustlsError` is also raised when rustls refuses to start a connection (`Stream`, `TlsConnection`), and `ParamsError` when nettls returns an enum value the binding does not know |
 | `Mode::Rolling`, `ChainState::Idle { attempt_at }`, … | `Mode.Rolling`, `ChainState.Idle(attempt_at=…)`, … — enums with data too |
-| A plain enum: `Alg`, `CertOrigin`, `Drift`, `Expiry`, `Kem` *(0.12.0)*, `Level`, `Mode`, `PeerState`, `Received`, `TransportCipher`, `TransportGroup`, `TransportVersion` | `int()` is the variant's position from 0, and the variant equals that `int`; hashable; `repr()` is `Class.Variant`; `str(Mode.Rolling)` is `"rolling"` |
+| A plain enum: `Alg`, `CertOrigin`, `Drift`, `Expiry`, `Kem` *(0.12.0)*, `KeyOwner` *(0.12.0)*, `Level`, `Mode`, `PeerState`, `Received`, `SignatureKind` *(0.12.0)*, `TransportCipher`, `TransportGroup`, `TransportVersion` | `int()` is the variant's position from 0, and the variant equals that `int`; hashable; `repr()` is `Class.Variant`; `str(Mode.Rolling)` is `"rolling"` |
 | An enum variant with data | Read-only attributes: a named field by its name, a tuple field as `._0` or `[0]` (`ModeCheck.Agree`, `Deviation.InvalidSignature`, `Recognition.Operator`, `Recognition.Schedule`) |
 | A set (`ChainState::Announced`'s `waiting_for`) | A sorted `list`. `==` compares the list as it stands: a `ChainState.Announced` a program builds itself with the names in another order, or with a name twice, is not equal to the one nettls gives |
 | A struct's `pub` fields | Attributes. `SelfSignedParams::valid_days` is both a field and a builder in Rust; in Python it is the field. Read-only: `OwnMaterial.previous` and `.current` (`current` is `(fingerprint, bytes)`, the key a copy, and `previous` the same or `None`; both raise `ValueError` once the `OwnMaterial` has been given to an `Announcer`), `Report.version`, `Summary.version`. Reading an attribute that holds a list or an object gives a copy (`Context.keys`, a function, is given as it is): changing the copy changes nothing; assign the attribute |
-| `X::new(…)` | `X.new(…)`. `X(…)` too for `AnnouncementJson`, `ReceiptJson`, `HandledJson` *(0.12.0)*, `ApprovalJson`, `Context`, `SupportStatement`, `Status`, `OwnMaterial`, `Schedule`, `Announcer`, `ClockDrift` and `RotatingResolver`; `SelfSignedParams()` and `TransportPolicy()` give the `Default` |
+| `X::new(…)` | `X.new(…)`. `X(…)` too for `AnnouncementJson`, `ReceiptJson`, `HandledJson` *(0.12.0)*, `ApprovalJson`, `KeyChangeJson` *(0.12.0)*, `Context`, `SupportStatement`, `Status`, `OwnMaterial`, `Schedule`, `Announcer`, `ClockDrift` and `RotatingResolver`; `SelfSignedParams()` and `TransportPolicy()` give the `Default` |
 | `&krypto::SecretBuf`, `krypto::SecretString` taken in | `bytes`, `str`, copied straight into locked memory |
 | `krypto::SecretBuf` handed out (`unlock`, `open`, `anchor_pkcs8`) | `bytes` |
 | `krypto::Alg` | `nettls_py.Alg`: `Aegis256`, `XChaCha20Poly1305`, `Aes256Gcm` |
@@ -1788,7 +1951,7 @@ How the Rust forms read in Python:
 | A value taken by value (`OwnMaterial` into `Announcer::new`) | The `OwnMaterial` is taken; using it afterwards is a `ValueError`. It is taken before `Announcer::new` runs, so a constructor that then fails leaves it used up. A `Schedule` given to `Announcer.new` and `Generations` given to `Trust.from_state` are copied and stay usable, and every other object a call takes by value is copied in |
 | `serde_json` on the JSON types and the status report | `x.dumps()`, and `X.loads(s)` where Rust can read it back. What serde refuses in `loads`, the fingerprint check of `IdentityJson` included, is `ValueError("invalid JSON: …")`. A text over 1 MiB is a `ValueError` too, refused before it is parsed *(0.12.0)* |
 | `Debug` | `repr()`: the Rust `Debug` text, keys `[REDACTED]` as in Rust (`TlsMaterial`, `CertSource`, `RecipientKey`). `ClientConfig`, `ServerConfig` and `Stream` give a short name of their own, a plain enum `Class.Variant`. `OwnMaterial`, `Announcer`, `TlsConnection`, `Context` and the enums with data (`ChainState`, `ModeCheck`, `Deviation`, `Recognition`) have Python's default |
-| `PartialEq` | `==` by value for `Announcement`, `Receipt`, `Handled`, `Approval`, `Recognition`, `Generation`, `Generations`, `TransportPolicy`, `Status`, `ChainState`, `ModeCheck`, `Deviation`, `FallToMode1` and `OwnTrio`, which are therefore not hashable. Other classes, the plain enums aside, compare by identity |
+| `PartialEq` | `==` by value for `Announcement`, `Receipt`, `Handled`, `Approval`, `KeyChange` *(0.12.0)*, `Recognition`, `Generation`, `Generations`, `TransportPolicy`, `Status`, `ChainState`, `ModeCheck`, `Deviation`, `FallToMode1` and `OwnTrio`, which are therefore not hashable. Other classes, the plain enums aside, compare by identity |
 | rustls `ClientConfig`, `ServerConfig` | Objects that `nettls_py.stream` and `nettls_py.sslcontext` take |
 
 No Python form: `pub use rustls`, `provider()`, `aegis::suite()` and `TlsMaterial::certified_key`

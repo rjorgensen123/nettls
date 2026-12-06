@@ -14,8 +14,8 @@
 //! memory; the previous key read back from `previous-key.json` goes into one
 //! buffer reserved once at that file's bound, and is wiped *(0.12.0)*.
 //!
-//! **The honest limit.** Three copies are outside our fence, and no amount of
-//! wrapping here changes that:
+//! **The honest limit.** Five places hold key material outside our fence, and
+//! no amount of wrapping here changes that:
 //!
 //! - **rustls' own key.** `TlsMaterial` keeps the key as rustls'
 //!   `PrivateKeyDer` because that is the only type rustls accepts. We wrap it
@@ -32,6 +32,23 @@
 //!   and X-Wing expands it into the ML-KEM decapsulation key and an X25519
 //!   secret in ordinary memory, not locked. X-Wing wipes them when they are
 //!   dropped, and krypto overwrites the stack afterwards.
+//! - **krypto's Ed25519 signing** *(0.12.0)*. When a message is signed with an
+//!   Ed25519 key, which is only by the caller's choice, and when a key change
+//!   is made from one, krypto does not overwrite the stack afterwards, as it
+//!   does after the hybrid's work; what the signing leaves on the stack stays
+//!   there until it is overwritten.
+//! - **krypto's X25519 key agreement** *(0.12.0)*. Opening an envelope in
+//!   nettls' own earlier form calls `krypto::exchange::x25519_shared` directly:
+//!   it copies the recipient's X25519 private key onto the stack and builds
+//!   the shared secret in x25519-dalek's types, and krypto does not overwrite
+//!   the stack afterwards, as it does after its HPKE operations, which call the
+//!   same key agreement inside them.
+//!
+//! One intermediate is an ordinary buffer *(0.12.0)*: opening an envelope in
+//! nettls' own earlier form, the key material, the shared secret followed by
+//! the two public keys, is built in one buffer of its exact size, never
+//! reallocated, which `SecretBuf::from_vec` wipes as it takes it over; krypto
+//! has no way to build it in locked memory.
 //!
 //! Anything short-lived we cannot put in a `SecretBuf` (PEM handed in by the
 //! consumer) is a `Zeroizing<Vec<u8>>` — guaranteed wipe, no lock. The PKCS#8

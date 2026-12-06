@@ -22,7 +22,7 @@ import sys
 import krypto_py
 import nettls_py as nettls
 import pytest
-from support import ROOT, TESTVECTORS, hybrid_public, material
+from support import ROOT, TESTVECTORS, ed25519_public, hybrid_public, material
 
 from nettls_py import canonical as c
 
@@ -48,6 +48,8 @@ def build_vectors() -> dict[str, bytes]:
         "rotate-02-bootstrap": c.rotate_v2("gateway", None, FP_B, FP_C, 1_700_000_000),
         "ack-01-plain": c.rotate_ack_v3("service", "gateway", FP_C, 1_700_000_000),
         "handled-01-plain": c.rotate_handled_v2("service", "gateway", FP_C, 1_700_000_000),
+        "keychange-01-component": c.keychange_v1("component", "service", FP_A, FP_B, 1_700_000_000),
+        "keychange-02-key-id": c.keychange_v1("key-id", "op:alice", FP_B, FP_C, 1_700_000_000),
         "pairsecret-01-plain": c.pairsecret_v1("service", "gateway", FP_A, FP_B, 1_700_000_000),
         "algsupport-01-python-bridge": c.algsupport_v1("service", "aes256gcm", 1_700_000_000),
     }
@@ -93,6 +95,90 @@ def test_the_vector_signatures_verify_and_nettls_signs_as_they_are_made():
     krypto_py.sign.mldsa65_ed25519_verify(
         public, canonical.split(b"\n")[0], canonical, bytes.fromhex(sig)
     )
+
+
+# --------------------------------------------------------------------------- #
+# The earlier form (0.12.0)
+# --------------------------------------------------------------------------- #
+
+EARLIER = json.loads((TESTVECTORS / "canonical-earlier.json").read_text())
+
+# The Ed25519 private key the earlier vectors are signed with.
+ED25519_SEED = bytes(range(1, 33))
+ED25519 = nettls.signature.SignatureKind.Ed25519
+
+
+def test_the_earlier_vectors_come_out_byte_for_byte_and_verify():
+    # Ed25519 is deterministic: the canonical bytes and the signature nettls
+    # makes by choice are the ones it made before the hybrid signature, and they
+    # verify with the 32-byte key.
+    public = ed25519_public(ED25519_SEED)
+    approvals = {
+        "approve-01-plain": ("gateway", FP_A, "operator", 1_700_000_000),
+        "approve-02-non-ascii": ("gateway", FP_A, "bjørn-øyvind", 1_700_000_000),
+        "approve-03-time-zero": ("service", FP_B, "a", 0),
+        "approve-04-time-negative": ("service", FP_B, "a", -1),
+        "approve-05-max-lengths": ("p" * 32, FP_C, "u" * 64, 1),
+    }
+    made = {}
+    for name, (peer, fp, approved_by, timestamp) in approvals.items():
+        a = nettls.approval.Approval.new_with(
+            peer, fp, approved_by, timestamp, "portal", ED25519_SEED, ED25519
+        )
+        assert a.canonical() == c.approve_v1(peer, fp, approved_by, timestamp)
+        nettls.approval.Approval.from_json(a.to_json()).verify(
+            peer, lambda key_id: public if key_id == "portal" else None
+        )
+        made[name] = a
+    made["ack-01-plain"] = Receipt.new_with(
+        "service", "gateway", FP_C, 1_700_000_000, ED25519_SEED, ED25519
+    )
+    made["handled-01-plain"] = Handled.new_with(
+        "service", "gateway", FP_C, 1_700_000_000, ED25519_SEED, ED25519
+    )
+    assert made["ack-01-plain"].canonical() == c.rotate_ack_v2(
+        "service", "gateway", FP_C, 1_700_000_000
+    )
+    assert made["handled-01-plain"].canonical() == c.rotate_handled_v1(
+        "service", "gateway", FP_C, 1_700_000_000
+    )
+    Receipt.from_json(made["ack-01-plain"].to_json()).verify("service", public, FP_C)
+    Handled.from_json(made["handled-01-plain"].to_json()).verify("service", public, FP_C)
+
+    assert set(made) == set(EARLIER)
+    for name, message in made.items():
+        assert message.kind() == ED25519
+        assert message.canonical().hex() == EARLIER[name]["canonical_hex"], name
+        assert message.to_json().sig == EARLIER[name]["ed25519_sig_hex"], name
+
+
+def test_the_earlier_form_and_the_hybrid_are_not_confused():
+    # A message is verified only with the kind of key held for its sender.
+    ed25519_key = ed25519_public(ED25519_SEED)
+    hybrid_key = hybrid_public(SIGNING_KEY)
+    earlier = Receipt.new_with("service", "gateway", FP_C, 1, ED25519_SEED, ED25519)
+    newest = Receipt.new("service", "gateway", FP_C, 1, SIGNING_KEY)
+    assert newest.to_json().v == c.ROTATE_ACK_V3
+    with pytest.raises(nettls.ProofInvalidError, match="a message weaker than the key held"):
+        earlier.verify("service", hybrid_key, FP_C)
+    with pytest.raises(nettls.ProofInvalidError, match="only with the kind of key held"):
+        newest.verify("service", ed25519_key, FP_C)
+
+
+def test_a_key_change_from_an_ed25519_key_gives_the_new_key_and_only_to_its_holder():
+    kc = nettls.keychange
+    change = kc.KeyChange.new(
+        kc.KeyOwner.Component, "service", 1, ED25519_SEED, ED25519, SIGNING_KEY
+    )
+    read = kc.KeyChange.from_json(kc.KeyChangeJson.loads(change.to_json().dumps()))
+    assert read == change
+    assert read.old_kind() == ED25519
+    held = ed25519_public(ED25519_SEED)
+    assert read.verify(kc.KeyOwner.Component, "service", held) == hybrid_public(SIGNING_KEY)
+    with pytest.raises(nettls.ProofInvalidError, match="not from the key the program holds"):
+        read.verify(kc.KeyOwner.Component, "service", ed25519_public(bytes(32)))
+    with pytest.raises(nettls.ProofInvalidError, match="but the key id"):
+        read.verify(kc.KeyOwner.KeyId, "service", held)
 
 
 # --------------------------------------------------------------------------- #
@@ -613,10 +699,24 @@ def test_envelope_wrong_format_and_length():
     key, _ = E.RecipientKey.generate_with(nettls.Kem.X25519)
     with pytest.raises(nettls.EnvelopeError, match="not a krypto HPKE envelope"):
         E.open(key, b"NETTLS\x01\x00 this is a locked file, not an envelope")
-    with pytest.raises(nettls.EnvelopeError, match="magic NETENV"):
-        E.open(key, b"NETENV\x01\x00 an envelope in the earlier form")
     with pytest.raises(nettls.ParamsError, match="1216 bytes, got 9"):
         E.seal(b"too short", b"x")
+
+
+def test_the_envelopes_of_the_earlier_form_open_with_their_x25519_key():
+    # Made by the released code, one per AEAD; an X-Wing key does not open them.
+    v = json.loads((TESTVECTORS / "envelope-earlier.json").read_text())
+    key = E.RecipientKey.from_bytes_with(
+        bytes.fromhex(v["x25519_private_hex"]),
+        bytes.fromhex(v["x25519_public_hex"]),
+        nettls.Kem.X25519,
+    )
+    envelopes = [bytes.fromhex(e["hex"]) for e in v["envelopes"]]
+    for envelope in envelopes:
+        assert E.open(key, envelope) == bytes.fromhex(v["plaintext_hex"])
+    xwing, _ = E.RecipientKey.generate()
+    with pytest.raises(nettls.EnvelopeError, match="magic NETENV"):
+        E.open(xwing, envelopes[0])
 
 
 def test_an_x25519_key_is_used_by_choice():

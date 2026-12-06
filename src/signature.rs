@@ -6,7 +6,19 @@
 //! | Type | Key | Used for |
 //! |---|---|---|
 //! | **ECDSA P-256** | the certificate's key | the announcement (§6.5) — two signatures, from `prev` and `curr` — and the support statement |
-//! | **ML-DSA-65 with Ed25519**, krypto's hybrid *(0.12.0)* | the service's signing key, which the caller holds | the receipt (§6.6b), the handled message, the operator approval (§6.4) |
+//! | **ML-DSA-65 with Ed25519**, krypto's hybrid *(0.12.0)* | the service's signing key, which the caller holds | the receipt (§6.6b), the handled message, the operator approval (§6.4), the key change |
+//! | **Ed25519** alone, the earlier form *(0.12.0)* | a signing key the caller holds in the earlier kind | the same three messages in their earlier versions, read from a peer whose key is held in that kind and written only by choice; the old key's signature in a key change |
+//!
+//! [`SignatureKind`] names the kind of a key the caller holds. Which kind a
+//! message is verified with follows the key the caller hands in: 32 bytes is
+//! an Ed25519 key, 1984 bytes an ML-DSA-65 with Ed25519 key, and the length
+//! decides before any cryptography *(0.12.0)*. A message in a form that does
+//! not fit the kind of the key held is refused: an Ed25519 key never verifies
+//! a hybrid message, and the Ed25519 half of a hybrid key never verifies a
+//! message signed with Ed25519 alone.
+//!
+//! krypto marks its Ed25519 functions as on the way out, so the earlier form
+//! is read and written for as long as krypto has them *(0.12.0)*.
 //!
 //! The reason there are two and not one: the certificate lineage **rotates**,
 //! and that rotation is exactly what the two signatures on the announcement
@@ -59,9 +71,36 @@ use crate::error::TlsError;
 /// signatures.
 const MAX_SIGNATURE_HEX_LEN: usize = 144;
 
-/// The length of a hybrid signature in hex: 6746 characters, the 3373 bytes of
-/// an ML-DSA-65 with Ed25519 signature *(0.12.0)*.
-const HYBRID_SIGNATURE_HEX_LEN: usize = 2 * krypto::sign::MLDSA65_ED25519_SIG_LEN;
+/// The kind of a signing key the caller holds, for the approval, the receipt,
+/// the handled message and the key change *(0.12.0)*.
+///
+/// What nettls writes is the newest kind unless the caller names another with
+/// a `new_with`. Which kind a message is verified with follows the length of
+/// the public key the caller hands in: 32 bytes for [`SignatureKind::Ed25519`],
+/// 1984 bytes for [`SignatureKind::MlDsa65Ed25519`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SignatureKind {
+    /// ML-DSA-65 with Ed25519, krypto's hybrid signature: a 64-byte private
+    /// key, a 1984-byte public key, a 3373-byte signature made under the
+    /// message's first line as its context. The newest kind, and the default.
+    MlDsa65Ed25519,
+    /// Ed25519 alone, the earlier form: a 32-byte private key, a 32-byte
+    /// public key, a 64-byte signature over the canonical bytes, with no
+    /// context. Read from a peer whose key is held in this kind, and written
+    /// only by choice. It does not hold against a quantum computer.
+    Ed25519,
+}
+
+/// The kind a public key of `len` bytes is a key of, by its length: 32 bytes
+/// Ed25519, 1984 bytes ML-DSA-65 with Ed25519, any other length neither.
+pub(crate) fn kind_of_public_key(len: usize) -> Option<SignatureKind> {
+    match len {
+        krypto::sign::ED25519_PUBLIC_LEN => Some(SignatureKind::Ed25519),
+        krypto::sign::MLDSA65_ED25519_PUBLIC_LEN => Some(SignatureKind::MlDsa65Ed25519),
+        _ => None,
+    }
+}
 
 /// Hex → bytes for a §6 message field (a signature or a key).
 ///
@@ -99,26 +138,58 @@ pub(crate) fn signature_from_hex(s: &str, field: &str) -> Result<Vec<u8>, TlsErr
     from_hex(s)
 }
 
-/// [`from_hex`] for the hybrid signature field `field` of a message read from
-/// JSON *(0.12.0)*. A text that is not exactly [`HYBRID_SIGNATURE_HEX_LEN`]
-/// bytes is [`TlsError::Proof`], refused before it is decoded; one that is not
-/// lowercase hex is [`TlsError::Proof`] from [`from_hex`]. Every hybrid
-/// signature field nettls reads from a message is decoded here.
+/// [`from_hex`] for the signature field `field` of a message read from JSON,
+/// whose form signs with `kind` *(0.12.0)*. A text that is not exactly the
+/// length of a `kind` signature in hex, 6746 characters for the hybrid and
+/// 128 for Ed25519, is [`TlsError::Proof`], refused before it is decoded; one
+/// that is not lowercase hex is [`TlsError::Proof`] from [`from_hex`]. Every
+/// signature field nettls reads from a message signed with a key the caller
+/// holds is decoded here.
 ///
 /// The error gives the length of an ASCII text in characters, which is its
 /// length in bytes. For a text with other characters it gives no length, only
 /// that the text holds characters that are not hex.
-pub(crate) fn hybrid_signature_from_hex(s: &str, field: &str) -> Result<Vec<u8>, TlsError> {
-    if s.len() != HYBRID_SIGNATURE_HEX_LEN {
-        let sig_len = krypto::sign::MLDSA65_ED25519_SIG_LEN;
+pub(crate) fn signature_of_kind_from_hex(
+    s: &str,
+    field: &str,
+    kind: SignatureKind,
+) -> Result<Vec<u8>, TlsError> {
+    match kind {
+        SignatureKind::MlDsa65Ed25519 => exact_from_hex(
+            s,
+            field,
+            krypto::sign::MLDSA65_ED25519_SIG_LEN,
+            "an ML-DSA-65 with Ed25519 signature",
+        ),
+        SignatureKind::Ed25519 => exact_from_hex(
+            s,
+            field,
+            krypto::sign::ED25519_SIG_LEN,
+            "an Ed25519 signature",
+        ),
+    }
+}
+
+/// [`from_hex`] for the field `field` of a message read from JSON that holds
+/// exactly `len` bytes of `name`, such as "an Ed25519 signature" *(0.12.0)*.
+/// A text that is not exactly `2 * len` bytes is [`TlsError::Proof`], refused
+/// before it is decoded, giving the length of an ASCII text and, for a text
+/// with other characters, only that it holds characters that are not hex.
+pub(crate) fn exact_from_hex(
+    s: &str,
+    field: &str,
+    len: usize,
+    name: &str,
+) -> Result<Vec<u8>, TlsError> {
+    let hex_len = 2 * len;
+    if s.len() != hex_len {
         let found = if s.is_ascii() {
             format!("{field} is {} characters", s.len())
         } else {
             format!("{field} holds characters that are not hex")
         };
         return Err(TlsError::Proof(format!(
-            "{found}, but an ML-DSA-65 with Ed25519 signature is \
-             {HYBRID_SIGNATURE_HEX_LEN} characters of hex ({sig_len} bytes); it was not decoded"
+            "{found}, but {name} is {hex_len} characters of hex ({len} bytes); it was not decoded"
         )));
     }
     from_hex(s)
@@ -164,18 +235,187 @@ pub(crate) fn verify_hybrid(
             public_key.len()
         )));
     }
+    hybrid_verification(public_key, context, message, signature).map_err(|e| match e {
+        krypto::Error::Format(_) => TlsError::Params(format!(
+            "{what} is not a usable ML-DSA-65 with Ed25519 public key: {e}"
+        )),
+        other => hybrid_refusal(other),
+    })
+}
+
+/// [`verify_hybrid`] for a public key the message itself carries, named
+/// `what`, which must be 1984 bytes *(0.12.0)*: the key is part of what was
+/// read, so a key krypto refuses is [`TlsError::ProofInvalid`], not
+/// [`TlsError::Params`]. A signature that does not hold is
+/// [`TlsError::ProofInvalid`].
+pub(crate) fn verify_hybrid_carried(
+    public_key: &[u8],
+    what: &str,
+    context: &str,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), TlsError> {
+    hybrid_verification(public_key, context, message, signature).map_err(|e| match e {
+        krypto::Error::Format(_) => TlsError::ProofInvalid(format!(
+            "{what} is not a usable ML-DSA-65 with Ed25519 public key: {e}"
+        )),
+        other => hybrid_refusal(other),
+    })
+}
+
+/// krypto's verification of a hybrid signature under `context`.
+fn hybrid_verification(
+    public_key: &[u8],
+    context: &str,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), krypto::Error> {
     krypto::sign::mldsa65_ed25519_verify(public_key, context.as_bytes(), message, signature)
-        .map_err(|e| match e {
-            krypto::Error::Auth => {
-                TlsError::ProofInvalid("the ML-DSA-65 with Ed25519 signature does not hold".into())
-            }
-            krypto::Error::Format(_) => TlsError::Params(format!(
-                "{what} is not a usable ML-DSA-65 with Ed25519 public key: {e}"
-            )),
-            other => TlsError::ProofInvalid(format!(
-                "the ML-DSA-65 with Ed25519 signature could not be verified: {other}"
-            )),
-        })
+}
+
+/// The [`TlsError::ProofInvalid`] for a hybrid verification krypto refused
+/// with `e`, other than for the key's format.
+fn hybrid_refusal(e: krypto::Error) -> TlsError {
+    match e {
+        krypto::Error::Auth => {
+            TlsError::ProofInvalid("the ML-DSA-65 with Ed25519 signature does not hold".into())
+        }
+        other => TlsError::ProofInvalid(format!(
+            "the ML-DSA-65 with Ed25519 signature could not be verified: {other}"
+        )),
+    }
+}
+
+/// Signs `message` with `signing_key`, a private key of `kind` *(0.12.0)*:
+/// the hybrid under `context`, the message's version tag, as
+/// [`sign_hybrid`] does; Ed25519 over the message alone, with no context, as
+/// the earlier form was signed. Any failure is [`TlsError::Sign`] with
+/// krypto's reason, which for a key of the wrong length gives both lengths.
+pub(crate) fn sign_with(
+    kind: SignatureKind,
+    signing_key: &krypto::SecretBuf,
+    context: &str,
+    message: &[u8],
+) -> Result<Vec<u8>, TlsError> {
+    match kind {
+        SignatureKind::MlDsa65Ed25519 => sign_hybrid(signing_key, context, message),
+        SignatureKind::Ed25519 => sign_ed25519(signing_key, message),
+    }
+}
+
+/// Signs `message` with the 32-byte Ed25519 private key `seed`, as the
+/// earlier form was signed *(0.12.0)*. A failure is [`TlsError::Sign`] with
+/// krypto's reason.
+// krypto marks Ed25519 alone as deprecated; nettls signs with it only where the caller names that kind, and krypto has no other function for it.
+#[allow(deprecated)]
+fn sign_ed25519(seed: &krypto::SecretBuf, message: &[u8]) -> Result<Vec<u8>, TlsError> {
+    krypto::sign::ed25519_sign(seed, message)
+        .map(|sig| sig.to_vec())
+        .map_err(|e| TlsError::Sign(format!("Ed25519 signing failed: {e}")))
+}
+
+/// The 32-byte public key of the Ed25519 private key `seed`, or krypto's
+/// error, for the caller to name the key in its own *(0.12.0)*.
+// krypto marks Ed25519 alone as deprecated; nettls reads the public key of an Ed25519 key only where the caller names that kind, and krypto has no other function for it.
+#[allow(deprecated)]
+pub(crate) fn ed25519_public(seed: &krypto::SecretBuf) -> Result<Vec<u8>, krypto::Error> {
+    krypto::sign::ed25519_public(seed).map(|public| public.to_vec())
+}
+
+/// Verifies the Ed25519 `signature` over `message` against `public_key`, a
+/// key of 32 bytes the caller holds, named `what` in an error, strictly
+/// *(0.12.0)*. A key krypto refuses, one that is not a curve point or not the
+/// canonical encoding of its point, is [`TlsError::Params`]; a signature that
+/// does not hold, which for krypto includes a key of small order, is
+/// [`TlsError::ProofInvalid`].
+// krypto marks Ed25519 alone as deprecated; nettls reads the earlier form of its messages with it, and krypto has no other function for it.
+#[allow(deprecated)]
+fn verify_ed25519(
+    public_key: &[u8],
+    what: &str,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), TlsError> {
+    krypto::sign::ed25519_verify(public_key, message, signature).map_err(|e| match e {
+        krypto::Error::Auth => TlsError::ProofInvalid("the Ed25519 signature does not hold".into()),
+        krypto::Error::Format(_) => {
+            TlsError::Params(format!("{what} is not a usable Ed25519 public key: {e}"))
+        }
+        other => TlsError::ProofInvalid(format!(
+            "the Ed25519 signature could not be verified: {other}"
+        )),
+    })
+}
+
+/// Verifies the signature of a message signed in the form of `kind` against
+/// `held_key`, the public key the caller holds for its sender, named `what`
+/// *(0.12.0)*. `message_name` names the message ("the receipt"), and
+/// `version` is its first line, the hybrid signature's context.
+///
+/// The length of `held_key` decides before any cryptography: 32 bytes is an
+/// Ed25519 key, 1984 bytes an ML-DSA-65 with Ed25519 key. A message whose form
+/// does not fit the kind of the key held is [`TlsError::ProofInvalid`]: one in
+/// the earlier form, signed with Ed25519 alone, is never checked against the
+/// Ed25519 half of a hybrid key, and a hybrid message is never checked
+/// against an Ed25519 key. A key of any other length is [`TlsError::Params`],
+/// naming the length the message's form takes.
+pub(crate) fn verify_held(
+    kind: SignatureKind,
+    held_key: &[u8],
+    what: &str,
+    message_name: &str,
+    version: &str,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), TlsError> {
+    match (kind, kind_of_public_key(held_key.len())) {
+        (SignatureKind::Ed25519, Some(SignatureKind::Ed25519)) => {
+            verify_kind(kind, held_key, what, version, message, signature)
+        }
+        (SignatureKind::Ed25519, Some(SignatureKind::MlDsa65Ed25519)) => {
+            Err(TlsError::ProofInvalid(format!(
+                "{message_name} is in the earlier form, {version}, signed with Ed25519 alone, but \
+                 {what} is an ML-DSA-65 with Ed25519 key (1984 bytes): a message weaker than the \
+                 key held is not accepted"
+            )))
+        }
+        (SignatureKind::Ed25519, None) => Err(TlsError::Params(format!(
+            "{what} is {} bytes, but an Ed25519 public key is {} bytes",
+            held_key.len(),
+            krypto::sign::ED25519_PUBLIC_LEN
+        ))),
+        (SignatureKind::MlDsa65Ed25519, Some(SignatureKind::Ed25519)) => {
+            Err(TlsError::ProofInvalid(format!(
+                "{message_name} is signed with ML-DSA-65 with Ed25519 ({version}), but {what} is \
+                 an Ed25519 key (32 bytes): a message is verified only with the kind of key held \
+                 for its sender"
+            )))
+        }
+        (SignatureKind::MlDsa65Ed25519, _) => {
+            verify_kind(kind, held_key, what, version, message, signature)
+        }
+    }
+}
+
+/// Verifies `signature` over `message` against `public_key`, a key the caller
+/// holds whose length the caller has already found to be that of `kind`, named
+/// `what` *(0.12.0)*: the hybrid under `context`, as [`verify_hybrid`] does;
+/// Ed25519 over the message alone, with the errors [`verify_held`] gives for
+/// that kind.
+pub(crate) fn verify_kind(
+    kind: SignatureKind,
+    public_key: &[u8],
+    what: &str,
+    context: &str,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), TlsError> {
+    match kind {
+        SignatureKind::MlDsa65Ed25519 => {
+            verify_hybrid(public_key, what, context, message, signature)
+        }
+        SignatureKind::Ed25519 => verify_ed25519(public_key, what, message, signature),
+    }
 }
 
 // --------------------------------------------------------------------------- //
