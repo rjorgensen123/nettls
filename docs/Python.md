@@ -103,9 +103,20 @@ An expired certificate can be accepted on purpose:
 argument on `Trust.client_config_with`.
 
 The default `TransportPolicy()` allows TLS 1.3 with the X25519MLKEM768 hybrid alone and
-AES-256-GCM alone, so two nettls ends have nothing to negotiate *(0.12.0)*. A server that browsers
-reach writes what it allows beyond that, and a policy that cannot work raises `ParamsError` when it
-is made:
+AES-256-GCM alone, so two nettls ends have nothing to negotiate *(0.12.0)*. It is made for another
+nettls end. A server that browsers reach chooses a transport policy, and the ready-made way is one
+line *(0.12.0)*:
+
+```python
+browsers = nettls.TransportPolicy.browsers(nettls.BrowserSupport.Normal)
+server_config = material.server_config_with([b"http/1.1"], browsers)
+```
+
+`BrowserSupport` has three modes, `Strict`, `Normal` and `Legacy`; what each holds and which
+browsers it reaches is in the table in [Usage: step 2](Usage.md#step-2--turn-on-https). What a mode
+holds can change from one release of nettls to the next. A program that wants a fixed list, or
+something else, writes the whole list with `exactly`, and a policy that cannot work raises
+`ParamsError` when it is made:
 
 ```python
 v, g = nettls.TransportVersion, nettls.TransportGroup

@@ -159,7 +159,9 @@ pub use pin::{
 };
 pub use provider::{install_crypto_provider, provider};
 pub use resolver::RotatingResolver;
-pub use transport::{TransportCipher, TransportGroup, TransportPolicy, TransportVersion};
+pub use transport::{
+    BrowserSupport, TransportCipher, TransportGroup, TransportPolicy, TransportVersion,
+};
 
 /// Re-export, so consumers can name rustls types without listing `rustls`
 /// themselves — and thus without risking a line of their own with wrong features.

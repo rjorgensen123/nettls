@@ -11,6 +11,8 @@
 //!   both sides;
 //! - a peer outside the policy is refused — hard, no fallback;
 //! - a wider policy accepts the peers it names;
+//! - each ready-made policy for browsers accepts the peers it is for and
+//!   refuses the others;
 //! - the consumer's order decides when both sides offer several.
 
 use std::sync::Arc;
@@ -20,8 +22,8 @@ use nettls::pin::{Rejection, classify};
 use nettls::rustls::crypto::CryptoProvider;
 use nettls::rustls::{CommonState, NamedGroup, ProtocolVersion};
 use nettls::{
-    CertSource, Expiry, RotatingResolver, SelfSignedParams, TlsMaterial, TransportCipher,
-    TransportGroup, TransportPolicy, TransportVersion, install_crypto_provider,
+    BrowserSupport, CertSource, Expiry, RotatingResolver, SelfSignedParams, TlsMaterial,
+    TransportCipher, TransportGroup, TransportPolicy, TransportVersion, install_crypto_provider,
     pinned_client_config, pinned_client_config_with, pinned_client_config_with_alpn,
     unverified_client_config, unverified_client_config_with,
 };
@@ -199,6 +201,16 @@ fn tls12_only() -> TransportPolicy {
     .unwrap()
 }
 
+/// A peer with TLS 1.2 only and ChaCha20-Poly1305 as its one cipher.
+fn chacha_tls12_only() -> TransportPolicy {
+    TransportPolicy::exactly(
+        &[TransportVersion::Tls12],
+        &[TransportGroup::X25519],
+        &[TransportCipher::ChaCha20Poly1305],
+    )
+    .unwrap()
+}
+
 /// What one end of a handshake ended on: the TLS version and key-exchange
 /// group, or its error.
 type Outcome = Result<(ProtocolVersion, NamedGroup), std::io::Error>;
@@ -298,6 +310,48 @@ async fn a_strict_end_refuses_a_peer_with_only_tls12() {
             Rejection::ProtocolVersionAlert,
             "{client}"
         );
+    }
+}
+
+#[tokio::test]
+async fn each_browser_mode_accepts_the_peers_it_is_for_and_refuses_the_others() {
+    use BrowserSupport::{Legacy, Normal, Strict};
+    let hybrid = Ok((ProtocolVersion::TLSv1_3, NamedGroup::X25519MLKEM768));
+    let classical = Ok((ProtocolVersion::TLSv1_3, NamedGroup::X25519));
+    let tls12 = Ok((ProtocolVersion::TLSv1_2, NamedGroup::X25519));
+    let no_group = Err(Rejection::NoCommonGroup);
+    let no_version = Err(Rejection::NoCommonVersion);
+    // The last peer offers ChaCha20-Poly1305 alone, so a handshake with it
+    // ends on that cipher.
+    let cases = [
+        (Strict, TransportPolicy::default(), hybrid),
+        (Strict, classical_only(), no_group),
+        (Strict, tls12_only(), no_version),
+        (Normal, TransportPolicy::default(), hybrid),
+        (Normal, classical_only(), classical),
+        (Normal, tls12_only(), no_version),
+        (Legacy, TransportPolicy::default(), hybrid),
+        (Legacy, classical_only(), classical),
+        (Legacy, tls12_only(), tls12),
+        (Legacy, chacha_tls12_only(), tls12),
+    ];
+    for (mode, peer, expected) in cases {
+        let (server, client) = handshake(&TransportPolicy::browsers(mode), &peer).await;
+        match expected {
+            Ok(ended) => {
+                assert_eq!(server.unwrap(), ended, "{mode:?} against {peer:?}");
+                assert_eq!(client.unwrap(), ended, "{mode:?} against {peer:?}");
+            }
+            Err(rejection) => {
+                let server = server.expect_err("the server refuses");
+                assert_eq!(
+                    classify(&server),
+                    rejection,
+                    "{mode:?} against {peer:?}: {server}"
+                );
+                client.expect_err("the client is refused");
+            }
+        }
     }
 }
 

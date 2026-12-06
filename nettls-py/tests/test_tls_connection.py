@@ -153,6 +153,30 @@ def test_no_common_cipher_suite_is_named_on_both_ends(server_identity):
     assert str(e.value).startswith("the peer refused the handshake with handshake_failure: ")
 
 
+def test_a_server_for_browsers_on_normal_serves_a_client_with_only_a_classical_group(
+    server_identity,
+):
+    # 0.12.0: the three ready-made policies; Strict is the default.
+    policy, mode = nettls.TransportPolicy, nettls.BrowserSupport
+    modes = [mode.Strict, mode.Normal, mode.Legacy]
+    assert [m.token() for m in modes] == ["strict", "normal", "legacy"]
+    assert policy.browsers(mode.Strict) == policy()
+    v, g, c = nettls.TransportVersion, nettls.TransportGroup, nettls.TransportCipher
+    classical = policy.exactly([v.Tls13], [g.X25519], [c.Aes256Gcm])
+    client = TlsConnection.client(
+        nettls.pinned_client_config_with(
+            server_identity.fingerprint_sha256(), [], classical, nettls.Expiry.Enforce
+        ),
+        "localhost",
+    )
+    server = TlsConnection.server(
+        server_identity.server_config_with([], policy.browsers(mode.Normal))
+    )
+    connect(client, server)
+    assert not client.is_handshaking() and not server.is_handshaking()
+    assert client.protocol_version() == server.protocol_version() == "TLSv1.3"
+
+
 def test_receive_holds_at_most_16_mib_and_takes_nothing_over_it(server_identity):
     # 0.12.0: had the zero bytes been taken, rustls would refuse them as a
     # record; the start of a record header that follows is taken quietly.

@@ -94,7 +94,8 @@ Just as important as what it can:
   cipher are the consumer's choice (`TransportPolicy`, 0.8.3). By default a nettls end allows
   TLS 1.3 with the X25519MLKEM768 hybrid alone and AES-256-GCM alone, so between two nettls ends
   nothing is negotiated *(0.12.0)*. Anything wider is what the program has written in its policy:
-  TLS 1.2 and the classical groups for a server that also answers browsers *(0.12.0)*,
+  TLS 1.2 and the classical groups for a server that also answers browsers, also as a
+  ready-made mode of `TransportPolicy::browsers` *(0.12.0)*,
   ChaCha20-Poly1305 or AEGIS-256 as ciphers. A peer outside the policy is a hard failure, never a
   fallback.
 - **It does not set HSTS.** Deliberately — switched on once while running your own certificate,

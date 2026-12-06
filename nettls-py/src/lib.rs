@@ -229,6 +229,7 @@ fn nettls_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     pin::register(m)?;
     provider::register(m)?;
     m.add_class::<resolver::RotatingResolver>()?;
+    m.add_class::<transport::BrowserSupport>()?;
     m.add_class::<transport::TransportCipher>()?;
     m.add_class::<transport::TransportGroup>()?;
     m.add_class::<transport::TransportPolicy>()?;

@@ -626,9 +626,10 @@ impl TlsMaterial {
     ///
     /// The default is made for another nettls end: a peer without TLS 1.3 or
     /// without the hybrid, such as an older browser, is refused. A server that
-    /// also answers such peers allows TLS 1.2 and the classical groups in its
-    /// policy ([`TransportPolicy::exactly`]) and uses
-    /// [`TlsMaterial::server_config_with`] *(0.12.0)*.
+    /// also answers such peers gives [`TlsMaterial::server_config_with`] a
+    /// policy that allows them: `Normal` or `Legacy` from
+    /// [`TransportPolicy::browsers`], or lists of its own from
+    /// [`TransportPolicy::exactly`] *(0.12.0)*.
     ///
     /// [`TransportPolicy`]: crate::transport::TransportPolicy
     pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError> {

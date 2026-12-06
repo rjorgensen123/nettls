@@ -568,6 +568,13 @@ alone, and the countdown is shown as given. The report counts a certificate
 as expired from the first second after `not_after`, as the rest of the crate
 does, and one day reads "1 day".
 
+### Added — ready-made transport policies for a server that browsers reach *(2026-12-06)*
+
+`TransportPolicy::browsers(BrowserSupport)`, in Rust and in Python, gives one of
+three policies to hand to `server_config_with`: `Strict`, `Normal` or `Legacy`.
+`docs/Usage.md` lists what each allows. The default between two nettls ends is
+unchanged, and `TransportPolicy::exactly` still states any other list.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

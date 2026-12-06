@@ -26,7 +26,9 @@
 //! TLS 1.2 and the classical groups (X25519, secp256r1, secp384r1) are used
 //! only where the consumer's policy names them, typically a server that also
 //! answers browsers, and a policy that cannot work is refused when it is made
-//! ([`TransportPolicy::exactly`]) *(0.12.0)*. One choice per cipher covers
+//! ([`TransportPolicy::exactly`]) *(0.12.0)*. For a server that browsers
+//! reach, [`TransportPolicy::browsers`] gives three ready-made policies, one
+//! per [`BrowserSupport`] mode *(0.12.0)*. One choice per cipher covers
 //! both protocol versions: TLS 1.3's suite and the TLS 1.2 ECDHE suites with
 //! the same AEAD, so allowing TLS 1.2 for older browsers does not reopen the
 //! door to a weaker AEAD.
@@ -182,6 +184,40 @@ impl TransportGroup {
     }
 }
 
+/// Which browsers a server reaches, for [`TransportPolicy::browsers`]
+/// *(0.12.0)*.
+///
+/// What a mode holds can change from one release of nettls to the next. A
+/// program that wants a fixed list states it with [`TransportPolicy::exactly`].
+/// No mode allows AES-128, a CBC cipher suite, or TLS 1.1 and older: a peer
+/// that offers only those is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BrowserSupport {
+    /// TLS 1.3, X25519MLKEM768 and AES-256-GCM, the same as
+    /// [`TransportPolicy::default`]: reaches browsers that have X25519MLKEM768.
+    Strict,
+    /// TLS 1.3, X25519MLKEM768 and then X25519, secp256r1 and secp384r1, and
+    /// AES-256-GCM: reaches browsers and tools that have TLS 1.3 with
+    /// AES-256-GCM.
+    Normal,
+    /// TLS 1.3 and TLS 1.2, the groups of `Normal`, and AES-256-GCM and then
+    /// ChaCha20-Poly1305: also takes peers on TLS 1.2 that have ECDHE with
+    /// one of the two ciphers, older browsers and tools among them.
+    Legacy,
+}
+
+impl BrowserSupport {
+    /// The token for logs and status — stable, lowercase.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Normal => "normal",
+            Self::Legacy => "legacy",
+        }
+    }
+}
+
 /// Which TLS versions, key-exchange groups and ciphers a TLS config allows.
 ///
 /// Built once, passed to the `*_with` config builders
@@ -239,10 +275,47 @@ impl TransportPolicy {
         })
     }
 
+    /// The ready-made policy for a server that browsers reach, by `mode`
+    /// *(0.12.0)*. Each mode is a policy [`TransportPolicy::exactly`] accepts,
+    /// and `Strict` is the same as [`TransportPolicy::default`]:
+    ///
+    /// | Mode | Versions | Groups | Ciphers |
+    /// |---|---|---|---|
+    /// | `Strict` | TLS 1.3 | X25519MLKEM768 | AES-256-GCM |
+    /// | `Normal` | TLS 1.3 | X25519MLKEM768, X25519, secp256r1, secp384r1 | AES-256-GCM |
+    /// | `Legacy` | TLS 1.3, TLS 1.2 | X25519MLKEM768, X25519, secp256r1, secp384r1 | AES-256-GCM, ChaCha20-Poly1305 |
+    ///
+    /// What a mode holds can change from one release of nettls to the next;
+    /// a program that wants a fixed list states it with
+    /// [`TransportPolicy::exactly`].
+    pub fn browsers(mode: BrowserSupport) -> Self {
+        use TransportCipher::{Aes256Gcm, ChaCha20Poly1305};
+        use TransportGroup::{Secp256r1, Secp384r1, X25519, X25519Mlkem768};
+        use TransportVersion::{Tls12, Tls13};
+        match mode {
+            BrowserSupport::Strict => Self {
+                versions: vec![Tls13],
+                groups: vec![X25519Mlkem768],
+                ciphers: vec![Aes256Gcm],
+            },
+            BrowserSupport::Normal => Self {
+                versions: vec![Tls13],
+                groups: vec![X25519Mlkem768, X25519, Secp256r1, Secp384r1],
+                ciphers: vec![Aes256Gcm],
+            },
+            BrowserSupport::Legacy => Self {
+                versions: vec![Tls13, Tls12],
+                groups: vec![X25519Mlkem768, X25519, Secp256r1, Secp384r1],
+                ciphers: vec![Aes256Gcm, ChaCha20Poly1305],
+            },
+        }
+    }
+
     /// The consumer's TLS versions, key-exchange groups and ciphers, each in
     /// the consumer's order; the order of the versions has no effect
-    /// *(0.12.0)*. This is how a program allows TLS 1.2 or the classical
-    /// groups, typically for a server that also answers browsers.
+    /// *(0.12.0)*. This is how a program states lists of its own, TLS 1.2 or
+    /// the classical groups included; for a server that browsers reach,
+    /// [`TransportPolicy::browsers`] has three ready-made ones.
     ///
     /// Refused with [`TlsError::Params`]: an empty list or a repeated entry,
     /// TLS 1.2 without a classical group or without a cipher that has a
@@ -532,6 +605,60 @@ mod tests {
             );
         }
         assert_eq!(TransportPolicy::default().ciphers(), [Aes256Gcm]);
+    }
+
+    #[test]
+    fn each_browser_mode_holds_its_lists_and_is_a_policy_exactly_accepts() {
+        use TransportCipher::{Aes256Gcm, ChaCha20Poly1305};
+        use TransportGroup::{Secp256r1, Secp384r1, X25519, X25519Mlkem768};
+        use TransportVersion::{Tls12, Tls13};
+        type Lists<'a> = (
+            BrowserSupport,
+            &'a str,
+            &'a [TransportVersion],
+            &'a [TransportGroup],
+            &'a [TransportCipher],
+        );
+        let all_groups = [X25519Mlkem768, X25519, Secp256r1, Secp384r1];
+        let modes: [Lists; 3] = [
+            (
+                BrowserSupport::Strict,
+                "strict",
+                &[Tls13],
+                &[X25519Mlkem768],
+                &[Aes256Gcm],
+            ),
+            (
+                BrowserSupport::Normal,
+                "normal",
+                &[Tls13],
+                &all_groups,
+                &[Aes256Gcm],
+            ),
+            (
+                BrowserSupport::Legacy,
+                "legacy",
+                &[Tls13, Tls12],
+                &all_groups,
+                &[Aes256Gcm, ChaCha20Poly1305],
+            ),
+        ];
+        for (mode, token, versions, groups, ciphers) in modes {
+            let policy = TransportPolicy::browsers(mode);
+            assert_eq!(mode.token(), token);
+            assert_eq!(policy.versions(), versions, "{mode:?}");
+            assert_eq!(policy.groups(), groups, "{mode:?}");
+            assert_eq!(policy.ciphers(), ciphers, "{mode:?}");
+            assert_eq!(
+                policy,
+                TransportPolicy::exactly(versions, groups, ciphers).unwrap(),
+                "{mode:?}"
+            );
+        }
+        assert_eq!(
+            TransportPolicy::browsers(BrowserSupport::Strict),
+            TransportPolicy::default()
+        );
     }
 
     #[test]

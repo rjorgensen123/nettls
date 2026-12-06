@@ -83,7 +83,28 @@ X25519MLKEM768 hybrid alone and AES-256-GCM alone. Between two nettls ends nothi
 because each has one choice. A peer without TLS 1.3 or without the hybrid, such as an older
 browser, is refused.
 
-**A server that browsers reach** allows more, and says exactly what in its transport policy:
+**A server that browsers reach** gives `server_config_with` a transport policy that says what it
+allows. The ready-made way is one line *(0.12.0)*:
+
+```rust
+use nettls::{BrowserSupport, TransportPolicy};
+
+let browsers = TransportPolicy::browsers(BrowserSupport::Normal);
+let config = material.server_config_with(&[b"h2".to_vec(), b"http/1.1".to_vec()], &browsers)?;
+```
+
+| Mode | Versions | Groups | Ciphers, in order | Reaches |
+|---|---|---|---|---|
+| `Strict` | TLS 1.3 | X25519MLKEM768 | AES-256-GCM | browsers that have X25519MLKEM768; the same as the default |
+| `Normal` | TLS 1.3 | X25519MLKEM768, X25519, secp256r1, secp384r1 | AES-256-GCM | browsers and tools that have TLS 1.3 with AES-256-GCM |
+| `Legacy` | TLS 1.3, TLS 1.2 | X25519MLKEM768, X25519, secp256r1, secp384r1 | AES-256-GCM, ChaCha20-Poly1305 | also peers on TLS 1.2 that have ECDHE with AES-256-GCM or ChaCha20-Poly1305: older browsers and tools |
+
+No mode allows AES-128, a CBC cipher suite, or TLS 1.1 and older: a peer that offers only those is
+refused.
+
+What a mode holds can change from one release of nettls to the next. A program that wants a fixed
+list, or something else, states the whole list with `exactly` and gives it to `server_config_with`
+the same way:
 
 ```rust
 use nettls::{TransportCipher, TransportGroup, TransportPolicy, TransportVersion};
@@ -94,12 +115,11 @@ let browsers = TransportPolicy::exactly(
       TransportGroup::Secp256r1, TransportGroup::Secp384r1],
     &[TransportCipher::Aes256Gcm],
 )?;
-let config = material.server_config_with(&[b"h2".to_vec(), b"http/1.1".to_vec()], &browsers)?;
 ```
 
-A nettls client on the default still meets this server on TLS 1.3 and the hybrid: the client's
-order of groups decides, and it offers the hybrid alone. A policy that cannot work, such as TLS 1.2
-without a classical group, is refused when it is made, not in a handshake.
+A nettls client on the default still meets each of these servers on TLS 1.3 and the hybrid: the
+client's order of groups decides, and it offers the hybrid alone. A policy that cannot work, such as
+TLS 1.2 without a classical group, is refused when it is made, not in a handshake.
 
 ## Step 3 — the client side
 

@@ -154,6 +154,40 @@ impl TransportGroup {
     }
 }
 
+/// `nettls::BrowserSupport` (0.12.0).
+#[pyclass(
+    eq,
+    eq_int,
+    frozen,
+    hash,
+    from_py_object,
+    module = "nettls_py.transport",
+    name = "BrowserSupport"
+)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum BrowserSupport {
+    Strict,
+    Normal,
+    Legacy,
+}
+
+impl From<BrowserSupport> for nettls::BrowserSupport {
+    fn from(b: BrowserSupport) -> Self {
+        match b {
+            BrowserSupport::Strict => nettls::BrowserSupport::Strict,
+            BrowserSupport::Normal => nettls::BrowserSupport::Normal,
+            BrowserSupport::Legacy => nettls::BrowserSupport::Legacy,
+        }
+    }
+}
+
+#[pymethods]
+impl BrowserSupport {
+    fn token(&self) -> &'static str {
+        nettls::BrowserSupport::from(*self).token()
+    }
+}
+
 /// `nettls::TransportPolicy`. `TransportPolicy()` is the default policy.
 #[pyclass(
     eq,
@@ -207,6 +241,14 @@ impl TransportPolicy {
             .map_err(err)
     }
 
+    /// The ready-made policy for a server that browsers reach (0.12.0).
+    #[staticmethod]
+    fn browsers(mode: BrowserSupport) -> Self {
+        Self {
+            inner: nettls::TransportPolicy::browsers(mode.into()),
+        }
+    }
+
     fn versions(&self) -> PyResult<Vec<TransportVersion>> {
         self.inner
             .versions()
@@ -237,6 +279,7 @@ impl TransportPolicy {
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<BrowserSupport>()?;
     m.add_class::<TransportCipher>()?;
     m.add_class::<TransportGroup>()?;
     m.add_class::<TransportPolicy>()?;

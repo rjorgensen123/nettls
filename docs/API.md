@@ -61,7 +61,7 @@ Re-exported from the root: `TlsMaterial`, `CertSource`, `SelfSignedParams`, `Cer
 `is_valid_san`, `CERT_FILE`, `KEY_FILE`, `MAX_VALID_DAYS`, `RotatingResolver`, `TlsError`,
 `pinned_client_config`, `pinned_client_config_with_alpn`, `pinned_client_config_with`,
 `cert_fingerprint_sha256`, `TransportCipher`, `TransportPolicy` *(0.8.3)*, `TransportVersion`,
-`TransportGroup` *(0.12.0)*, `Expiry`,
+`TransportGroup`, `BrowserSupport` *(0.12.0)*, `Expiry`,
 `unverified_client_config`, `unverified_client_config_with` *(0.11.0)*.
 
 `pub use rustls` — so you do not have to list rustls as a dependency just for the types (and
@@ -92,7 +92,7 @@ capital letters `A`–`Z`, digits and single spaces, with no space first or last
 
 | Traits | Types |
 |---|---|
-| `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` | `CertOrigin`, `Received`, `Drift`, `SignatureKind` and `KeyOwner` *(0.12.0)*; `Rejection` with `Display` *(0.12.0)*; `Expiry` with `Default`; `TransportCipher`, `TransportVersion`, `TransportGroup` with `Hash`; `Level`, `PeerState` with `Serialize`; `Mode` with `Serialize`, `Deserialize` and `Display` (`pinning`, `rolling`) |
+| `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` | `CertOrigin`, `Received`, `Drift`, `SignatureKind` and `KeyOwner` *(0.12.0)*; `Rejection` with `Display` *(0.12.0)*; `Expiry` with `Default`; `TransportCipher`, `TransportVersion`, `TransportGroup` and `BrowserSupport` *(0.12.0)* with `Hash`; `Level`, `PeerState` with `Serialize`; `Mode` with `Serialize`, `Deserialize` and `Display` (`pinning`, `rolling`) |
 | `Debug`, `Clone`, `PartialEq`, `Eq` | `Generations`, `TransportPolicy` (with `Default`), `Announcement`, `Receipt`, `Handled`, `Approval`, `KeyChange` *(0.12.0)*, `Recognition`, `ChainState`, `Status`, `ModeCheck`, `Deviation`, `FallToMode1`, `OwnTrio` |
 | `Debug`, `Clone`, `Serialize`, `Deserialize` | `AnnouncementJson`, `ReceiptJson`, `HandledJson`, `ApprovalJson`, `KeyChangeJson` *(0.12.0)*, `IdentityJson`, `SupportStatement` |
 | `Debug`, `Clone`, `Serialize` | `PeerReport`, `IdentityReport`, `RotationReport`, `Report`, `Summary` |
@@ -412,10 +412,15 @@ impl TransportVersion { pub fn token(self) -> &'static str; }   // "tls13" · "t
 pub enum TransportGroup { X25519Mlkem768, X25519, Secp256r1, Secp384r1 }    // 0.12.0
 impl TransportGroup { pub fn token(self) -> &'static str; }   // "x25519mlkem768" · "x25519" · "secp256r1" · "secp384r1"
 
+#[non_exhaustive]
+pub enum BrowserSupport { Strict, Normal, Legacy }                          // 0.12.0
+impl BrowserSupport { pub fn token(self) -> &'static str; }   // "strict" · "normal" · "legacy"
+
 pub struct TransportPolicy { .. }   // Default = TLS 1.3, X25519MLKEM768, AES-256-GCM, each alone (0.12.0)
 impl TransportPolicy {
     pub fn only(cipher: TransportCipher) -> Self;                             // on TLS 1.3 with X25519MLKEM768 (0.12.0)
     pub fn new(ciphers: &[TransportCipher]) -> Result<Self, TlsError>;   // consumer's order; empty/repeated → Params; TLS 1.3 with X25519MLKEM768 (0.12.0)
+    pub fn browsers(mode: BrowserSupport) -> Self;                            // 0.12.0, the table below
     pub fn exactly(versions: &[TransportVersion], groups: &[TransportGroup],
                    ciphers: &[TransportCipher]) -> Result<Self, TlsError>;     // 0.12.0
     pub fn versions(&self) -> &[TransportVersion];                           // 0.12.0, as written
@@ -424,13 +429,28 @@ impl TransportPolicy {
 }
 ```
 
+**Ready-made policies for a server that browsers reach** *(0.12.0)*. `TransportPolicy::browsers`
+gives one policy per `BrowserSupport` mode. It cannot fail; each mode is a policy `exactly`
+accepts, and `Strict` equals `TransportPolicy::default()`. What a mode holds can change from one
+release of nettls to the next; a program that wants a fixed list states it with `exactly`.
+
+| Mode | Versions | Groups | Ciphers, in order | Reaches |
+|---|---|---|---|---|
+| `Strict` | TLS 1.3 | X25519MLKEM768 | AES-256-GCM | browsers that have X25519MLKEM768 |
+| `Normal` | TLS 1.3 | X25519MLKEM768, X25519, secp256r1, secp384r1 | AES-256-GCM | browsers and tools that have TLS 1.3 with AES-256-GCM |
+| `Legacy` | TLS 1.3, TLS 1.2 | X25519MLKEM768, X25519, secp256r1, secp384r1 | AES-256-GCM, ChaCha20-Poly1305 | also peers on TLS 1.2 that have ECDHE with AES-256-GCM or ChaCha20-Poly1305: older browsers and tools |
+
+No mode allows AES-128, a CBC cipher suite, or TLS 1.1 and older: a peer that offers only those is
+refused.
+
 - **Between nettls ends nothing is negotiated** *(0.12.0)*. The default is **TLS 1.3 with
   X25519MLKEM768 alone and AES-256-GCM alone**, so two nettls ends on the default have one
-  choice each and nothing to agree on. Anything wider is what the program has written in its
-  policy with `exactly`: TLS 1.2 and the classical groups, typically for a server that also
-  answers browsers, and the other ciphers. A peer without TLS 1.3 or without the hybrid is
-  refused by the default: `classify` gives `NoCommonVersion` or `NoCommonGroup` on the end that
-  found it and `ProtocolVersionAlert` or `HandshakeFailureAlert` on the other.
+  choice each and nothing to agree on. Anything wider is what the program has chosen in its
+  policy, a mode of `browsers` or lists of its own with `exactly`: TLS 1.2 and the classical
+  groups, typically for a server that also answers browsers, and the other ciphers. A peer
+  without TLS 1.3 or without the hybrid is refused by the default: `classify` gives
+  `NoCommonVersion` or `NoCommonGroup` on the end that found it and `ProtocolVersionAlert` or
+  `HandshakeFailureAlert` on the other.
 - **A policy that cannot work is refused when it is made** *(0.12.0)*, with `Params`: an empty
   list or a repeated entry in any of the three; TLS 1.2 without a classical group, or without a
   cipher that has a TLS 1.2 form (`Aes256Gcm`, `ChaCha20Poly1305`); `X25519Mlkem768` or
@@ -2023,7 +2043,7 @@ How the Rust forms read in Python:
 | `Result<T, TlsError>` | `T`, or an exception |
 | `TlsError::Pem`, `TlsError::Params`, … | `PemError`, `ParamsError`, …, all subclasses of `TlsError`, also in `nettls_py.error`. `IoError` has no `path` or `detail` attribute; its message carries them. `TlsError` derives from `Exception`, so `IoError` is not an `OSError`. `RustlsError` is also raised when rustls refuses to start a connection (`Stream`, `TlsConnection`), and `ParamsError` when nettls returns an enum value the binding does not know |
 | `Mode::Rolling`, `ChainState::Idle { attempt_at }`, … | `Mode.Rolling`, `ChainState.Idle(attempt_at=…)`, … — enums with data too |
-| A plain enum: `Alg`, `CertOrigin`, `Drift`, `Expiry`, `Kem` *(0.12.0)*, `KeyOwner` *(0.12.0)*, `Level`, `Mode`, `PeerState`, `Received`, `SignatureKind` *(0.12.0)*, `TransportCipher`, `TransportGroup`, `TransportVersion` | `int()` is the variant's position from 0, and the variant equals that `int`; hashable; `repr()` is `Class.Variant`; `str(Mode.Rolling)` is `"rolling"` |
+| A plain enum: `Alg`, `BrowserSupport` *(0.12.0)*, `CertOrigin`, `Drift`, `Expiry`, `Kem` *(0.12.0)*, `KeyOwner` *(0.12.0)*, `Level`, `Mode`, `PeerState`, `Received`, `SignatureKind` *(0.12.0)*, `TransportCipher`, `TransportGroup`, `TransportVersion` | `int()` is the variant's position from 0, and the variant equals that `int`; hashable; `repr()` is `Class.Variant`; `str(Mode.Rolling)` is `"rolling"` |
 | An enum variant with data | Read-only attributes: a named field by its name, a tuple field as `._0` or `[0]` (`ModeCheck.Agree`, `Deviation.InvalidSignature`, `Recognition.Operator`, `Recognition.Schedule`) |
 | A set (`ChainState::Announced`'s `waiting_for`) | A sorted `list`. `==` compares the list as it stands: a `ChainState.Announced` a program builds itself with the names in another order, or with a name twice, is not equal to the one nettls gives |
 | A struct's `pub` fields | Attributes. `SelfSignedParams::valid_days` is both a field and a builder in Rust; in Python it is the field. Read-only: `OwnMaterial.previous` and `.current` (`current` is `(fingerprint, bytes)`, the key a copy, and `previous` the same or `None`; both raise `ValueError` once the `OwnMaterial` has been given to an `Announcer`), `Report.version`, `Summary.version`. Reading an attribute that holds a list or an object gives a copy (`Context.keys`, a function, is given as it is): changing the copy changes nothing; assign the attribute |

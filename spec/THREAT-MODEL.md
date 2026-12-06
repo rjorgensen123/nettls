@@ -1,6 +1,6 @@
 # THREAT-MODEL (nettls) — post-quantum focus
 
-**Spec version:** 0.8 (2026-12-06) · **Applies from:** nettls 0.12.0
+**Spec version:** 0.9 (2026-12-06) · **Applies from:** nettls 0.12.0
 **Status:** the beginning of nettls' own specification, written with the post-quantum question
 as the focus. Everything else the full specification will cover is left for later, deliberately.
 Changes in 0.2: the post-quantum hybrid key exchange is adopted (§4) — the aws-lc-rs provider
@@ -19,6 +19,8 @@ Changes in 0.7: nettls reads the earlier forms of its own messages and of the se
 and a signing key can be replaced with the old key vouching for the new one (§1, §2, §4).
 Changes in 0.8: the sentence on moving from an Ed25519 key to a hybrid key says what nettls
 does (§4).
+Changes in 0.9: the ready-made policies for a server that browsers reach are the caller's stated
+choice, like any other policy (§5).
 
 This document says what nettls is meant to withstand, so the design can be judged and not only
 the code. It stands on nettls alone and on public sources (References).
@@ -122,7 +124,10 @@ the caller hands in.
   unnoticed.
 - Choosing and checking the transport policy: the TLS versions, key-exchange groups and cipher
   suites a config allows. A policy that cannot work is refused when it is made; a peer outside
-  it is a hard handshake failure, never a fallback.
+  it is a hard handshake failure, never a fallback. For a server that browsers reach, nettls
+  has ready-made policies that allow classical groups, and one that also allows TLS 1.2;
+  choosing one is the caller's stated choice like any other policy, and a connection that ends
+  on a classical group has no protection against N1/N3 (§4).
 - Accepting the build-time cost of the C-based provider (aws-lc-sys), which is the price of the
   hybrid key exchange. The provider is the crate's choice; which of its key-exchange groups and
   TLS versions a config allows is the caller's, through the transport policy, and the default
