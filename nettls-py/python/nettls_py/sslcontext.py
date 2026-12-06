@@ -507,12 +507,30 @@ class SSLContext(ssl.SSLContext):
         self._config = config
         self._client = isinstance(config, ClientConfig)
         self._alpn: list[bytes] | None = None
+        self._suppress_ragged_eofs = False
 
     def __setattr__(self, name: str, value) -> None:
         reason = _REFUSED_ATTRIBUTES.get(name)
         if reason is not None:
             raise _refusal(name, reason)
         super().__setattr__(name, value)
+
+    @property
+    def suppress_ragged_eofs(self) -> bool:
+        """What `wrap_socket` uses when its `suppress_ragged_eofs` is `None`:
+        with `True`, `recv` gives `b""` for a transport that ended without
+        close_notify after the handshake; with `False`, the default, it raises
+        `ssl.SSLEOFError`. Read when `wrap_socket` is called; `wrap_bio` does
+        not use it."""
+        return self._suppress_ragged_eofs
+
+    @suppress_ragged_eofs.setter
+    def suppress_ragged_eofs(self, value: bool) -> None:
+        if not isinstance(value, bool):
+            raise TypeError(
+                f"suppress_ragged_eofs must be True or False, not {type(value).__name__}"
+            )
+        self._suppress_ragged_eofs = value
 
     def set_alpn_protocols(self, alpn_protocols) -> None:
         if not self._client:
@@ -563,14 +581,27 @@ class SSLContext(ssl.SSLContext):
         sock,
         server_side=False,
         do_handshake_on_connect=True,
-        suppress_ragged_eofs=True,
+        suppress_ragged_eofs=None,
         server_hostname=None,
         session=None,
     ):
         """Takes `sock` over. It must be a `socket.socket`, and that is checked
         before it is asked for anything; the socket this method returns is not
         one. A non-blocking socket is refused and left to the caller; after a
-        failed handshake `sock` is closed, as `ssl` closes it."""
+        failed handshake `sock` is closed, as `ssl` closes it.
+
+        `suppress_ragged_eofs` decides what `recv` does when the transport
+        ends without close_notify after the handshake: `True` gives `b""`,
+        `False` raises `ssl.SSLEOFError`, and `None` takes the context's
+        `suppress_ragged_eofs`. Any other value is `TypeError`, raised before
+        `sock` is checked or used."""
+        if suppress_ragged_eofs is None:
+            suppress_ragged_eofs = self.suppress_ragged_eofs
+        elif not isinstance(suppress_ragged_eofs, bool):
+            raise TypeError(
+                "suppress_ragged_eofs must be True, False or None, "
+                f"not {type(suppress_ragged_eofs).__name__}"
+            )
         if not isinstance(sock, socket.socket):
             raise TypeError(f"expected a socket.socket, got {type(sock).__name__}")
         if sock.gettimeout() == 0:

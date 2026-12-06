@@ -158,6 +158,16 @@ is `ssl.SSLCertVerificationError` and the nettls exception at once, which httpx 
 `httpx.ConnectError`. The details are in
 [API](API.md#nettls_pysslcontextsslcontext--for-libraries-that-take-an-sslsslcontext-0120).
 
+On the synchronous path, a connection that ends without `close_notify` before the response is
+complete is `httpx.ReadError`, and that includes a response with neither `Content-Length` nor
+chunked encoding, which ends when the connection ends. A response with `Content-Length` or chunked
+encoding that has arrived in full is still a successful call when the connection then ends that way.
+`context.suppress_ragged_eofs = True`, on the `SSLContext` given to httpx, reads such an end as a
+clean one, as Python's own `ssl` does by default. The setting has no effect on the asynchronous
+path (`wrap_bio`): there, with asyncio and httpx's asynchronous client on it, an end without
+`close_notify` reads as a clean end whatever is set, so a response with neither `Content-Length`
+nor chunked encoding that ends that way is taken as complete.
+
 ## Enrollment: looking before trusting — [API: the enrollment rule](API.md#the-enrollment-rule--trust-over-an-unverified-connection-contract)
 
 Before a peer is approved there is nothing to pin, and its certificate has to be fetched over a

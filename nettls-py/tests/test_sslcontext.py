@@ -318,8 +318,9 @@ def test_a_server_that_hangs_up_mid_body_is_an_error_not_a_hang():
     thread.start()
     try:
         with httpx.Client(verify=client_context(), timeout=5) as client:
-            with pytest.raises(httpx.RemoteProtocolError):
+            with pytest.raises(httpx.ReadError) as e:
                 client.get(f"https://localhost:{port}/")
+            assert any(isinstance(x, ssl.SSLEOFError) for x in causes(e.value))
         asyncio.run(go())
     finally:
         thread.join(5)
@@ -419,6 +420,162 @@ def test_close_closes_the_socket_also_when_the_tls_side_raises():
         client.close()
     assert client.fileno() == -1
     server.close()
+
+
+def ended_without_close_notify(context: SSLContext, **options):
+    """A client from `context.wrap_socket(..., **options)` whose peer sent
+    b"data" and then closed the transport without close_notify."""
+    a, b = socket.socketpair()
+    a.settimeout(5)
+
+    def serve():
+        SSLContext(HTTP11).wrap_socket(b, server_side=True).sendall(b"data")
+        b.shutdown(socket.SHUT_RDWR)
+        b.close()
+
+    thread = threading.Thread(target=serve)
+    thread.start()
+    client = context.wrap_socket(a, server_hostname="localhost", **options)
+    thread.join(5)
+    return client
+
+
+def test_an_end_without_close_notify_is_an_eof_error_by_default():
+    client = ended_without_close_notify(client_context())
+    assert client.recv(100) == b"data"
+    with pytest.raises(ssl.SSLEOFError):
+        client.recv(100)
+    client.close()
+
+    # The same on the server side.
+    client, server = tls_pair()
+    client.sendall(b"data")
+    client._sock.shutdown(socket.SHUT_RDWR)  # Gone without close_notify.
+    assert server.recv(100) == b"data"
+    with pytest.raises(ssl.SSLEOFError):
+        server.recv(100)
+    client.close()
+    server.close()
+
+
+def test_a_context_that_suppresses_ragged_eofs_reads_the_end_as_empty():
+    context = client_context()
+    context.suppress_ragged_eofs = True
+    client = ended_without_close_notify(context)
+    assert client.recv(100) == b"data"
+    assert client.recv(100) == b""
+    client.close()
+
+
+def test_suppress_ragged_eofs_given_to_wrap_socket_wins_over_the_context():
+    lenient = client_context()
+    lenient.suppress_ragged_eofs = True
+    strict = ended_without_close_notify(lenient, suppress_ragged_eofs=False)
+    assert strict.recv(100) == b"data"
+    with pytest.raises(ssl.SSLEOFError):
+        strict.recv(100)
+    strict.close()
+
+    suppressed = ended_without_close_notify(client_context(), suppress_ragged_eofs=True)
+    assert suppressed.recv(100) == b"data"
+    assert suppressed.recv(100) == b""
+    suppressed.close()
+
+
+def test_a_suppress_ragged_eofs_that_is_not_a_bool_is_refused():
+    context = client_context()
+    for value in (None, 1):
+        with pytest.raises(TypeError, match="must be True or False"):
+            context.suppress_ragged_eofs = value
+    assert context.suppress_ragged_eofs is False
+    with socket.socket() as sock:
+        with pytest.raises(TypeError, match="must be True, False or None"):
+            context.wrap_socket(sock, server_hostname="localhost", suppress_ragged_eofs=1)
+        assert sock.fileno() >= 0, "a refused socket stays the caller's"
+
+
+UNSTATED_LENGTH = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhello"
+
+
+@pytest.mark.parametrize(
+    ("response", "lenient", "expected"),
+    [
+        (UNSTATED_LENGTH, False, httpx.ReadError),
+        (UNSTATED_LENGTH, True, b"hello"),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", False, b"hello"),
+        (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+            False,
+            b"hello",
+        ),
+    ],
+    ids=["unstated-length", "unstated-length-lenient", "content-length", "chunked"],
+)
+def test_sync_httpx_and_a_response_followed_by_an_end_without_close_notify(
+    response, lenient, expected
+):
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+
+    def serve():
+        conn, _ = listener.accept()
+        conn.settimeout(5)
+        tls = SSLContext(HTTP11).wrap_socket(conn, server_side=True)
+        request = b""
+        while b"\r\n\r\n" not in request:
+            request += tls.recv(4096)
+        tls.sendall(response)
+        # Gone without close_notify.
+        conn.shutdown(socket.SHUT_RDWR)
+        conn.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    context = client_context()
+    if lenient:
+        context.suppress_ragged_eofs = True
+    try:
+        with httpx.Client(verify=context, timeout=5) as client:
+            if expected is httpx.ReadError:
+                with pytest.raises(httpx.ReadError) as e:
+                    client.get(f"https://localhost:{port}/")
+                assert any(isinstance(x, ssl.SSLEOFError) for x in causes(e.value))
+            else:
+                answer = client.get(f"https://localhost:{port}/")
+                assert answer.status_code == 200 and answer.content == expected
+    finally:
+        thread.join(5)
+        listener.close()
+
+
+def test_async_httpx_reads_an_end_without_close_notify_as_a_clean_end():
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+
+    def serve():
+        conn, _ = listener.accept()
+        conn.settimeout(5)
+        tls = SSLContext(HTTP11).wrap_socket(conn, server_side=True)
+        request = b""
+        while b"\r\n\r\n" not in request:
+            request += tls.recv(4096)
+        tls.sendall(UNSTATED_LENGTH)
+        # Gone without close_notify.
+        conn.shutdown(socket.SHUT_RDWR)
+        conn.close()
+
+    async def go():
+        async with httpx.AsyncClient(verify=client_context(), timeout=5) as client:
+            return await client.get(f"https://localhost:{port}/")
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        answer = asyncio.run(go())
+    finally:
+        thread.join(5)
+        listener.close()
+    assert answer.status_code == 200 and answer.content == b"hello"
 
 
 # --------------------------------------------------------------------------- #

@@ -2150,13 +2150,15 @@ from nettls_py.sslcontext import SSLContext
 SSLContext(config: ClientConfig | ServerConfig)   # a subclass of ssl.SSLContext
 ctx.wrap_bio(incoming, outgoing, server_side=False, server_hostname=None, session=None)
 ctx.wrap_socket(sock, server_side=False, do_handshake_on_connect=True,
-                suppress_ragged_eofs=True, server_hostname=None, session=None)
+                suppress_ragged_eofs=None, server_hostname=None, session=None)
 ctx.set_alpn_protocols(alpn_protocols)   # client only, else ValueError; an iterable (else TypeError)
                                          # of at most 16 (else ValueError, 0.12.0)
                                          # str of 1 to 255 ASCII characters: another length is
                                          # ValueError, a non-ASCII str UnicodeEncodeError, an item
                                          # that is not a str (bytes too) AttributeError; a bare str
                                          # such as "h2" is itself such an iterable: "h" and "2"
+ctx.suppress_ragged_eofs = False         # read and set; True or False, else TypeError; what
+                                         # wrap_socket uses when given None (0.12.0)
 ```
 
 The context is for libraries that take an `ssl.SSLContext`: asyncio, uvicorn
@@ -2199,9 +2201,16 @@ size (`read` when it is given no buffer) with `ValueError`.
   its exception chain.
 - **Other failures.** Any other TLS failure is `ssl.SSLError`; for a handshake with nothing in
   common its message is the one `stream` gives *(0.12.0)*. A transport that ended during the
-  handshake or without `close_notify` is `ssl.SSLEOFError`; with `suppress_ragged_eofs=True`,
-  `recv` on the socket form gives `b""` for a missing `close_notify` after the handshake, while an
-  end during the handshake stays `ssl.SSLEOFError`. On the socket form, socket errors pass through
+  handshake or without `close_notify` is `ssl.SSLEOFError`. `recv` on the socket form gives `b""`
+  instead for a missing `close_notify` after the handshake when `wrap_socket` was given
+  `suppress_ragged_eofs=True`, or `None` (the default) while the context's
+  `suppress_ragged_eofs` was `True`; the context's is `False` until it is set, where
+  `ssl.SSLContext.wrap_socket` defaults to `True` *(0.12.0)*. An end during the handshake stays
+  `ssl.SSLEOFError`, and the setting has no effect in `wrap_bio`. The socket form behaves the same
+  on both sides: unless `b""` was chosen as above, a server on it gets `ssl.SSLEOFError` from
+  `recv` when a client ends without `close_notify`. Anything but `True` or `False`
+  is `TypeError`, on the property and in `wrap_socket`, which also takes `None` and refuses
+  before it uses `sock` *(0.12.0)*. On the socket form, socket errors pass through
   unchanged: a timeout is `TimeoutError`, a reset `ConnectionResetError`. The wrong side
   (`server_side=True` on a client context, or the reverse) is `ssl.SSLError`; a client without
   `server_hostname`, and any `session`, are `ValueError`. When `TlsConnection.receive` refuses

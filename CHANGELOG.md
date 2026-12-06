@@ -583,6 +583,14 @@ nettls does not negotiate an algorithm between its ends: the program chooses it.
 prefix, and are marked deprecated with the module and its helpers. No code is
 removed.
 
+### ⚠ Changed — Python: the socket form of `SSLContext` refuses an end without `close_notify` *(2026-12-06)*
+
+A connection from `nettls_py.sslcontext.SSLContext.wrap_socket` that ends without
+`close_notify` gives `ssl.SSLEOFError` where it read as a clean end, so synchronous
+httpx gives `httpx.ReadError` for a response cut that way. The new property
+`context.suppress_ragged_eofs = True` chooses the lenient reading, a value that is
+not `True` or `False` is refused, and `wrap_bio` is unchanged.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python
