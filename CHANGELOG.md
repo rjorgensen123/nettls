@@ -460,6 +460,17 @@ returns the bytes, and `seal_with` takes a `krypto::hpke::Kem` in place of an
 `Alg`: an X25519 key is used only where the caller names it. An envelope sealed
 by an earlier nettls is refused with `Envelope` and must be sealed again.
 
+### ⚠ Changed — the approval, the receipt and the handled message are signed with krypto's hybrid signature *(2026-12-06)*
+
+The three messages signed with keys the caller holds use ML-DSA-65 with
+Ed25519 and have new versions: `nettls-approve/v2`, `nettls-rotate-ack/v3` and
+`nettls-rotate-handled/v2`. The constants and functions in `canonical` are
+renamed with them, and the parameter in Python is `signing_key`. A signing key
+is 64 bytes and is made new with krypto, a pinned key is 1984 bytes and a
+signature 6746 characters of hex, and every node of a relation must move at
+once. The announcement and the support statement are still signed with ECDSA
+P-256, with the certificate's key.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

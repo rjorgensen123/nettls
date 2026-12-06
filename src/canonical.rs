@@ -25,15 +25,17 @@
 use crate::error::TlsError;
 use crate::fingerprint::same_fingerprint;
 
-/// `nettls-approve/v1` — the operator approval (§6.4).
-pub const APPROVE_V1: &str = "nettls-approve/v1";
+/// `nettls-approve/v2` — the operator approval (§6.4), signed with the hybrid
+/// signature *(0.12.0)*.
+pub const APPROVE_V2: &str = "nettls-approve/v2";
 /// `nettls-rotate/v2` — announcement of the next certificate (§6.5).
 pub const ROTATE_V2: &str = "nettls-rotate/v2";
-/// `nettls-rotate-ack/v2` — receipt confirming the announcement is stored (§6.6).
-pub const ROTATE_ACK_V2: &str = "nettls-rotate-ack/v2";
-/// `nettls-rotate-handled/v1` — the acknowledgement once more, for an
-/// announcement already handled *(0.12.0)*.
-pub const ROTATE_HANDLED_V1: &str = "nettls-rotate-handled/v1";
+/// `nettls-rotate-ack/v3` — receipt confirming the announcement is stored
+/// (§6.6), signed with the hybrid signature *(0.12.0)*.
+pub const ROTATE_ACK_V3: &str = "nettls-rotate-ack/v3";
+/// `nettls-rotate-handled/v2` — the acknowledgement once more, for an
+/// announcement already handled, signed with the hybrid signature *(0.12.0)*.
+pub const ROTATE_HANDLED_V2: &str = "nettls-rotate-handled/v2";
 /// `nettls-pairsecret/v1` — rotation of the pair secret (§8.5b).
 pub const PAIRSECRET_V1: &str = "nettls-pairsecret/v1";
 
@@ -206,10 +208,10 @@ pub fn algsupport_v1(component: &str, algs: &str, timestamp: i64) -> Result<Vec<
     Ok(assemble(&[ALGSUPPORT_V1, component, algs, &t]))
 }
 
-/// **§6.4** — the operator approval, generation 0.
+/// **§6.4** — the operator approval, generation 0 *(0.12.0)*.
 ///
 /// ```text
-/// nettls-approve/v1
+/// nettls-approve/v2
 /// <peer>
 /// <fingerprint>
 /// <approved_by>
@@ -217,8 +219,10 @@ pub fn algsupport_v1(component: &str, algs: &str, timestamp: i64) -> Result<Vec<
 /// ```
 ///
 /// `approved_by` sits **inside** the string on purpose: a signature that does
-/// not cover who acted does not say who acted.
-pub fn approve_v1(
+/// not cover who acted does not say who acted. Signed once, with the
+/// approving party's ML-DSA-65 with Ed25519 key, krypto's hybrid signature,
+/// under the first line as its context.
+pub fn approve_v2(
     peer: &str,
     fingerprint: &str,
     approved_by: &str,
@@ -228,7 +232,7 @@ pub fn approve_v1(
     require_fingerprint(fingerprint, "fingerprint")?;
     require_name(approved_by, "approved_by", 64)?;
     let t = timestamp.to_string();
-    Ok(assemble(&[APPROVE_V1, peer, fingerprint, approved_by, &t]))
+    Ok(assemble(&[APPROVE_V2, peer, fingerprint, approved_by, &t]))
 }
 
 /// **§6.5** — the announcement: "here is my next certificate".
@@ -294,20 +298,22 @@ pub fn rotate_v2(
     ]))
 }
 
-/// **§6.6** — the receipt: "I have stored your next certificate".
+/// **§6.6** — the receipt: "I have stored your next certificate"
+/// *(0.12.0)*.
 ///
 /// ```text
-/// nettls-rotate-ack/v2
+/// nettls-rotate-ack/v3
 /// <acker>
 /// <announcer>
 /// <new_fp>
 /// <sent_at>
 /// ```
 ///
-/// Signed **once**, with the acker's Ed25519 service key (§6.6b). Two
-/// signatures protect continuity, and a receipt moves no identity — it
+/// Signed **once**, with the acker's ML-DSA-65 with Ed25519 service key,
+/// krypto's hybrid signature, under the first line as its context (§6.6b).
+/// Two signatures protect continuity, and a receipt moves no identity — it
 /// confirms storage. What it needs is authenticity.
-pub fn rotate_ack_v2(
+pub fn rotate_ack_v3(
     acker: &str,
     announcer: &str,
     new_fp: &str,
@@ -317,25 +323,25 @@ pub fn rotate_ack_v2(
     require_component_name(announcer, "announcer")?;
     require_fingerprint(new_fp, "new_fp")?;
     let t = sent_at.to_string();
-    Ok(assemble(&[ROTATE_ACK_V2, acker, announcer, new_fp, &t]))
+    Ok(assemble(&[ROTATE_ACK_V3, acker, announcer, new_fp, &t]))
 }
 
 /// The handled message: "this I have handled; here is the acknowledgement
 /// once more" *(0.12.0)*.
 ///
 /// ```text
-/// nettls-rotate-handled/v1
+/// nettls-rotate-handled/v2
 /// <acker>
 /// <announcer>
 /// <new_fp>
 /// <sent_at>
 /// ```
 ///
-/// The fields of [`rotate_ack_v2`], validated the same way, under a first
+/// The fields of [`rotate_ack_v3`], validated the same way, under a first
 /// line of its own: a receipt's signature never holds for a handled message,
-/// nor the other way round. Signed **once**, with the acker's Ed25519 service
-/// key, as the receipt.
-pub fn rotate_handled_v1(
+/// nor the other way round. Signed **once**, with the acker's ML-DSA-65 with
+/// Ed25519 service key, under the first line as its context, as the receipt.
+pub fn rotate_handled_v2(
     acker: &str,
     announcer: &str,
     new_fp: &str,
@@ -345,7 +351,7 @@ pub fn rotate_handled_v1(
     require_component_name(announcer, "announcer")?;
     require_fingerprint(new_fp, "new_fp")?;
     let t = sent_at.to_string();
-    Ok(assemble(&[ROTATE_HANDLED_V1, acker, announcer, new_fp, &t]))
+    Ok(assemble(&[ROTATE_HANDLED_V2, acker, announcer, new_fp, &t]))
 }
 
 /// **§8.5b** — rotation of the pair secret.
@@ -402,8 +408,8 @@ mod tests {
         // Without this check `rog\ner` would become two lines, and an
         // attacker could move content within the message without touching the
         // signature.
-        assert!(approve_v1("gateway", FP_A, "rog\ner", 1).is_err());
-        assert!(approve_v1("net\rgw", FP_A, "operator", 1).is_err());
+        assert!(approve_v2("gateway", FP_A, "rog\ner", 1).is_err());
+        assert!(approve_v2("net\rgw", FP_A, "operator", 1).is_err());
         assert!(rotate_v2("net\ngw", Some(FP_A), FP_B, FP_C, 1).is_err());
     }
 
@@ -425,8 +431,8 @@ mod tests {
 
     #[test]
     fn empty_name_is_rejected() {
-        assert!(approve_v1("", FP_A, "operator", 1).is_err());
-        assert!(approve_v1("gateway", FP_A, "", 1).is_err());
+        assert!(approve_v2("", FP_A, "operator", 1).is_err());
+        assert!(approve_v2("gateway", FP_A, "", 1).is_err());
     }
 
     #[test]

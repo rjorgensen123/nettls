@@ -23,9 +23,12 @@
 //! implementation: Rust picked hex, Python base64. Both were legal. Neither
 //! was the contract, because the contract did not say.
 //!
-//! The Ed25519 vectors include the **signature** too, not just the message —
-//! Ed25519 is deterministic, so the bytes must be identical. That is a far
-//! tighter probe than "does it verify?".
+//! The vectors of the three messages signed with a key the caller holds —
+//! the approval, the receipt and the handled message — carry a **signature**
+//! too: ML-DSA-65 with Ed25519, krypto's hybrid, made with a fixed test key
+//! under the message's first line as its context *(0.12.0)*. Its ML-DSA half
+//! is randomized, so its bytes are never compared: the stored signature must
+//! verify over the canonical bytes under the fixed key's public key.
 //!
 //! The vector names, descriptions and JSON field names went English on
 //! 2026-08-15 together with the wire keys, before first adoption. The
@@ -48,44 +51,49 @@ struct Vector {
     /// otherwise vanish in a JSON string read by eye. The point of the vector
     /// is exactly those bytes.
     canonical_hex: String,
-    /// Ed25519 signature over the string, with the test seed. Only where meaningful.
+    /// ML-DSA-65 with Ed25519 signature over the string, with the test key,
+    /// under the string's first line as its context. Only for the messages
+    /// signed with a key the caller holds *(0.12.0)*.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    ed25519_sig_hex: Option<String>,
+    hybrid_sig_hex: Option<String>,
 }
 
-/// The seed the vectors are signed with. Fixed, public, test vectors only.
-const SEED: [u8; 32] = [
-    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
-    0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20,
-];
+/// The hybrid private key the vectors are signed with: the bytes 1 to 64.
+/// Fixed, public, test vectors only *(0.12.0)*.
+fn signing_key() -> krypto::SecretBuf {
+    krypto::SecretBuf::from_vec((1..=64).collect()).unwrap()
+}
 
-/// The seed in the form `krypto::sign` takes it. The signing moved to krypto
-/// in 0.8.0; Ed25519 is deterministic, so the vectors' signature bytes are
-/// unchanged — which is precisely what this file proves.
-fn seed() -> krypto::SecretBuf {
-    krypto::SecretBuf::from_vec(SEED.to_vec()).unwrap()
+/// The first line of a canonical string: its version tag, the context its
+/// hybrid signature is made under.
+fn context(canonical: &[u8]) -> &[u8] {
+    canonical.split(|b| *b == b'\n').next().unwrap_or_default()
 }
 
 const FP_A: &str = "aa00112233445566778899aabbccddeeff00112233445566778899aabbccddee";
 const FP_B: &str = "bb00112233445566778899aabbccddeeff00112233445566778899aabbccddee";
 const FP_C: &str = "cc00112233445566778899aabbccddeeff00112233445566778899aabbccddee";
 
-/// All the vectors, built from the canonical module.
-// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
-#[allow(deprecated)]
+/// All the vectors, built from the canonical module. Those of the approval,
+/// the receipt and the handled message are signed with [`signing_key`].
 fn build() -> BTreeMap<String, Vector> {
     let mut v = BTreeMap::new();
+    let key = signing_key();
 
     let mut add = |name: &str, what: &str, bytes: Vec<u8>| {
+        let signed = name.starts_with("approve-")
+            || name.starts_with("ack-")
+            || name.starts_with("handled-");
+        let hybrid_sig_hex = signed.then(|| {
+            let sig = krypto::sign::mldsa65_ed25519_sign(&key, context(&bytes), &bytes).unwrap();
+            krypto::hex::encode(&sig).unwrap()
+        });
         v.insert(
             name.to_string(),
             Vector {
                 what: what.to_string(),
                 canonical_hex: krypto::hex::encode(&bytes).unwrap(),
-                ed25519_sig_hex: Some(
-                    krypto::hex::encode(&krypto::sign::ed25519_sign(&seed(), &bytes).unwrap())
-                        .unwrap(),
-                ),
+                hybrid_sig_hex,
             },
         );
     };
@@ -93,27 +101,27 @@ fn build() -> BTreeMap<String, Vector> {
     add(
         "approve-01-plain",
         "operator approval, ASCII username",
-        canonical::approve_v1("gateway", FP_A, "operator", 1_700_000_000).unwrap(),
+        canonical::approve_v2("gateway", FP_A, "operator", 1_700_000_000).unwrap(),
     );
     add(
         "approve-02-non-ascii",
         "operator approval with Norwegian characters — UTF-8 must give the same bytes on both sides",
-        canonical::approve_v1("gateway", FP_A, "bjørn-øyvind", 1_700_000_000).unwrap(),
+        canonical::approve_v2("gateway", FP_A, "bjørn-øyvind", 1_700_000_000).unwrap(),
     );
     add(
         "approve-03-time-zero",
         "timestamp 0 — serialized as «0», not as an empty string",
-        canonical::approve_v1("service", FP_B, "a", 0).unwrap(),
+        canonical::approve_v2("service", FP_B, "a", 0).unwrap(),
     );
     add(
         "approve-04-time-negative",
         "negative timestamp — signed decimal",
-        canonical::approve_v1("service", FP_B, "a", -1).unwrap(),
+        canonical::approve_v2("service", FP_B, "a", -1).unwrap(),
     );
     add(
         "approve-05-max-lengths",
         "peer 32 chars, approved_by 64 chars — the limits must be equal on both sides",
-        canonical::approve_v1(&"p".repeat(32), FP_C, &"u".repeat(64), 1).unwrap(),
+        canonical::approve_v2(&"p".repeat(32), FP_C, &"u".repeat(64), 1).unwrap(),
     );
 
     add(
@@ -130,12 +138,12 @@ fn build() -> BTreeMap<String, Vector> {
     add(
         "ack-01-plain",
         "receipt",
-        canonical::rotate_ack_v2("service", "gateway", FP_C, 1_700_000_000).unwrap(),
+        canonical::rotate_ack_v3("service", "gateway", FP_C, 1_700_000_000).unwrap(),
     );
     add(
         "handled-01-plain",
         "handled message — the receipt's fields under its own first line (0.12.0)",
-        canonical::rotate_handled_v1("service", "gateway", FP_C, 1_700_000_000).unwrap(),
+        canonical::rotate_handled_v2("service", "gateway", FP_C, 1_700_000_000).unwrap(),
     );
 
     add(
@@ -186,6 +194,7 @@ fn vectors_match_byte_for_byte() {
          has a message form been removed without the contract changing?"
     );
 
+    let public = krypto::sign::mldsa65_ed25519_public(&signing_key()).unwrap();
     for (name, expected) in &reference {
         let actual = &built[name];
         assert_eq!(
@@ -194,10 +203,23 @@ fn vectors_match_byte_for_byte() {
             expected.what, expected.canonical_hex, actual.canonical_hex
         );
         assert_eq!(
-            actual.ed25519_sig_hex, expected.ed25519_sig_hex,
-            "\nthe Ed25519 signature for '{name}' does not match. Ed25519 is deterministic, \
-             so this means either the message changed or the signing did.\n"
+            actual.hybrid_sig_hex.is_some(),
+            expected.hybrid_sig_hex.is_some(),
+            "\nvector '{name}': a signature is stored where none is made, or the reverse\n"
         );
+        // The ML-DSA half is randomized: the stored signature is verified,
+        // not compared.
+        if let Some(sig) = &expected.hybrid_sig_hex {
+            let bytes = krypto::hex::decode(&expected.canonical_hex).unwrap();
+            let sig = krypto::hex::decode(sig).unwrap();
+            krypto::sign::mldsa65_ed25519_verify(&public, context(&bytes), &bytes, &sig)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "\nthe stored signature for '{name}' does not verify over its canonical \
+                         bytes under the test key, with its first line as the context: {e}\n"
+                    )
+                });
+        }
     }
 
     // And new vectors must be committed, not merely exist in memory.

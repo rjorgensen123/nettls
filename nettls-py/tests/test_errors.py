@@ -45,7 +45,7 @@ def _verify_kind(kind: str, obj) -> None:
     own counterpart: an entry is one mutation of the baseline, so one that does
     not touch the name keeps it, and the name check (0.12.0) does not refuse it
     in place of its own mutation."""
-    pub = from_hex(BASELINE["ed25519_pub"])
+    pub = from_hex(BASELINE["public_key"])
     if kind == "announcement":
         obj.verify(
             BASELINE["announcement"]["announcer"],
@@ -142,7 +142,7 @@ VALID_FP = "ab" * 32
 )
 def test_outgoing_names_are_rejected(value):
     with pytest.raises(nettls.TlsError):
-        nettls.canonical.approve_v1(value, VALID_FP, "operator", 1)
+        nettls.canonical.approve_v2(value, VALID_FP, "operator", 1)
 
 
 @pytest.mark.parametrize(
@@ -152,7 +152,7 @@ def test_outgoing_names_are_rejected(value):
 )
 def test_outgoing_fingerprints_are_rejected(value):
     with pytest.raises(nettls.TlsError):
-        nettls.canonical.approve_v1("gateway", value, "operator", 1)
+        nettls.canonical.approve_v2("gateway", value, "operator", 1)
 
 
 @pytest.mark.parametrize(

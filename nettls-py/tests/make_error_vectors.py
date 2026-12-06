@@ -31,8 +31,9 @@ wrong reason can be spotted by reading.
 
 The corpus went fully English on 2026-08-15, together with the wire keys. It is
 normative: this generator's output is the committed file. The certificates and
-the P-256 signatures are made fresh every run, so a new run gives the same
-entries with new key material, not the same bytes.
+the P-256 signatures are made fresh every run, and the hybrid signatures of the
+receipt and the approval are randomized, so a new run gives the same entries
+with new key material and signatures, not the same bytes.
 """
 
 from __future__ import annotations
@@ -46,10 +47,11 @@ import nettls_py as nettls
 
 OUT = Path(__file__).resolve().parents[2] / "testvectors" / "errors.json"
 
-# Fixed seeds → the corpus is reproducible. The certificates below are
-# self-signed and regenerated every time; that is fine, because nothing in the
-# parse path looks at validity dates (pinning goes by fingerprint, §6.2).
-SEED = bytes(range(32))
+# The fixed hybrid private key (ML-DSA-65 with Ed25519, 64 bytes) the receipt
+# and the approval are signed with. The certificates below are self-signed and
+# regenerated every time; that is fine, because nothing in the parse path looks
+# at validity dates (pinning goes by fingerprint, §6.2).
+SIGNING_KEY = bytes(range(64))
 
 
 def _baseline() -> tuple[dict, dict, dict, dict]:
@@ -67,17 +69,19 @@ def _baseline() -> tuple[dict, dict, dict, dict]:
         "gateway", (c0_fp, c0_key), (c1_fp, c1_key), c2_pem, 1_700_000_000
     )
     ack = nettls.announcement.Receipt.new(
-        "service", "gateway", k.new_fingerprint(), 1_700_000_001, SEED
+        "service", "gateway", k.new_fingerprint(), 1_700_000_001, SIGNING_KEY
     )
-    g = nettls.approval.Approval.new("gateway", c0_fp, "operator", 1_700_000_002, "portal", SEED)
+    g = nettls.approval.Approval.new(
+        "gateway", c0_fp, "operator", 1_700_000_002, "portal", SIGNING_KEY
+    )
     extra = {
         "prev_cert_pem": c0_pem,
         "curr_cert_pem": c1_pem,
-        # The seed of the Ed25519 key that signed the receipt and the approval.
-        # Hex, like all other key material in §6. Ed25519 is krypto's.
-        "ed25519_seed": SEED.hex(),
-        "ed25519_pub": krypto_py.sign.ed25519_public(
-            krypto_py.SecretBuf.from_vec(bytearray(SEED))
+        # The hybrid key that signed the receipt and the approval, private and
+        # public. Hex, like all other key material in §6. The hybrid is krypto's.
+        "signing_key": SIGNING_KEY.hex(),
+        "public_key": krypto_py.sign.mldsa65_ed25519_public(
+            krypto_py.SecretBuf.from_vec(bytearray(SIGNING_KEY))
         ).hex(),
     }
     return _dict(k), _dict(ack), _dict(g), extra
@@ -128,6 +132,16 @@ HEX_WITH_MULTIBYTE = "a€"  # crashed Rust before 2026-08-11
 # a constant nobody can see is a constant nobody can review.
 NAME_WITH_NEL = "gateway\u0085"  # got through Python until 2026-08-11
 NAME_WITH_LF = "gateway\nfake"
+
+
+def hybrid_sig_with_multibyte(sig: str) -> str:
+    """`sig`, a hybrid signature in hex, with its last four characters replaced
+    by `HEX_WITH_MULTIBYTE`: still 6746 bytes of UTF-8, the length a hybrid
+    signature has, so the length check lets it through and the hex decoding
+    meets the multi-byte character."""
+    out = sig[:-4] + HEX_WITH_MULTIBYTE
+    assert len(out.encode()) == len(sig)
+    return out
 
 
 def announcement_errors(base: dict) -> list[dict]:
@@ -244,20 +258,45 @@ def announcement_errors(base: dict) -> list[dict]:
 
 def receipt_errors(base: dict) -> list[dict]:
     return [
-        _m(base, "v", "nettls-rotate-ack/v1", "wrong message version", "ack_wrong_version"),
+        _m(
+            base,
+            "v",
+            "nettls-rotate-ack/v2",
+            "the version before the hybrid signature",
+            "ack_wrong_version",
+        ),
         _m(base, "acker", NAME_WITH_LF, "newline in a name", "ack_acker_newline"),
         _m(base, "acker", NAME_WITH_NEL, "C1 control character in a name", "ack_acker_c1"),
         _m(base, "announcer", "", "empty name", "ack_announcer_empty"),
         _m(base, "new_fingerprint", FOREIGN_FP[:10], "too short", "ack_fp_too_short"),
-        _m(base, "sig", HEX_WITH_MULTIBYTE, "multi-byte UTF-8 in a hex field", "ack_sig_multibyte"),
-        _m(base, "sig", "", "empty signature", "ack_sig_empty"),
+        _m(
+            base,
+            "sig",
+            hybrid_sig_with_multibyte(base["sig"]),
+            "multi-byte UTF-8 in a hex field of the hybrid signature's length, 6746 bytes, so "
+            "that the hex decoding meets it",
+            "ack_sig_multibyte",
+        ),
+        _m(
+            base,
+            "sig",
+            "",
+            "empty signature: not the 6746 characters of hex a hybrid signature is",
+            "ack_sig_empty",
+        ),
         _m(base, "sig", base["sig"].upper(), "hex in uppercase", "ack_sig_uppercase"),
     ]
 
 
 def approval_errors(base: dict) -> list[dict]:
     return [
-        _m(base, "v", "nettls-approve/v2", "wrong message version", "ap_wrong_version"),
+        _m(
+            base,
+            "v",
+            "nettls-approve/v1",
+            "the version before the hybrid signature",
+            "ap_wrong_version",
+        ),
         _m(base, "peer", NAME_WITH_LF, "newline in a name", "ap_peer_newline"),
         _m(base, "peer", NAME_WITH_NEL, "C1 control character in a name", "ap_peer_c1"),
         _m(
@@ -272,8 +311,21 @@ def approval_errors(base: dict) -> list[dict]:
         _m(base, "fingerprint", "abc", "fingerprint too short", "ap_fp_too_short"),
         _m(base, "key_id", NAME_WITH_LF, "newline in key_id", "ap_key_id_newline"),
         _m(base, "key_id", "", "empty key_id", "ap_key_id_empty"),
-        _m(base, "sig", HEX_WITH_MULTIBYTE, "multi-byte UTF-8 in a hex field", "ap_sig_multibyte"),
-        _m(base, "sig", "abc", "odd number of hex chars", "ap_sig_odd"),
+        _m(
+            base,
+            "sig",
+            hybrid_sig_with_multibyte(base["sig"]),
+            "multi-byte UTF-8 in a hex field of the hybrid signature's length, 6746 bytes, so "
+            "that the hex decoding meets it",
+            "ap_sig_multibyte",
+        ),
+        _m(
+            base,
+            "sig",
+            "abc",
+            "odd number of hex chars: not the 6746 characters of hex a hybrid signature is",
+            "ap_sig_odd",
+        ),
     ]
 
 

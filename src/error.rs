@@ -51,14 +51,15 @@ pub enum TlsError {
     Rustls(String),
     /// Invalid parameters from the consumer (empty SAN list, `valid_days` outside
     /// 1..=397, …), or a password or a secret over krypto's size limit
-    /// *(0.12.0)*.
+    /// *(0.12.0)*. Also a pinned or looked-up public key that is not an ML-DSA-65
+    /// with Ed25519 public key of 1984 bytes *(0.12.0)*.
     Params(String),
     /// The fingerprint string could not be parsed as 32 bytes of hexadecimal.
     Fingerprint(String),
     /// A signed or serialized value could not be **parsed**: an unknown version
     /// prefix, the wrong number of lines, invalid hex, a field that does not
-    /// resolve. Covers announcements, receipts, approvals, support statements and
-    /// the raw hex forms.
+    /// resolve, a signature of the wrong length. Covers announcements, receipts,
+    /// handled messages, approvals, support statements and the raw hex forms.
     ///
     /// **Fail-closed** — a value we cannot read is a value we do not trust. The
     /// distinction from [`TlsError::ProofInvalid`] is deliberate: this one never
@@ -82,8 +83,10 @@ pub enum TlsError {
     /// best explained in the entire system, because its consequence is that
     /// communication stays down until an operator approves anew.
     Chain(String),
-    /// Could not produce a signature — typically because the key is not
-    /// ECDSA P-256.
+    /// Could not produce a signature: a key krypto cannot sign with — a
+    /// certificate key that is not ECDSA P-256, or a hybrid private key that is
+    /// not 64 bytes *(0.12.0)* — or a failure inside krypto, with krypto's
+    /// reason.
     Sign(String),
     /// AEAD negotiation failed: no *authenticated* common algorithm. The
     /// connection must fail — never silently weaken. Fallback happens only to

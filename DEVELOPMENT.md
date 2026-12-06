@@ -132,14 +132,17 @@ against the code.
 **What is on the wire and on disk is frozen:** the table at the top of `docs/API.md` (canonical
 prefixes and form, JSON field names, mode values, file names on disk, blob magics and KDF labels). A
 new need gets a new version beside the old one. The handled message *(0.12.0)* is one:
-`nettls-rotate-handled/v1` beside the receipt, `nettls-rotate-ack/v2`. The one who receives an
-announcement it has already handled sends the receipt first and then the handled message, so an
-older node accepts the receipt and refuses the handled message with "unknown message version",
-changing nothing; the one who announces treats a verified handled message as a receipt. A format
-may also be replaced: the sealed envelope *(0.12.0)* is krypto's HPKE envelope, and the form
-nettls had before is refused with a text that says so. Section
-numbers such as `§6.5` in comments and docs refer to the specification the crate was built from; it
-is not in this repository.
+`nettls-rotate-handled/v2` beside the receipt, `nettls-rotate-ack/v3`. The one who receives an
+announcement it has already handled sends the receipt first, unchanged, and then the handled
+message; the one who announces treats a verified handled message as a receipt, and once the peer
+is struck, another valid acknowledgement from it changes nothing. A format may also be replaced:
+the sealed envelope *(0.12.0)* is krypto's HPKE envelope, and the form nettls had before is refused
+with a text that says so. So are the approval, the receipt and the handled message *(0.12.0)*:
+they are signed with krypto's hybrid signature, ML-DSA-65 with Ed25519, under new versions
+(`nettls-approve/v2`, `nettls-rotate-ack/v3`, `nettls-rotate-handled/v2`), and a message in the
+Ed25519 form before them is refused as an unknown version; a node on a nettls from before the
+hybrid signature refuses the new ones the same way. Section numbers such as `§6.5` in comments and
+docs refer to the specification the crate was built from; it is not in this repository.
 
 **The canonical bytes are held by normative vectors** in `testvectors/canonical.json`. Guard:
 `vectors_match_byte_for_byte` in `tests/testvectors.rs`; from Python,

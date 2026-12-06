@@ -119,6 +119,32 @@ operator who is about to approve it — use `cert_fingerprint_sha256()`.
 > the whole model is that a human compared the fingerprint with the peer's own startup log and
 > said yes. The library can extend a trust that exists; it cannot create one.
 
+That yes reaches the program as an `Approval`: the operator's surface signs the peer's name and
+the fingerprint it approved with its own key, `key_id` `portal` (or `op:<name>` for an operator's
+own key). `Trust::from_approval` takes the certificate, not the approval, so the program ties the
+two itself: it verifies the approval against the public key it pins for that `key_id`, checks that
+the approval names the certificate it fetched, and only then builds the trust:
+
+```rust
+use nettls::approval::{Approval, ApprovalJson};
+use nettls::generations::{Generation, Trust};
+
+// On the operator's surface, with its 64-byte private key:
+let generation = Generation::from_der(der)?;
+let fingerprint = generation.fingerprint();
+let approval = Approval::new("gateway", fingerprint, "operator", now, "portal", &portal_key)?;
+let approval_text = serde_json::to_string(&approval.to_json()?)?;
+
+// In the program that is to trust "gateway", with the 1984-byte key it pins for "portal":
+let approval = Approval::from_json(&serde_json::from_str::<ApprovalJson>(&approval_text)?)?;
+let keys = |key_id: &str| (key_id == "portal").then(|| portal_public.clone());
+approval.verify("gateway", &keys)?;
+if approval.fingerprint() != generation.fingerprint() {
+    return Err("the approval names another certificate".into());
+}
+let trust = Trust::from_approval(generation);
+```
+
 ## Step 4 — choose a mode
 
 Here the use splits in two, and the choice should be deliberate.
@@ -190,8 +216,22 @@ that has already acknowledged and sends a valid message again gets `Ok`, and not
 it must come from *(0.12.0)*, and answers `Stored` or `Known`. It verifies first, also when the
 announcement names the certificate already stored as next *(0.12.0)*. Acknowledge every time: on
 `Stored`, send the `Receipt`; on `Known`, send the `Receipt` first, unchanged, and then a
-`Handled`. A peer on an older nettls accepts the receipt and refuses the handled message as an
-unknown message version, changing nothing — which is why the receipt goes first *(0.12.0)*.
+`Handled`. The one who announces counts a verified `Handled` as a receipt, and once the peer is
+struck, another valid acknowledgement from it changes nothing *(0.12.0)*.
+
+**The keys the peers sign with** *(0.12.0)*. The receipt, the handled message and the operator's
+approval are signed with ML-DSA-65 with Ed25519, krypto's hybrid signature: it holds as long as
+either half does, and ML-DSA-65 is designed to stand against a quantum computer. Each service makes
+its key with `krypto::sign::mldsa65_ed25519_keypair` and keeps the 64-byte private key; its peers
+pin the 1984-byte public key, which the operator distributes. An existing Ed25519 key is not taken
+into a hybrid key: every service needs a new key, and all the nodes of a relation move at once,
+since a node from before the hybrid signature refuses these messages by their version. A receipt
+is about 7 KB of JSON. krypto states that signing runs on a thread with a stack of 320 KiB in an
+optimised build and 576 KiB in a debug build, as it measured them on x86-64 Linux. The
+announcement and the support statement are signed with ECDSA P-256, with the certificate's key,
+and the TLS handshake with the certificate's key, which is ECDSA P-256 for the certificates nettls
+makes; ECDSA P-256 does not hold against a quantum computer. An approval is verified, and checked
+against the certificate, before the trust is built, as [Step 3](#step-3--the-client-side) shows.
 
 > **Every `verify` takes the name of the peer you expect, and refuses a message about another**
 > *(0.12.0)*: a genuine message for one peer says nothing about another. Give the name the peer is

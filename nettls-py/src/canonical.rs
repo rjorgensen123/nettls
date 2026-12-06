@@ -31,8 +31,8 @@ fn algsupport_v1(component: &str, algs: &str, timestamp: i64) -> PyResult<Bytes>
 }
 
 #[pyfunction]
-fn approve_v1(peer: &str, fingerprint: &str, approved_by: &str, timestamp: i64) -> PyResult<Bytes> {
-    c::approve_v1(peer, fingerprint, approved_by, timestamp)
+fn approve_v2(peer: &str, fingerprint: &str, approved_by: &str, timestamp: i64) -> PyResult<Bytes> {
+    c::approve_v2(peer, fingerprint, approved_by, timestamp)
         .map(bytes)
         .map_err(err)
 }
@@ -51,15 +51,15 @@ fn rotate_v2(
 }
 
 #[pyfunction]
-fn rotate_ack_v2(acker: &str, announcer: &str, new_fp: &str, sent_at: i64) -> PyResult<Bytes> {
-    c::rotate_ack_v2(acker, announcer, new_fp, sent_at)
+fn rotate_ack_v3(acker: &str, announcer: &str, new_fp: &str, sent_at: i64) -> PyResult<Bytes> {
+    c::rotate_ack_v3(acker, announcer, new_fp, sent_at)
         .map(bytes)
         .map_err(err)
 }
 
 #[pyfunction]
-fn rotate_handled_v1(acker: &str, announcer: &str, new_fp: &str, sent_at: i64) -> PyResult<Bytes> {
-    c::rotate_handled_v1(acker, announcer, new_fp, sent_at)
+fn rotate_handled_v2(acker: &str, announcer: &str, new_fp: &str, sent_at: i64) -> PyResult<Bytes> {
+    c::rotate_handled_v2(acker, announcer, new_fp, sent_at)
         .map(bytes)
         .map_err(err)
 }
@@ -78,20 +78,20 @@ fn pairsecret_v1(
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("APPROVE_V1", c::APPROVE_V1)?;
+    m.add("APPROVE_V2", c::APPROVE_V2)?;
     m.add("ROTATE_V2", c::ROTATE_V2)?;
-    m.add("ROTATE_ACK_V2", c::ROTATE_ACK_V2)?;
-    m.add("ROTATE_HANDLED_V1", c::ROTATE_HANDLED_V1)?;
+    m.add("ROTATE_ACK_V3", c::ROTATE_ACK_V3)?;
+    m.add("ROTATE_HANDLED_V2", c::ROTATE_HANDLED_V2)?;
     m.add("PAIRSECRET_V1", c::PAIRSECRET_V1)?;
     m.add("ALGSUPPORT_V1", c::ALGSUPPORT_V1)?;
     m.add_function(wrap_pyfunction!(require_fingerprint, m)?)?;
     m.add_function(wrap_pyfunction!(require_component_name, m)?)?;
     m.add_function(wrap_pyfunction!(require_name, m)?)?;
     m.add_function(wrap_pyfunction!(algsupport_v1, m)?)?;
-    m.add_function(wrap_pyfunction!(approve_v1, m)?)?;
+    m.add_function(wrap_pyfunction!(approve_v2, m)?)?;
     m.add_function(wrap_pyfunction!(rotate_v2, m)?)?;
-    m.add_function(wrap_pyfunction!(rotate_ack_v2, m)?)?;
-    m.add_function(wrap_pyfunction!(rotate_handled_v1, m)?)?;
+    m.add_function(wrap_pyfunction!(rotate_ack_v3, m)?)?;
+    m.add_function(wrap_pyfunction!(rotate_handled_v2, m)?)?;
     m.add_function(wrap_pyfunction!(pairsecret_v1, m)?)?;
     Ok(())
 }

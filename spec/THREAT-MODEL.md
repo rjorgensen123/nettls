@@ -1,6 +1,6 @@
 # THREAT-MODEL (nettls) — post-quantum focus
 
-**Spec version:** 0.5 (2026-12-05) · **Applies from:** nettls 0.12.0
+**Spec version:** 0.6 (2026-12-06) · **Applies from:** nettls 0.12.0
 **Status:** the beginning of nettls' own specification, written with the post-quantum question
 as the focus. Everything else the full specification will cover is left for later, deliberately.
 Changes in 0.2: the post-quantum hybrid key exchange is adopted (§4) — the aws-lc-rs provider
@@ -13,6 +13,8 @@ Changes in 0.4: krypto now carries the hybrid signature and HPKE with a hybrid K
 not adopted either yet (§4).
 Changes in 0.5: the sealed envelope is krypto's HPKE envelope with X-Wing; an X25519 recipient
 key is used only where the caller names it (§4, §5).
+Changes in 0.6: the approval, the receipt and the handled message are signed with krypto's
+hybrid signature; the announcement and the support statement stay on the certificate's key (§4).
 
 This document says what nettls is meant to withstand, so the design can be judged and not only
 the code. It stands on nettls alone and on public sources (References).
@@ -32,10 +34,10 @@ format included; nettls owns the X.509/TLS domain and its other formats.
 | Ref | Asset | Examples |
 |---|---|---|
 | A1 | Traffic on the TLS channel | confidentiality and integrity of everything sent over it |
-| A2 | Private keys | the keys of the current, the previous and the next serving certificate; the Ed25519 seeds and the envelope recipient's key (X-Wing, or X25519 where the caller has chosen it), which the caller holds and hands in for a call |
+| A2 | Private keys | the keys of the current, the previous and the next serving certificate; the hybrid signing keys (ML-DSA-65 with Ed25519) and the envelope recipient's key (X-Wing, or X25519 where the caller has chosen it), which the caller holds and hands in for a call |
 | A3 | Rotation state | the announcer's own files (its key pairs, the previous-key file, the pending-rotation file), the announcement archive, and the peer state the caller stores |
 
-What nettls holds about a peer is public: a fingerprint, a certificate, or an Ed25519 public key
+What nettls holds about a peer is public: a fingerprint, a certificate, or a public signing key
 the caller hands in.
 
 ## 3. Who is on the other side
@@ -67,16 +69,24 @@ the caller hands in.
   is used only where the program has allowed it in its transport policy, typically a server
   that also answers browsers; a connection that ends on one has no protection against N1/N3,
   and that is the program's stated choice, not a fallback this crate makes.
-- **What remains open against N3: the ECDSA P-256 certificates and the rotation protocol's
-  signatures (ECDSA P-256 and Ed25519).** The private key of a certificate can be computed from
-  the certificate, which is public, and whoever has it can impersonate and sign announcements
-  for as long as that certificate is accepted. Forging a certificate gains nothing, because the
-  pin is the fingerprint of the whole certificate. The two-signature rule guards against a
-  stolen key, not against a CRQC: both keys it rests on can then be computed from the
-  certificates. This needs a CRQC while the certificate is still accepted, so it is an attack
-  on connections made then, not on traffic recorded earlier. krypto carries a hybrid
-  signature (ML-DSA-65 with Ed25519) from 0.10; the rotation protocol does not use it yet,
-  because moving to it changes the format of every signed message.
+- **Against N3 on the messages signed with keys the caller holds, the promise is the hybrid.**
+  The operator's approval, the receipt and the handled message are signed with krypto's hybrid
+  signature, ML-DSA-65 with Ed25519: forging one takes breaking both parts (krypto's
+  `spec/THREAT-MODEL.md` has the exact claim and its conditions). A CRQC cannot forge an
+  approval, and with it a generation 0, or an answer to an announcement. The keys are made
+  new: the rule krypto follows is that an Ed25519 key from before is not taken into a hybrid
+  key, and neither krypto nor nettls has a function that does it; neither can see what a
+  caller puts together itself.
+- **What remains open against N3: the ECDSA P-256 certificates, and the announcement and the
+  support statement, which are signed with the certificates' keys.** The private key of a
+  certificate can be computed from the certificate, which is public, and whoever has it can
+  impersonate and sign announcements for as long as that certificate is accepted. Forging a
+  certificate gains nothing, because the pin is the fingerprint of the whole certificate. The
+  two-signature rule guards against a stolen key, not against a CRQC: both keys it rests on can
+  then be computed from the certificates. This needs a CRQC while the certificate is still
+  accepted, so it is an attack on connections made then, not on traffic recorded earlier.
+  Closing it takes a post-quantum key in the certificate, or a signing key of its own for the
+  announcement; nettls has neither.
 - **Against N1/N3 on the sealed envelope, the promise is the hybrid too.** The envelope is
   krypto's HPKE envelope with X-Wing as its key encapsulation: ML-KEM-768 and X25519 combined,
   secure as long as either part holds, with AES-256-GCM for the content. An envelope recorded

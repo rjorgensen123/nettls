@@ -22,6 +22,8 @@ def material(name: str, days: int = 30) -> tuple[str, bytes, str, bytes]:
     return pem, m.anchor_pkcs8(), m.fingerprint_sha256(), der
 
 
-def ed25519_public(seed: bytes) -> bytes:
-    """The Ed25519 public key for a seed. Ed25519 is krypto's, in Rust too."""
-    return krypto_py.sign.ed25519_public(krypto_py.SecretBuf.from_vec(bytearray(seed)))
+def hybrid_public(signing_key: bytes) -> bytes:
+    """The ML-DSA-65 with Ed25519 public key (1984 bytes) for a hybrid private
+    key (64 bytes). The hybrid signature is krypto's, in Rust too."""
+    private = krypto_py.SecretBuf.from_vec(bytearray(signing_key))
+    return krypto_py.sign.mldsa65_ed25519_public(private)

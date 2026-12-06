@@ -36,8 +36,13 @@
 //! a bug in what is actually being tested.
 //!
 //! ```text
-//! cargo run --example ringnode -- <name> <port> <neighbour-port> <ed25519-seed-hex>
+//! cargo run --example ringnode -- <name> <port> <neighbour-port> <signing-key-hex>
 //! ```
+//!
+//! `<signing-key-hex>` is the node's ML-DSA-65 with Ed25519 private key, 64
+//! bytes as 128 hex characters; it signs the node's receipts and handled
+//! messages. A neighbour's public key, 1984 bytes, comes as hex in the
+//! `public_key` field of `approve` and `know_key`.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -54,9 +59,9 @@ use serde_json::{Value, json};
 
 /// Read and write timeout on every connection, outgoing and accepted.
 const IO_TIMEOUT: Duration = Duration::from_secs(20);
-/// Longest line read from the network; the identity reply, the largest, is about two KiB.
+/// Longest line read from the network; an `ack`, the largest, is about seven KiB.
 const MAX_NETWORK_LINE: usize = 64 * 1024;
-/// Longest line read from the control channel; `import`, the largest, is about five KiB with one peer.
+/// Longest line read from the control channel; `import`, the largest, is about nine KiB with one peer.
 const MAX_CONTROL_LINE: usize = 1024 * 1024;
 /// Connections handled at the same time; a marker holds one per hop it has passed through.
 const MAX_CONNECTIONS: usize = 128;
@@ -70,7 +75,8 @@ struct Node {
     /// The successor's name. Without it the marker path cannot pin, and it
     /// refuses to connect.
     neighbour_name: Mutex<Option<String>>,
-    seed: krypto::SecretBuf,
+    /// The node's hybrid private key, which signs its receipts and handled messages.
+    signing_key: krypto::SecretBuf,
     /// Our own material: (fingerprint, cert_pem, pkcs8).
     current: Mutex<(String, String, Arc<krypto::SecretBuf>)>,
     previous: Mutex<Option<(String, String, Arc<krypto::SecretBuf>)>>,
@@ -98,14 +104,14 @@ fn make_material(name: &str) -> (String, String, Arc<krypto::SecretBuf>) {
 }
 
 impl Node {
-    fn new(name: &str, port: u16, neighbour_port: u16, seed: Vec<u8>) -> Self {
+    fn new(name: &str, port: u16, neighbour_port: u16, signing_key: Vec<u8>) -> Self {
         let m = make_material(name);
         Self {
             name: name.to_string(),
             port,
             neighbour_port,
             neighbour_name: Mutex::new(None),
-            seed: krypto::SecretBuf::from_vec(seed).expect("seed"),
+            signing_key: krypto::SecretBuf::from_vec(signing_key).expect("signing key"),
             current: Mutex::new(m),
             previous: Mutex::new(None),
             pending: Mutex::new(None),
@@ -160,7 +166,7 @@ impl Node {
                 // A `Handled` comes in the receipt's place, with the same
                 // fields under its own `v` (0.12.0); a node that does not know
                 // it reads it as a receipt and refuses it by that `v`.
-                if m["receipt"]["v"] == nettls::canonical::ROTATE_HANDLED_V1 {
+                if m["receipt"]["v"] == nettls::canonical::ROTATE_HANDLED_V2 {
                     let handled = match serde_json::from_value::<HandledJson>(m["receipt"].clone())
                     {
                         Ok(j) => match Handled::from_json(&j) {
@@ -228,7 +234,7 @@ impl Node {
         // not a panic (as the Python node does).
         let Some(pk) = self.peer_keys.lock().unwrap().get(acker).cloned() else {
             return json!({"error": format!(
-                "{what} from unknown acker {acker:?} — no pinned Ed25519 key"
+                "{what} from unknown acker {acker:?} — no pinned key"
             )});
         };
         // A receipt only means something for an announcement we have
@@ -335,11 +341,11 @@ fn control(node: &Arc<Node>, m: &Value) -> Value {
             if let Err(e) = nettls::canonical::require_fingerprint(expected, "approve: «fp»") {
                 return json!({"error": e.to_string()});
             }
-            let key = match m["ed25519_pub"].as_str().map(nettls::signature::from_hex) {
+            let key = match m["public_key"].as_str().map(nettls::signature::from_hex) {
                 Some(Ok(k)) => k,
-                Some(Err(e)) => return json!({"error": format!("approve: «ed25519_pub»: {e}")}),
+                Some(Err(e)) => return json!({"error": format!("approve: «public_key»: {e}")}),
                 None => {
-                    return json!({"error": "approve: «ed25519_pub» is missing or not a string"});
+                    return json!({"error": "approve: «public_key» is missing or not a string"});
                 }
             };
             let reply = match node.talk(port, &json!({"op":"identity"}), None) {
@@ -388,15 +394,15 @@ fn control(node: &Arc<Node>, m: &Value) -> Value {
             json!({"ok": true})
         }
         "know_key" => {
-            // Only the pinned Ed25519 key — no trust in a certificate.
+            // Only the pinned key — no trust in a certificate.
             let Some(name) = m["name"].as_str() else {
                 return json!({"error": "know_key: «name» is missing or not a string"});
             };
-            let key = match m["ed25519_pub"].as_str().map(nettls::signature::from_hex) {
+            let key = match m["public_key"].as_str().map(nettls::signature::from_hex) {
                 Some(Ok(k)) => k,
-                Some(Err(e)) => return json!({"error": format!("know_key: «ed25519_pub»: {e}")}),
+                Some(Err(e)) => return json!({"error": format!("know_key: «public_key»: {e}")}),
                 None => {
-                    return json!({"error": "know_key: «ed25519_pub» is missing or not a string"});
+                    return json!({"error": "know_key: «public_key» is missing or not a string"});
                 }
             };
             node.peer_keys.lock().unwrap().insert(name.to_string(), key);
@@ -469,7 +475,13 @@ fn control(node: &Arc<Node>, m: &Value) -> Value {
                 Ok(r) => r,
                 Err(e) => return json!({"error": e.to_string()}),
             };
-            let ack = match Receipt::new(&node.name, name, k.new_fingerprint(), now, &node.seed) {
+            let ack = match Receipt::new(
+                &node.name,
+                name,
+                k.new_fingerprint(),
+                now,
+                &node.signing_key,
+            ) {
                 Ok(a) => a,
                 Err(e) => return json!({"error": format!("fetch_and_ack: {e}")}),
             };
@@ -489,17 +501,22 @@ fn control(node: &Arc<Node>, m: &Value) -> Value {
             }
             // An announcement handled before is acknowledged once more with a
             // `Handled` (0.12.0). A neighbour that does not know the message
-            // answers that it is an unknown message version, as an older node
-            // does, and that answer is let be.
+            // answers that it is an unknown message version, as the Python
+            // node does, and that answer is let be.
             let mut reply = json!({"ok": true, "acked_on": k.new_fingerprint()});
             if received == Received::Known {
-                let handled =
-                    match Handled::new(&node.name, name, k.new_fingerprint(), now, &node.seed)
-                        .and_then(|h| h.to_json())
-                    {
-                        Ok(j) => j,
-                        Err(e) => return json!({"error": format!("fetch_and_ack: {e}")}),
-                    };
+                let handled = match Handled::new(
+                    &node.name,
+                    name,
+                    k.new_fingerprint(),
+                    now,
+                    &node.signing_key,
+                )
+                .and_then(|h| h.to_json())
+                {
+                    Ok(j) => j,
+                    Err(e) => return json!({"error": format!("fetch_and_ack: {e}")}),
+                };
                 // The reply says what became of it: `accepted`, or `unknown`.
                 reply["handled"] = match node.talk(
                     port,

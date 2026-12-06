@@ -149,8 +149,8 @@ pub(crate) struct Approval {
 
 #[pymethods]
 impl Approval {
-    /// `ed25519_seed` goes straight into locked memory; the `bytes` stays as
-    /// Python keeps it.
+    /// `signing_key`, the hybrid private key (64 bytes), goes straight into
+    /// locked memory; the `bytes` stays as Python keeps it (0.12.0).
     #[staticmethod]
     fn new(
         peer: &str,
@@ -158,10 +158,10 @@ impl Approval {
         approved_by: &str,
         timestamp: i64,
         key_id: &str,
-        ed25519_seed: &[u8],
+        signing_key: &[u8],
     ) -> PyResult<Self> {
-        let seed = hold(ed25519_seed, "an Ed25519 seed")?;
-        ap::Approval::new(peer, fingerprint, approved_by, timestamp, key_id, &seed)
+        let key = hold(signing_key, "a signing key")?;
+        ap::Approval::new(peer, fingerprint, approved_by, timestamp, key_id, &key)
             .map(|inner| Self { inner })
             .map_err(err)
     }
@@ -171,7 +171,8 @@ impl Approval {
     }
 
     /// `expected_peer` is the peer the approval must be for (0.12.0).
-    /// `look_up_key(key_id)` gives the Ed25519 public key as `bytes`, or `None`.
+    /// `look_up_key(key_id)` gives the ML-DSA-65 with Ed25519 public key (1984
+    /// bytes) as `bytes`, or `None` (0.12.0).
     fn verify(&self, expected_peer: &str, look_up_key: &Bound<'_, PyAny>) -> PyResult<()> {
         with_lookup(look_up_key, |f| self.inner.verify(expected_peer, f))
     }
@@ -217,7 +218,8 @@ impl Approval {
 
 /// `nettls::approval::Context`: what it takes to verify a recognition.
 /// `peer` is the counterpart the caller expects (0.12.0). `keys(key_id)` gives
-/// the Ed25519 public key as `bytes`, or `None`.
+/// the ML-DSA-65 with Ed25519 public key (1984 bytes) as `bytes`, or `None`
+/// (0.12.0).
 #[pyclass(module = "nettls_py.approval", name = "Context")]
 pub(crate) struct Context {
     #[pyo3(get, set)]

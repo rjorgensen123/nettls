@@ -46,7 +46,7 @@ from pathlib import Path
 
 import pytest
 
-from support import ROOT, ed25519_public
+from support import ROOT, hybrid_public
 
 HERE = Path(__file__).resolve().parent
 
@@ -119,16 +119,17 @@ def _build_rust_node() -> None:
 class NodeProcess:
     """A node as a subprocess, controlled with JSON lines on stdin."""
 
-    def __init__(self, lang: str, name: str, port: int, neighbour_port: int, seed: bytes):
+    def __init__(self, lang: str, name: str, port: int, neighbour_port: int, signing_key: bytes):
         self.lang = lang
         self.name = name
         self.port = port
         self.neighbour_port = neighbour_port
-        self.seed = seed
-        # The Ed25519 seed survives a restart on purpose: it is the service's
-        # STABLE, operator-distributed identity (§6.6b). It is the certificate
-        # lineage that rotates, not the signing key.
-        self.pub = ed25519_public(seed)
+        self.signing_key = signing_key
+        # The signing key, ML-DSA-65 with Ed25519, survives a restart on
+        # purpose: it is the service's STABLE, operator-distributed identity
+        # (§6.6b). It is the certificate lineage that rotates, not the signing
+        # key.
+        self.pub = hybrid_public(signing_key)
         args = (
             [sys.executable, str(HERE / "ringnode.py")]
             if lang == "python"
@@ -140,7 +141,7 @@ class NodeProcess:
         if lang != "python":
             _build_rust_node()
         self.p = subprocess.Popen(
-            args + [name, str(port), str(neighbour_port), seed.hex()],
+            args + [name, str(port), str(neighbour_port), signing_key.hex()],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -216,7 +217,7 @@ def _build_ring(lang: list[str]) -> list[NodeProcess]:
     try:
         for i, (s, name) in enumerate(zip(lang, "abcdefghij")):
             nodes.append(
-                NodeProcess(s, name, ports[i], ports[(i + 1) % count], bytes([i + 1] * 32))
+                NodeProcess(s, name, ports[i], ports[(i + 1) % count], bytes([i + 1] * 64))
             )
         # Wait until all are listening.
         for nd in nodes:
@@ -257,13 +258,13 @@ def _approve_all(nodes: list[NodeProcess]) -> None:
             op="approve",
             name=neighbour.name,
             port=neighbour.port,
-            ed25519_pub=neighbour.pub.hex(),
+            public_key=neighbour.pub.hex(),
             fp=neighbour.start_fp,
         )
         # The predecessor: the one who PINS us, and who therefore must ack OUR
         # rotation. We must also be able to verify its receipt.
         predecessor = nodes[(i - 1) % len(nodes)]
-        nd.control(op="know_key", name=predecessor.name, ed25519_pub=predecessor.pub.hex())
+        nd.control(op="know_key", name=predecessor.name, public_key=predecessor.pub.hex())
         nd.control(op="require_ack_from", name=predecessor.name)
 
 
@@ -660,11 +661,11 @@ def test_approve_with_wrong_fingerprint_rust_refuses_python_pins():
 
         with pytest.raises(AssertionError, match="not the expected"):
             rust.control(op="approve", name=python.name, port=python.port,
-                         ed25519_pub=python.pub.hex(), fp=wrong)
+                         public_key=python.pub.hex(), fp=wrong)
         assert rust.control(op="status")["peers"] == {}
 
         reply = python.control(op="approve", name=rust.name, port=rust.port,
-                               ed25519_pub=rust.pub.hex(), fp=wrong)
+                               public_key=rust.pub.hex(), fp=wrong)
         assert reply["ok"] is True
     finally:
         for nd in nodes:
@@ -691,17 +692,17 @@ def test_approve_with_wrong_fingerprint_rust_refuses_python_pins():
 # ring where anyone could become anyone by restarting. The way out is that
 # **the operator pins anew** — exactly the same action as generation 0.
 #
-# The Ed25519 identity, by contrast, survives the restart. It is
+# The signing key, by contrast, survives the restart. It is
 # operator-distributed and stable; it is the certificate lineage that
 # rotates.
 
 
 def _restart(nodes: list[NodeProcess], i: int) -> NodeProcess:
-    """Kill node `i` and start it anew on the same port, with the same Ed25519 seed."""
+    """Kill node `i` and start it anew on the same port, with the same signing key."""
     old_node = nodes[i]
     old_node.kill()
     new_node = NodeProcess(
-        old_node.lang, old_node.name, old_node.port, old_node.neighbour_port, old_node.seed
+        old_node.lang, old_node.name, old_node.port, old_node.neighbour_port, old_node.signing_key
     )
     nodes[i] = new_node
     return new_node
@@ -724,13 +725,13 @@ def _pin_anew(nodes: list[NodeProcess], i: int) -> None:
     # The successor may have rotated since it started, so its fingerprint is
     # taken from `status`; the restarted node is still on its starting one.
     restarted.control(op="approve", name=successor.name, port=successor.port,
-                      ed25519_pub=successor.pub.hex(),
+                      public_key=successor.pub.hex(),
                       fp=successor.control(op="status")["fp"])
-    restarted.control(op="know_key", name=predecessor.name, ed25519_pub=predecessor.pub.hex())
+    restarted.control(op="know_key", name=predecessor.name, public_key=predecessor.pub.hex())
     restarted.control(op="require_ack_from", name=predecessor.name)
 
     predecessor.control(op="approve", name=restarted.name, port=restarted.port,
-                        ed25519_pub=restarted.pub.hex(), fp=restarted.start_fp)
+                        public_key=restarted.pub.hex(), fp=restarted.start_fp)
 
 
 @pytest.mark.slow

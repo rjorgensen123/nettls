@@ -78,8 +78,8 @@ fn prev_curr_der(k: &serde_json::Value) -> (Vec<u8>, Vec<u8>) {
     )
 }
 
-fn ed25519_pub(k: &serde_json::Value) -> Vec<u8> {
-    from_hex(baseline(k)["ed25519_pub"].as_str().unwrap()).expect("the baseline's Ed25519 key")
+fn public_key(k: &serde_json::Value) -> Vec<u8> {
+    from_hex(baseline(k)["public_key"].as_str().unwrap()).expect("the baseline's public key")
 }
 
 /// The counterpart every entry of `kind` is verified for: the baseline's own
@@ -115,7 +115,7 @@ fn try_receipt(k: &serde_json::Value, j: &serde_json::Value) -> Outcome {
     let Ok(obj) = Receipt::from_json(&receipt_json) else {
         return Outcome::RejectedAtParsing;
     };
-    let pk = ed25519_pub(k);
+    let pk = public_key(k);
     let fp = obj.new_fingerprint().to_string();
     let acker = expected_name(k, "receipt", "acker");
     match obj.verify(acker, &pk, &fp) {
@@ -131,7 +131,7 @@ fn try_approval(k: &serde_json::Value, j: &serde_json::Value) -> Outcome {
     let Ok(obj) = Approval::from_json(&approval_json) else {
         return Outcome::RejectedAtParsing;
     };
-    let pk = ed25519_pub(k);
+    let pk = public_key(k);
     let lookup = move |id: &str| {
         if id == "portal" {
             Some(pk.clone())
@@ -264,7 +264,7 @@ fn outgoing_names_are_rejected() {
         ("underscore", "gate_way"),
     ] {
         assert!(
-            nettls::canonical::approve_v1(name, VALID_FP, "operator", 1).is_err(),
+            nettls::canonical::approve_v2(name, VALID_FP, "operator", 1).is_err(),
             "{what}: should have been rejected as a peer name"
         );
     }
@@ -281,7 +281,7 @@ fn outgoing_fingerprints_are_rejected() {
         ("empty", String::new()),
     ] {
         assert!(
-            nettls::canonical::approve_v1("gateway", &fp, "operator", 1).is_err(),
+            nettls::canonical::approve_v2("gateway", &fp, "operator", 1).is_err(),
             "{what}: should have been rejected as a fingerprint"
         );
     }

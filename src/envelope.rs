@@ -196,7 +196,7 @@ impl RecipientKey {
         ))
     }
 
-    /// The public part — distributed as a file, same pattern as the Ed25519
+    /// The public part — distributed as a file, same pattern as the signing
     /// keys. It is the public key the pair was made or given with.
     pub fn public(&self) -> &[u8] {
         &self.public

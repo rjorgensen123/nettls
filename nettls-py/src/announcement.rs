@@ -321,18 +321,18 @@ pub(crate) struct Receipt {
 
 #[pymethods]
 impl Receipt {
-    /// `ed25519_seed` goes straight into locked memory; the `bytes` stays as
-    /// Python keeps it.
+    /// `signing_key`, the hybrid private key (64 bytes), goes straight into
+    /// locked memory; the `bytes` stays as Python keeps it (0.12.0).
     #[staticmethod]
     fn new(
         acker: &str,
         announcer: &str,
         new_fp: &str,
         sent_at: i64,
-        ed25519_seed: &[u8],
+        signing_key: &[u8],
     ) -> PyResult<Self> {
-        let seed = hold(ed25519_seed, "an Ed25519 seed")?;
-        a::Receipt::new(acker, announcer, new_fp, sent_at, &seed)
+        let key = hold(signing_key, "a signing key")?;
+        a::Receipt::new(acker, announcer, new_fp, sent_at, &key)
             .map(|inner| Self { inner })
             .map_err(err)
     }
@@ -487,18 +487,18 @@ pub(crate) struct Handled {
 
 #[pymethods]
 impl Handled {
-    /// `ed25519_seed` goes straight into locked memory; the `bytes` stays as
-    /// Python keeps it.
+    /// `signing_key`, the hybrid private key (64 bytes), goes straight into
+    /// locked memory; the `bytes` stays as Python keeps it (0.12.0).
     #[staticmethod]
     fn new(
         acker: &str,
         announcer: &str,
         new_fp: &str,
         sent_at: i64,
-        ed25519_seed: &[u8],
+        signing_key: &[u8],
     ) -> PyResult<Self> {
-        let seed = hold(ed25519_seed, "an Ed25519 seed")?;
-        a::Handled::new(acker, announcer, new_fp, sent_at, &seed)
+        let key = hold(signing_key, "a signing key")?;
+        a::Handled::new(acker, announcer, new_fp, sent_at, &key)
             .map(|inner| Self { inner })
             .map_err(err)
     }

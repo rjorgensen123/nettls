@@ -860,23 +860,20 @@ fn announcer_in(
     .unwrap()
 }
 
-/// The Ed25519 seed the peers in these tests sign with.
-const PEER_SEED: [u8; 32] = [7; 32];
+/// The hybrid private key the peers in these tests sign with.
+const PEER_SIGNING_KEY: [u8; 64] = [7; 64];
 
 /// A receipt from `peer` for `a`'s pending announcement, and the key pinned for
 /// `peer` that it verifies against.
-// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
-#[allow(deprecated)]
 fn receipt_for(a: &nettls::announcer::Announcer, peer: &str) -> (Receipt, Vec<u8>) {
     let k = a.pending().unwrap().expect("an announcement is pending");
-    let seed = krypto::SecretBuf::from_vec(PEER_SEED.to_vec()).expect("mlock");
-    let key = krypto::sign::ed25519_public(&seed).unwrap().to_vec();
-    let receipt = Receipt::new(peer, k.announcer(), k.new_fingerprint(), 100, &seed).unwrap();
+    let signing_key = krypto::SecretBuf::from_vec(PEER_SIGNING_KEY.to_vec()).expect("mlock");
+    let key = krypto::sign::mldsa65_ed25519_public(&signing_key).unwrap();
+    let receipt =
+        Receipt::new(peer, k.announcer(), k.new_fingerprint(), 100, &signing_key).unwrap();
     (receipt, key)
 }
 
-// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
-#[allow(deprecated)]
 #[test]
 fn an_acknowledgement_is_verified_before_the_name_is_struck() {
     // 0.12.0: `acked` and `acked_handled` take the message and verify it. A
@@ -889,9 +886,10 @@ fn an_acknowledgement_is_verified_before_the_name_is_struck() {
     let k = a.prepare(100).unwrap();
     let fp = k.new_fingerprint();
     let (valid, key) = receipt_for(&a, "service");
-    let seed = krypto::SecretBuf::from_vec(PEER_SEED.to_vec()).unwrap();
+    let signing_key = krypto::SecretBuf::from_vec(PEER_SIGNING_KEY.to_vec()).unwrap();
     let other_key =
-        krypto::sign::ed25519_public(&krypto::SecretBuf::from_vec(vec![9; 32]).unwrap()).unwrap();
+        krypto::sign::mldsa65_ed25519_public(&krypto::SecretBuf::from_vec(vec![9; 64]).unwrap())
+            .unwrap();
     let other_fp = "bb".repeat(32);
     let promise = dir.join(nettls::announcer::PENDING_FILE);
     let waiting = || a.status(0, 0).unwrap().waiting_for;
@@ -906,19 +904,19 @@ fn an_acknowledgement_is_verified_before_the_name_is_struck() {
         ),
         (
             "service",
-            Receipt::new("service", "gateway", &other_fp, 100, &seed).unwrap(),
+            Receipt::new("service", "gateway", &other_fp, 100, &signing_key).unwrap(),
             key.as_slice(),
             "a different rotation",
         ),
         (
             "service",
-            Receipt::new("service", "portal", fp, 100, &seed).unwrap(),
+            Receipt::new("service", "portal", fp, 100, &signing_key).unwrap(),
             key.as_slice(),
             "for another announcer",
         ),
         (
             "stranger",
-            Receipt::new("stranger", "gateway", fp, 100, &seed).unwrap(),
+            Receipt::new("stranger", "gateway", fp, 100, &signing_key).unwrap(),
             key.as_slice(),
             "not one of the peers",
         ),
@@ -932,7 +930,7 @@ fn an_acknowledgement_is_verified_before_the_name_is_struck() {
     }
 
     // A handled message is verified the same way.
-    let handled = Handled::new("service", "gateway", fp, 100, &seed).unwrap();
+    let handled = Handled::new("service", "gateway", fp, 100, &signing_key).unwrap();
     let err = a
         .acked_handled("service", &handled, &other_key)
         .unwrap_err();
@@ -970,8 +968,9 @@ fn a_handled_message_alone_lets_the_switch_happen() {
     let a = announcer_in(&dir, &c0, &resolver);
     let k = a.prepare(100).unwrap();
     let (_lost, key) = receipt_for(&a, "service");
-    let seed = krypto::SecretBuf::from_vec(PEER_SEED.to_vec()).unwrap();
-    let handled = Handled::new("service", "gateway", k.new_fingerprint(), 100, &seed).unwrap();
+    let signing_key = krypto::SecretBuf::from_vec(PEER_SIGNING_KEY.to_vec()).unwrap();
+    let handled =
+        Handled::new("service", "gateway", k.new_fingerprint(), 100, &signing_key).unwrap();
 
     a.acked_handled("service", &handled, &key).unwrap();
     assert!(a.roll_if_ready(200).unwrap().is_some());
@@ -1384,8 +1383,6 @@ fn empty_dir(name: &str) -> std::path::PathBuf {
     dir
 }
 
-// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
-#[allow(deprecated)]
 #[test]
 fn a_name_outside_the_component_rule_is_refused_before_it_is_compared_or_shown() {
     // 0.12.0: the names the program gives are checked first; `Announcer::new`
@@ -1423,13 +1420,14 @@ fn a_name_outside_the_component_rule_is_refused_before_it_is_compared_or_shown()
     );
     let _ = std::fs::remove_dir_all(&empty);
 
-    let seed = krypto::SecretBuf::from_vec(PEER_SEED.to_vec()).unwrap();
-    let key = krypto::sign::ed25519_public(&seed).unwrap().to_vec();
+    let signing_key = krypto::SecretBuf::from_vec(PEER_SIGNING_KEY.to_vec()).unwrap();
+    let key = krypto::sign::mldsa65_ed25519_public(&signing_key).unwrap();
     let der0 = c0.material.cert_chain()[0].as_ref().to_vec();
     let k = Announcement::new("gateway", None, (&c0.fp, &c0.pkcs8), &c1.pem, 100).unwrap();
-    let receipt = Receipt::new("service", "gateway", &c1.fp, 100, &seed).unwrap();
-    let handled = Handled::new("service", "gateway", &c1.fp, 100, &seed).unwrap();
-    let approval = Approval::new("gateway", &c0.fp, "operator", 100, "portal", &seed).unwrap();
+    let receipt = Receipt::new("service", "gateway", &c1.fp, 100, &signing_key).unwrap();
+    let handled = Handled::new("service", "gateway", &c1.fp, 100, &signing_key).unwrap();
+    let approval =
+        Approval::new("gateway", &c0.fp, "operator", 100, "portal", &signing_key).unwrap();
     let keys = |id: &str| (id == "portal").then(|| key.clone());
     let algs = [krypto::Alg::Aes256Gcm];
     let statement = SupportStatement::signed("gateway", &algs, 1, &c0.pkcs8).unwrap();
@@ -1475,8 +1473,6 @@ fn a_name_outside_the_component_rule_is_refused_before_it_is_compared_or_shown()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
-#[allow(deprecated)]
 #[test]
 fn a_fingerprint_outside_the_rule_is_refused_before_it_is_compared_or_shown() {
     // 0.12.0: 64 lowercase hex characters, by `require_fingerprint`;
@@ -1514,10 +1510,10 @@ fn a_fingerprint_outside_the_rule_is_refused_before_it_is_compared_or_shown() {
     }
     let _ = std::fs::remove_dir_all(&empty);
 
-    let seed = krypto::SecretBuf::from_vec(PEER_SEED.to_vec()).unwrap();
-    let key = krypto::sign::ed25519_public(&seed).unwrap().to_vec();
-    let receipt = Receipt::new("service", "gateway", &c1.fp, 100, &seed).unwrap();
-    let handled = Handled::new("service", "gateway", &c1.fp, 100, &seed).unwrap();
+    let signing_key = krypto::SecretBuf::from_vec(PEER_SIGNING_KEY.to_vec()).unwrap();
+    let key = krypto::sign::mldsa65_ed25519_public(&signing_key).unwrap();
+    let receipt = Receipt::new("service", "gateway", &c1.fp, 100, &signing_key).unwrap();
+    let handled = Handled::new("service", "gateway", &c1.fp, 100, &signing_key).unwrap();
     refused_unshown(
         "Receipt::verify",
         receipt.verify("service", &key, &bad),

@@ -5,24 +5,44 @@
 //!
 //! | Type | Key | Used for |
 //! |---|---|---|
-//! | **ECDSA P-256** | the certificate's key | the announcement (§6.5) — two signatures, from `prev` and `curr` |
-//! | **Ed25519** | the service's signing key | the receipt (§6.6b), the operator approval (§6.4), the pair rotation (§8.5b) |
+//! | **ECDSA P-256** | the certificate's key | the announcement (§6.5) — two signatures, from `prev` and `curr` — and the support statement |
+//! | **ML-DSA-65 with Ed25519**, krypto's hybrid *(0.12.0)* | the service's signing key, which the caller holds | the receipt (§6.6b), the handled message, the operator approval (§6.4) |
 //!
 //! The reason there are two and not one: the certificate lineage **rotates**,
 //! and that rotation is exactly what the two signatures on the announcement
-//! protect. The Ed25519 keys, by contrast, are stable, operator-distributed
+//! protect. The service keys, by contrast, are stable, operator-distributed
 //! identities the peer already pins — and a receipt moves no identity, so it
 //! needs authenticity, not continuity.
 //!
+//! The hybrid signature holds as long as either of its halves does: ML-DSA-65
+//! is designed to stand against a quantum computer, and Ed25519 still holds
+//! against anyone without one. ECDSA P-256 does not hold against a quantum
+//! computer. The announcement and the support statement are signed with it,
+//! with the certificate's key; the TLS handshake is signed with the
+//! certificate's key, which is ECDSA P-256 for the certificates nettls makes
+//! *(0.12.0)*.
+//!
 //! ## The primitives are `krypto`'s
 //!
-//! Since krypto 0.5 the actual cryptography lives in `krypto::sign` (Ed25519,
-//! deterministic ECDSA P-256 — bit-compatible with what this crate produced
-//! via `ring`) and `krypto::hex`. §8d.1 added them precisely so no consumer
-//! carries its own signature layer — this crate was the consumer in question.
-//! What remains here is the **TLS end** of the §6 domain: getting the P-256
-//! key out of an X.509 certificate, and the §6 field rules. X.509 stays with
-//! nettls by the boundary agreed with `krypto`.
+//! Since krypto 0.5 the actual cryptography lives in `krypto::sign`
+//! (deterministic ECDSA P-256 — bit-compatible with what this crate produced
+//! via `ring` — and the hybrid ML-DSA-65 with Ed25519) and
+//! `krypto::hex`. §8d.1 added them precisely so no consumer carries its own
+//! signature layer — this crate was the consumer in question. What remains
+//! here is the **TLS end** of the §6 domain: getting the P-256 key out of an
+//! X.509 certificate, and the §6 field rules. X.509 stays with nettls by the
+//! boundary agreed with `krypto`.
+//!
+//! ## The hybrid signature's sizes and stack *(0.12.0)*
+//!
+//! A private key is 64 bytes, a public key 1984 bytes and a signature 3373
+//! bytes, 6746 characters of hex in a message. The context of each signature
+//! is the message's first canonical line, its version tag. krypto states that
+//! signing, making a key pair and giving the public key of a private key run
+//! on a thread with a stack of 320 KiB in an optimised build and 576 KiB in a
+//! debug build, as it measured them on x86-64 Linux. A thread with less may
+//! overflow its stack, which ends the process and is not an error nettls can
+//! return.
 //!
 //! ## Serialization: **hex**, always
 //!
@@ -33,10 +53,15 @@
 
 use crate::error::TlsError;
 
-/// The longest signature a message read from JSON may carry, in hex: 144
-/// characters, the 72 bytes of the longest DER-encoded ECDSA P-256 signature.
-/// An Ed25519 signature, 64 bytes, fits under it *(0.12.0)*.
+/// The longest ECDSA P-256 signature a message read from JSON may carry, in
+/// hex: 144 characters, the 72 bytes of the longest DER-encoded signature
+/// *(0.12.0)*. The announcement and the support statement carry such
+/// signatures.
 const MAX_SIGNATURE_HEX_LEN: usize = 144;
+
+/// The length of a hybrid signature in hex: 6746 characters, the 3373 bytes of
+/// an ML-DSA-65 with Ed25519 signature *(0.12.0)*.
+const HYBRID_SIGNATURE_HEX_LEN: usize = 2 * krypto::sign::MLDSA65_ED25519_SIG_LEN;
 
 /// Hex → bytes for a §6 message field (a signature or a key).
 ///
@@ -59,10 +84,10 @@ pub fn from_hex(s: &str) -> Result<Vec<u8>, TlsError> {
     })
 }
 
-/// [`from_hex`] for the signature field `field` of a message read from JSON.
-/// A text over [`MAX_SIGNATURE_HEX_LEN`] bytes is [`TlsError::Proof`], refused
-/// before it is decoded *(0.12.0)*. Every signature field nettls reads from a
-/// message is decoded here.
+/// [`from_hex`] for the ECDSA P-256 signature field `field` of a message read
+/// from JSON. A text over [`MAX_SIGNATURE_HEX_LEN`] bytes is
+/// [`TlsError::Proof`], refused before it is decoded *(0.12.0)*. Every P-256
+/// signature field nettls reads from a message is decoded here.
 pub(crate) fn signature_from_hex(s: &str, field: &str) -> Result<Vec<u8>, TlsError> {
     if s.len() > MAX_SIGNATURE_HEX_LEN {
         return Err(TlsError::Proof(format!(
@@ -72,6 +97,85 @@ pub(crate) fn signature_from_hex(s: &str, field: &str) -> Result<Vec<u8>, TlsErr
         )));
     }
     from_hex(s)
+}
+
+/// [`from_hex`] for the hybrid signature field `field` of a message read from
+/// JSON *(0.12.0)*. A text that is not exactly [`HYBRID_SIGNATURE_HEX_LEN`]
+/// bytes is [`TlsError::Proof`], refused before it is decoded; one that is not
+/// lowercase hex is [`TlsError::Proof`] from [`from_hex`]. Every hybrid
+/// signature field nettls reads from a message is decoded here.
+///
+/// The error gives the length of an ASCII text in characters, which is its
+/// length in bytes. For a text with other characters it gives no length, only
+/// that the text holds characters that are not hex.
+pub(crate) fn hybrid_signature_from_hex(s: &str, field: &str) -> Result<Vec<u8>, TlsError> {
+    if s.len() != HYBRID_SIGNATURE_HEX_LEN {
+        let sig_len = krypto::sign::MLDSA65_ED25519_SIG_LEN;
+        let found = if s.is_ascii() {
+            format!("{field} is {} characters", s.len())
+        } else {
+            format!("{field} holds characters that are not hex")
+        };
+        return Err(TlsError::Proof(format!(
+            "{found}, but an ML-DSA-65 with Ed25519 signature is \
+             {HYBRID_SIGNATURE_HEX_LEN} characters of hex ({sig_len} bytes); it was not decoded"
+        )));
+    }
+    from_hex(s)
+}
+
+// --------------------------------------------------------------------------- //
+// ML-DSA-65 with Ed25519 — the keys the caller holds
+// --------------------------------------------------------------------------- //
+
+/// Signs `message` with the hybrid private key `signing_key` under `context`,
+/// the message's version tag *(0.12.0)*. Any failure is [`TlsError::Sign`]
+/// with krypto's reason: a key that is not 64 bytes, which krypto names with
+/// both lengths, or a random source or signing step that fails.
+pub(crate) fn sign_hybrid(
+    signing_key: &krypto::SecretBuf,
+    context: &str,
+    message: &[u8],
+) -> Result<Vec<u8>, TlsError> {
+    krypto::sign::mldsa65_ed25519_sign(signing_key, context.as_bytes(), message)
+        .map_err(|e| TlsError::Sign(format!("ML-DSA-65 with Ed25519 signing failed: {e}")))
+}
+
+/// Verifies the hybrid `signature` over `message` under `context` against
+/// `public_key`, the key the caller pinned or looked up, named `what` in an
+/// error *(0.12.0)*.
+///
+/// A key that is not 1984 bytes is [`TlsError::Params`], refused before
+/// krypto is called, and so is a key of 1984 bytes whose Ed25519 half krypto
+/// refuses: the key is the caller's. A signature that does not hold is
+/// [`TlsError::ProofInvalid`]. The signature's length was checked where the
+/// message was read or made.
+pub(crate) fn verify_hybrid(
+    public_key: &[u8],
+    what: &str,
+    context: &str,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), TlsError> {
+    let expected = krypto::sign::MLDSA65_ED25519_PUBLIC_LEN;
+    if public_key.len() != expected {
+        return Err(TlsError::Params(format!(
+            "{what} is {} bytes, but an ML-DSA-65 with Ed25519 public key is {expected} bytes",
+            public_key.len()
+        )));
+    }
+    krypto::sign::mldsa65_ed25519_verify(public_key, context.as_bytes(), message, signature)
+        .map_err(|e| match e {
+            krypto::Error::Auth => {
+                TlsError::ProofInvalid("the ML-DSA-65 with Ed25519 signature does not hold".into())
+            }
+            krypto::Error::Format(_) => TlsError::Params(format!(
+                "{what} is not a usable ML-DSA-65 with Ed25519 public key: {e}"
+            )),
+            other => TlsError::ProofInvalid(format!(
+                "the ML-DSA-65 with Ed25519 signature could not be verified: {other}"
+            )),
+        })
 }
 
 // --------------------------------------------------------------------------- //
@@ -141,7 +245,8 @@ pub fn p256_public_key(cert_der: &[u8]) -> Result<Vec<u8>, TlsError> {
 /// The key is read with [`p256_public_key`], so the certificate must be
 /// exactly one certificate with a P-256 key *(0.12.0)*, of at most 1 MiB
 /// *(0.12.0)*.
-// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+// krypto marks its ECDSA P-256 functions as deprecated; the announcement and the support statement
+// are signed with the certificate's ECDSA P-256 key, and krypto has no other function for that.
 #[allow(deprecated)]
 pub fn verify_p256(cert_der: &[u8], message: &[u8], signature: &[u8]) -> Result<(), TlsError> {
     let key = p256_public_key(cert_der)?;
@@ -165,7 +270,8 @@ pub fn verify_p256(cert_der: &[u8], message: &[u8], signature: &[u8]) -> Result<
 ///
 /// **0.12.0:** a failure is [`TlsError::Sign`] with krypto's reason, which
 /// names the key or the message, whichever krypto refused.
-// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
+// krypto marks its ECDSA P-256 functions as deprecated; the announcement and the support statement
+// are signed with the certificate's ECDSA P-256 key, and krypto has no other function for that.
 #[allow(deprecated)]
 pub fn sign_p256(pkcs8: &krypto::SecretBuf, message: &[u8]) -> Result<Vec<u8>, TlsError> {
     krypto::sign::ecdsa_p256_sign(pkcs8, message)
@@ -245,20 +351,5 @@ mod tests {
         let last = sig.len() - 1;
         sig[last] ^= 0x01;
         assert!(verify_p256(&der, b"hey", &sig).is_err());
-    }
-
-    // --- the two types must not be confusable ------------------------------- //
-
-    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
-    #[allow(deprecated)]
-    #[test]
-    fn an_ed25519_signature_does_not_hold_as_p256() {
-        let (der, _) = cert_and_pkcs8();
-        let seed = krypto::SecretBuf::from_vec(vec![7u8; 32]).unwrap();
-        let sig = krypto::sign::ed25519_sign(&seed, b"hey").unwrap();
-        assert!(
-            verify_p256(&der, b"hey", &sig).is_err(),
-            "the signature types must not be confusable"
-        );
     }
 }

@@ -161,13 +161,33 @@ sock = socket.create_connection((host, port), timeout=30)
 with Stream.connect(sock, nettls.unverified_client_config(), "localhost") as tls:
     der = tls.peer_certificate()
 print(nettls.cert_fingerprint_sha256(der))   # compare with the peer's own startup log
-
-# Once the operator has approved that fingerprint:
-trust = Trust.from_approval(Generation.from_der(der))
 ```
 
 That connection is for looking, never for transferring: no secrets, no changes, nothing that
 carries data. The contract in API.md says exactly what is allowed.
+
+The operator's yes reaches the program as an `Approval`: the operator's surface signs the peer's
+name and the fingerprint it approved with its own key, `key_id` `"portal"` (or `"op:<name>"` for
+an operator's own key). `Trust.from_approval` takes the certificate, not the approval, so the
+program ties the two itself: it verifies the approval against the public key it pins for that
+`key_id`, checks that the approval names the certificate it fetched, and only then builds the
+trust:
+
+```python
+from nettls_py.approval import Approval, ApprovalJson
+
+# On the operator's surface, with its 64-byte private key:
+generation = Generation.from_der(der)
+approval = Approval.new("gw", generation.fingerprint(), "operator", now, "portal", portal_key)
+approval_text = approval.to_json().dumps()
+
+# In the program that is to trust "gw", with the 1984-byte key it pins for "portal":
+approval = Approval.from_json(ApprovalJson.loads(approval_text))
+approval.verify("gw", lambda key_id: portal_public if key_id == "portal" else None)
+if approval.fingerprint() != generation.fingerprint():
+    raise ValueError("the approval names another certificate")
+trust = Trust.from_approval(generation)
+```
 
 ## Mode 2: rotation — [Usage: step 5](Usage.md#step-5--if-you-chose-mode-2)
 
@@ -177,7 +197,8 @@ and promotes `next` by itself once a handshake proves the key (§6.7):
 ```python
 from nettls_py.generations import Generation, Trust
 
-trust = Trust.from_approval(Generation.from_pem(approved_cert_pem))   # generation 0
+trust = Trust.from_approval(Generation.from_pem(approved_cert_pem))   # generation 0, once the
+                                       # approval verifies and names it (Enrollment, above)
 trust.receive(announcement, "gw")      # the peer's announcement, verified as from "gw" (0.12.0),
                                        # stored as `next`
 with Stream.connect(sock, trust.client_config(), "localhost") as tls:
@@ -189,9 +210,36 @@ state = trust.state()                  # previous, current and next, to store an
 another *(0.12.0)*. It verifies the announcement first, also when it names the `next` already
 stored, and answers `Received.Stored` or `Received.Known` *(0.12.0)*. Acknowledge every time: on
 `Stored`, send a `Receipt`; on `Known`, send the `Receipt` first, unchanged, and then a `Handled`,
-made the same way, with `Handled.new(acker, announcer, new_fp, sent_at, ed25519_seed)`. A peer on
-an older nettls accepts the receipt and refuses the `Handled` with "unknown message version",
-changing nothing: that is why the receipt goes first *(0.12.0)*.
+made the same way, with `Handled.new(acker, announcer, new_fp, sent_at, signing_key)`. The one who
+announces counts a verified `Handled` as a receipt, and once the peer is struck, another valid
+acknowledgement from it changes nothing *(0.12.0)*. A peer on a nettls from before the hybrid
+signature refuses both by their version.
+
+The receipt, the `Handled` and the operator's `Approval` are signed with the signer's ML-DSA-65
+with Ed25519 key, krypto's hybrid signature *(0.12.0)*. The caller makes the key with krypto and
+keeps it; nettls takes the 64-byte private key as `bytes`, and the peer pins the 1984-byte public
+key:
+
+```python
+from krypto_py import sign
+from nettls_py.announcement import Receipt
+
+private, public = sign.mldsa65_ed25519_keypair()   # keep private; hand public to the peers
+signing_key = private.expose(lambda b: b)            # the 64 bytes `Receipt.new` takes
+receipt = Receipt.new("peer", "gw", new_fp, now, signing_key)
+receipt.verify("peer", public, new_fp)                # what the announcer's side does
+```
+
+A private key of another length raises `SignError`; a public key that is not 1984 bytes raises
+`ParamsError`; a signature that does not hold raises `ProofInvalidError`; and a `sig` read with
+`from_json` that is not exactly 6746 lowercase hex characters raises `ProofError`. A message in the
+form before the hybrid signature (`nettls-approve/v1`, `nettls-rotate-ack/v2`,
+`nettls-rotate-handled/v1`) raises `ProofError` as an unknown message version. krypto states that
+signing runs on a thread with a stack of 320 KiB in an optimised build and 576 KiB in a debug
+build, as it measured them on x86-64 Linux; a Python thread whose stack is too small, as one set
+with `threading.stack_size` can be, ends the interpreter. The announcement and the support
+statement are signed with ECDSA P-256, with the certificate's key, and the TLS handshake with the
+certificate's key, which is ECDSA P-256 for the certificates nettls makes.
 
 **The side that rotates** binds a `RotatingResolver` once and lets the `Announcer` drive it. The
 announcer keeps its own keys on disk, locked with the password, and picks up where it was after a
@@ -226,9 +274,8 @@ process that runs it *(0.12.0)*.
 
 The rhythm is yours, as in Rust: nothing happens unless you call it. `announcer.acked` verifies the
 receipt before it strikes the peer *(0.12.0)*: it must be to this announcer, from `"peer"`, which
-must be one of the peers, signed with that peer's pinned Ed25519 key, which comes from krypto, as
-in Rust — `krypto_py.sign` in Python, where each Ed25519 call gives a `DeprecationWarning` —
-and for the fingerprint announced. A refused receipt raises
+must be one of the peers, signed with the key pinned for that peer, an ML-DSA-65 with Ed25519
+public key from `krypto_py.sign` *(0.12.0)*, and for the fingerprint announced. A refused receipt raises
 `ProofInvalidError` and changes nothing, while a `peer` that is not a component name, or a
 fingerprint given to `Schedule.acked` that is not 64 lowercase hex characters, raises `ParamsError`
 *(0.12.0)*. A `Handled` from the peer counts as a receipt:
@@ -277,12 +324,22 @@ sealed = envelope.seal(public, b"only the recipient may see")
 assert envelope.open(key, sealed) == b"only the recipient may see"
 ```
 
-The key is X-Wing by default. An existing X25519 key is used only by choice, with
-`envelope.RecipientKey.from_bytes_with(private, public, Kem.X25519)` and
-`envelope.seal_with(public, plaintext, Kem.X25519)`, where `Kem` is `nettls_py.Kem` and the
-public key is what `krypto_py.exchange.x25519_public` gives for the private key (taken as a
-`krypto_py.SecretBuf`). Such an envelope has no protection against a quantum computer
-*(0.12.0)*.
+The key is X-Wing by default. `RecipientKey.generate()` keeps the private key inside the key,
+which gives no way to read it. A key that must outlive the process is made with
+`krypto_py.hpke.hpke_kem_keypair()`, which gives the 32-byte private key as a `krypto_py.SecretBuf`
+and the 1216-byte public key as `bytes`: the program stores the private key's bytes (`expose`
+gives them) and the public key, and hands both to `envelope.RecipientKey.from_bytes(private,
+public)` as `bytes` when it starts.
+
+An existing X25519 key is used only by choice. `envelope.RecipientKey.from_bytes_with(private,
+public, Kem.X25519)` takes the 32 private bytes as `bytes`, and a `SecretBuf` raises `TypeError`;
+the public key is what `krypto_py.exchange.x25519_public` gives when handed the private key as a
+`krypto_py.SecretBuf`. `envelope.seal_with(public, plaintext, Kem.X25519)` seals to it; `Kem` is
+`nettls_py.Kem`. Such an envelope has no protection against a quantum computer *(0.12.0)*.
+
+krypto states that the HPKE operations run on a thread with a stack of 96 KiB in an optimised
+build and 192 KiB in a debug build. A thread with less may overflow its stack, which ends the
+process and is not an error nettls can return.
 
 What comes back is `bytes` Python holds, neither locked nor wiped; the keys stay in nettls's
 locked memory. See [what differs](API.md#what-is-guaranteed-and-where-python-differs).

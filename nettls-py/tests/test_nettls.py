@@ -6,8 +6,10 @@ Python gets it: the vectors come out byte for byte, the messages sign and verify
 the state machines answer the same, and every failure is the exception for its
 `TlsError` variant.
 
-The vectors in `testvectors/canonical.json` are normative. The Ed25519
-signatures in them are made with krypto, as `tests/testvectors.rs` does.
+The vectors in `testvectors/canonical.json` are normative. The hybrid
+signatures in them, ML-DSA-65 with Ed25519, are made with krypto, as
+`tests/testvectors.rs` does, and are verified, not compared: the ML-DSA half is
+randomized.
 """
 
 from __future__ import annotations
@@ -20,14 +22,14 @@ import sys
 import krypto_py
 import nettls_py as nettls
 import pytest
-from support import ROOT, TESTVECTORS, ed25519_public, material
+from support import ROOT, TESTVECTORS, hybrid_public, material
 
 from nettls_py import canonical as c
 
 VECTORS = json.loads((TESTVECTORS / "canonical.json").read_text())
 
-# The same seed the Rust side uses for the vectors.
-SEED = bytes(range(1, 33))
+# The hybrid private key the Rust side signs the vectors with.
+SIGNING_KEY = bytes(range(1, 65))
 
 FP_A = "aa00112233445566778899aabbccddeeff00112233445566778899aabbccddee"
 FP_B = "bb00112233445566778899aabbccddeeff00112233445566778899aabbccddee"
@@ -37,15 +39,15 @@ FP_C = "cc00112233445566778899aabbccddeeff00112233445566778899aabbccddee"
 def build_vectors() -> dict[str, bytes]:
     """The same set as `tests/testvectors.rs`, built from Python."""
     return {
-        "approve-01-plain": c.approve_v1("gateway", FP_A, "operator", 1_700_000_000),
-        "approve-02-non-ascii": c.approve_v1("gateway", FP_A, "bjørn-øyvind", 1_700_000_000),
-        "approve-03-time-zero": c.approve_v1("service", FP_B, "a", 0),
-        "approve-04-time-negative": c.approve_v1("service", FP_B, "a", -1),
-        "approve-05-max-lengths": c.approve_v1("p" * 32, FP_C, "u" * 64, 1),
+        "approve-01-plain": c.approve_v2("gateway", FP_A, "operator", 1_700_000_000),
+        "approve-02-non-ascii": c.approve_v2("gateway", FP_A, "bjørn-øyvind", 1_700_000_000),
+        "approve-03-time-zero": c.approve_v2("service", FP_B, "a", 0),
+        "approve-04-time-negative": c.approve_v2("service", FP_B, "a", -1),
+        "approve-05-max-lengths": c.approve_v2("p" * 32, FP_C, "u" * 64, 1),
         "rotate-01-double-signed": c.rotate_v2("gateway", FP_A, FP_B, FP_C, 1_700_000_000),
         "rotate-02-bootstrap": c.rotate_v2("gateway", None, FP_B, FP_C, 1_700_000_000),
-        "ack-01-plain": c.rotate_ack_v2("service", "gateway", FP_C, 1_700_000_000),
-        "handled-01-plain": c.rotate_handled_v1("service", "gateway", FP_C, 1_700_000_000),
+        "ack-01-plain": c.rotate_ack_v3("service", "gateway", FP_C, 1_700_000_000),
+        "handled-01-plain": c.rotate_handled_v2("service", "gateway", FP_C, 1_700_000_000),
         "pairsecret-01-plain": c.pairsecret_v1("service", "gateway", FP_A, FP_B, 1_700_000_000),
         "algsupport-01-python-bridge": c.algsupport_v1("service", "aes256gcm", 1_700_000_000),
     }
@@ -69,12 +71,28 @@ def test_no_vector_is_missing():
     assert set(VECTORS) == set(build_vectors())
 
 
-def test_approval_and_receipt_sign_as_the_vectors():
-    # nettls's own signing, not krypto's directly: the same bytes come out.
-    g = nettls.approval.Approval.new("gateway", FP_A, "operator", 1_700_000_000, "portal", SEED)
-    assert g.to_json().sig == VECTORS["approve-01-plain"]["ed25519_sig_hex"]
-    r = nettls.announcement.Receipt.new("service", "gateway", FP_C, 1_700_000_000, SEED)
-    assert r.to_json().sig == VECTORS["ack-01-plain"]["ed25519_sig_hex"]
+def test_the_vector_signatures_verify_and_nettls_signs_as_they_are_made():
+    # The stored signatures verify through nettls, under the vectors' key; and
+    # nettls's own signature verifies with krypto over the vector's bytes, under
+    # its first line as the context. The ML-DSA half is randomized, so no bytes
+    # are compared.
+    public = hybrid_public(SIGNING_KEY)
+    approval = nettls.approval.Approval.new(
+        "gateway", FP_A, "operator", 1_700_000_000, "portal", SIGNING_KEY
+    ).to_json()
+    approval.sig = VECTORS["approve-01-plain"]["hybrid_sig_hex"]
+    nettls.approval.Approval.from_json(approval).verify(
+        "gateway", lambda key_id: public if key_id == "portal" else None
+    )
+    receipt = Receipt.new("service", "gateway", FP_C, 1_700_000_000, SIGNING_KEY).to_json()
+    receipt.sig = VECTORS["ack-01-plain"]["hybrid_sig_hex"]
+    Receipt.from_json(receipt).verify("service", public, FP_C)
+
+    canonical = bytes.fromhex(VECTORS["handled-01-plain"]["canonical_hex"])
+    sig = Handled.new("service", "gateway", FP_C, 1_700_000_000, SIGNING_KEY).to_json().sig
+    krypto_py.sign.mldsa65_ed25519_verify(
+        public, canonical.split(b"\n")[0], canonical, bytes.fromhex(sig)
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -84,9 +102,9 @@ def test_approval_and_receipt_sign_as_the_vectors():
 
 def test_newline_in_a_field_is_rejected():
     with pytest.raises(nettls.TlsError):
-        c.approve_v1("gateway", FP_A, "rog\ner", 1)
+        c.approve_v2("gateway", FP_A, "rog\ner", 1)
     with pytest.raises(nettls.TlsError):
-        c.approve_v1("net\rgw", FP_A, "operator", 1)
+        c.approve_v2("net\rgw", FP_A, "operator", 1)
 
 
 def test_require_checks_take_the_field_name_from_python():
@@ -177,7 +195,7 @@ def test_a_json_text_over_1_mib_is_a_value_error_before_it_is_parsed():
 
 def test_a_version_over_64_bytes_is_refused_without_being_shown():
     # 0.12.0: `loads` takes the text; `from_json` refuses `v` by its length.
-    data = json.loads(Receipt.new("service", "gateway", FP_B, 100, SEED).to_json().dumps())
+    data = json.loads(Receipt.new("service", "gateway", FP_B, 100, SIGNING_KEY).to_json().dumps())
     data["v"] = "x" * 59 + "marker"
     receipt_json = nettls.announcement.ReceiptJson.loads(json.dumps(data))
     with pytest.raises(nettls.ProofError, match="v is 65 bytes, over the bound of 64 bytes") as e:
@@ -186,15 +204,15 @@ def test_a_version_over_64_bytes_is_refused_without_being_shown():
 
 
 def test_an_unknown_key_is_a_value_error_that_names_it():
-    data = json.loads(Handled.new("service", "gateway", FP_B, 100, SEED).to_json().dumps())
+    data = json.loads(Handled.new("service", "gateway", FP_B, 100, SIGNING_KEY).to_json().dumps())
     data["extra"] = 1
     with pytest.raises(ValueError, match="invalid JSON: unknown field `extra`"):
         HandledJson.loads(json.dumps(data))
 
 
 def test_receipt_rejects_replay():
-    pk = ed25519_public(SEED)
-    r = Receipt.new("service", "gateway", FP_B, 100, SEED)
+    pk = hybrid_public(SIGNING_KEY)
+    r = Receipt.new("service", "gateway", FP_B, 100, SIGNING_KEY)
     assert r.announcer() == "gateway"
     r.verify("service", pk, FP_B)
     with pytest.raises(nettls.TlsError, match="a different rotation"):
@@ -202,8 +220,8 @@ def test_receipt_rejects_replay():
 
 
 def test_handled_round_trips_and_rejects_replay():
-    pk = ed25519_public(SEED)
-    h = Handled.new("service", "gateway", FP_B, 100, SEED)
+    pk = hybrid_public(SIGNING_KEY)
+    h = Handled.new("service", "gateway", FP_B, 100, SIGNING_KEY)
     read_back = Handled.from_json(HandledJson.loads(h.to_json().dumps()))
     assert read_back == h
     assert read_back.announcer() == "gateway"
@@ -220,11 +238,11 @@ Approval = nettls.approval.Approval
 
 
 def registry(key_id: str) -> bytes | None:
-    return ed25519_public(SEED) if key_id == "portal" else None
+    return hybrid_public(SIGNING_KEY) if key_id == "portal" else None
 
 
 def test_approval_verifies_and_rejects_tampering():
-    g = Approval.new("gateway", FP_A, "operator", 100, "portal", SEED)
+    g = Approval.new("gateway", FP_A, "operator", 100, "portal", SIGNING_KEY)
     assert g.timestamp() == 100
     g.verify("gateway", registry)
     j = g.to_json()
@@ -234,13 +252,13 @@ def test_approval_verifies_and_rejects_tampering():
 
 
 def test_unknown_key_id_says_anchor_cannot_be_verified():
-    g = Approval.new("gateway", FP_A, "operator", 100, "op:operator", SEED)
+    g = Approval.new("gateway", FP_A, "operator", 100, "op:operator", SIGNING_KEY)
     with pytest.raises(nettls.TlsError, match="is not an anchor"):
         g.verify("gateway", lambda key_id: None)
 
 
 def test_an_exception_in_the_lookup_is_raised_not_swallowed():
-    g = Approval.new("gateway", FP_A, "operator", 100, "portal", SEED)
+    g = Approval.new("gateway", FP_A, "operator", 100, "portal", SIGNING_KEY)
 
     def broken(key_id):
         raise LookupError("the registry is down")
@@ -251,7 +269,7 @@ def test_an_exception_in_the_lookup_is_raised_not_swallowed():
 
 def test_recognition_verifies_both_kinds():
     ap = nettls.approval
-    g = Approval.new("gateway", FP_A, "operator", 100, "portal", SEED)
+    g = Approval.new("gateway", FP_A, "operator", 100, "portal", SIGNING_KEY)
     ctx = ap.Context("gateway", registry, None, None)
     op = ap.Recognition.Operator(g)
     op.verify(ctx)
@@ -268,14 +286,14 @@ def test_recognition_verifies_both_kinds():
 
 def test_every_verify_refuses_a_message_about_another_peer():
     # 0.12.0: the binding's calls take the expected name first, and refuse another.
-    pk = ed25519_public(SEED)
+    pk = hybrid_public(SIGNING_KEY)
     _, k0, fp0, der0 = material("c0")
     c1, _, _, _ = material("c1")
 
-    g = Approval.new("gateway", FP_A, "operator", 100, "portal", SEED)
+    g = Approval.new("gateway", FP_A, "operator", 100, "portal", SIGNING_KEY)
     k = Announcement.new("gateway", None, (fp0, k0), c1, 1)
-    r = Receipt.new("service", "gateway", FP_B, 100, SEED)
-    h = Handled.new("service", "gateway", FP_B, 100, SEED)
+    r = Receipt.new("service", "gateway", FP_B, 100, SIGNING_KEY)
+    h = Handled.new("service", "gateway", FP_B, 100, SIGNING_KEY)
     st = nettls.capability.SupportStatement.signed("gateway", [nettls.Alg.Aes256Gcm], 1, k0)
 
     def recognition(name):
@@ -303,9 +321,9 @@ def test_every_verify_refuses_a_message_about_another_peer():
     # An operator key signs only approvals by its own operator; `portal` is not affected.
     keys = {"portal": pk, "op:bob": pk}.get
     with pytest.raises(nettls.ProofInvalidError, match="may sign only approvals by"):
-        Approval.new("gateway", FP_A, "alice", 100, "op:bob", SEED).verify("gateway", keys)
-    Approval.new("gateway", FP_A, "bob", 100, "op:bob", SEED).verify("gateway", keys)
-    Approval.new("gateway", FP_A, "alice", 100, "portal", SEED).verify("gateway", keys)
+        Approval.new("gateway", FP_A, "alice", 100, "op:bob", SIGNING_KEY).verify("gateway", keys)
+    Approval.new("gateway", FP_A, "bob", 100, "op:bob", SIGNING_KEY).verify("gateway", keys)
+    Approval.new("gateway", FP_A, "alice", 100, "portal", SIGNING_KEY).verify("gateway", keys)
 
 
 # --------------------------------------------------------------------------- #
@@ -462,14 +480,14 @@ def test_transport_policy_exactly_getters_and_refusal():
 # The schedule: alarm, retries and the countdown (M-7c, M-7d, M-7e)
 # --------------------------------------------------------------------------- #
 
-# The key pinned for every peer in these tests; their receipts are signed with SEED.
-PEER_KEY = ed25519_public(SEED)
+# The key pinned for every peer in these tests; their receipts are signed with SIGNING_KEY.
+PEER_KEY = hybrid_public(SIGNING_KEY)
 
 
 def receipt_for(peer, new_fp):
     """A receipt from `peer` to "gw" for the announcement of `new_fp`, which
     verifies against PEER_KEY."""
-    return Receipt.new(peer, "gw", new_fp, 100, SEED)
+    return Receipt.new(peer, "gw", new_fp, 100, SIGNING_KEY)
 
 
 def test_a_peer_name_outside_the_component_rule_is_refused():
@@ -692,10 +710,10 @@ def test_acked_verifies_the_message_before_it_strikes(tmp_path):
     fp = a.prepare(100).new_fingerprint()
     receipt = receipt_for("peer", fp)
     with pytest.raises(nettls.ProofInvalidError, match="does not hold"):
-        a.acked("peer", receipt, ed25519_public(bytes(32)))
+        a.acked("peer", receipt, hybrid_public(bytes(64)))
     assert a.status(0, 0).waiting_for == ["other", "peer"]
     a.acked("peer", receipt, PEER_KEY)
-    a.acked_handled("peer", Handled.new("peer", "gw", fp, 100, SEED), PEER_KEY)
+    a.acked_handled("peer", Handled.new("peer", "gw", fp, 100, SIGNING_KEY), PEER_KEY)
     assert a.status(0, 0).waiting_for == ["other"]
 
 

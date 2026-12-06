@@ -39,7 +39,11 @@ One JSON line in, one JSON line out, over TLS.
 The control channel is stdin and stdout: one JSON command per line in, one
 reply per line out. Diagnostics go to stderr, never to stdout.
 
-Run:  python3 ringnode.py <name> <port> <neighbour-port> <ed25519-seed-hex>
+Run:  python3 ringnode.py <name> <port> <neighbour-port> <signing-key-hex>
+
+`<signing-key-hex>` is the node's ML-DSA-65 with Ed25519 private key, 64 bytes
+as 128 hex characters; it signs the node's receipts. A neighbour's public key,
+1984 bytes, comes as hex in the `public_key` field of `approve` and `know_key`.
 """
 
 from __future__ import annotations
@@ -83,13 +87,13 @@ def read_line(tls: Stream) -> bytes:
 
 
 class Node:
-    def __init__(self, name: str, port: int, neighbour_port: int, seed: bytes) -> None:
+    def __init__(self, name: str, port: int, neighbour_port: int, signing_key: bytes) -> None:
         self.name = name
         self.port = port
         self.neighbour_port = neighbour_port
         # The successor's name. Without it the marker path cannot pin.
         self.neighbour_name: str | None = None
-        self.seed = seed
+        self.signing_key = signing_key
         self.lock = threading.Lock()
         # Our own material: (fingerprint, cert PEM, PKCS#8).
         self.current = make_material(name)
@@ -153,7 +157,7 @@ class Node:
                 return {"error": str(e)}
             pk = self.peer_keys.get(r.acker())
             if pk is None:
-                return {"error": f"receipt from unknown acker {r.acker()!r}: no pinned Ed25519 key"}
+                return {"error": f"receipt from unknown acker {r.acker()!r}: no pinned key"}
             with self.lock:
                 expected = self.pending[0].new_fingerprint() if self.pending else r.new_fingerprint()
             try:
@@ -216,7 +220,7 @@ def control(node: Node, m: dict) -> dict:
         node.peers[m["name"]] = Trust.from_approval(g)
         if port == node.neighbour_port:
             node.neighbour_name = m["name"]
-        node.peer_keys[m["name"]] = from_hex(m["ed25519_pub"])
+        node.peer_keys[m["name"]] = from_hex(m["public_key"])
         return {"ok": True, "fp": g.fingerprint()}
     if op == "require_ack_from":
         # Who must ack OUR rotation is whoever pins us, not whoever we pin.
@@ -224,7 +228,7 @@ def control(node: Node, m: dict) -> dict:
         node.ackers.append(m["name"])
         return {"ok": True}
     if op == "know_key":
-        node.peer_keys[m["name"]] = from_hex(m["ed25519_pub"])
+        node.peer_keys[m["name"]] = from_hex(m["public_key"])
         return {"ok": True}
     if op == "prepare":
         t = int(m["now"])
@@ -252,7 +256,7 @@ def control(node: Node, m: dict) -> dict:
                 node.peers[name].receive(k, name)
         except (ValueError, nettls.TlsError) as e:
             return {"error": str(e)}
-        r = Receipt.new(node.name, name, k.new_fingerprint(), int(m["now"]), node.seed)
+        r = Receipt.new(node.name, name, k.new_fingerprint(), int(m["now"]), node.signing_key)
         node.talk(port, {"op": "ack", "receipt": json.loads(r.to_json().dumps())}, name)
         return {"ok": True, "acked_on": k.new_fingerprint()}
     if op == "roll":
@@ -382,8 +386,8 @@ def control(node: Node, m: dict) -> dict:
 
 def main() -> None:
     nettls.install_crypto_provider()
-    name, port, neighbour_port, seed_hex = sys.argv[1:5]
-    node = Node(name, int(port), int(neighbour_port), bytes.fromhex(seed_hex))
+    name, port, neighbour_port, key_hex = sys.argv[1:5]
+    node = Node(name, int(port), int(neighbour_port), bytes.fromhex(key_hex))
 
     def steer() -> None:
         for line in sys.stdin:

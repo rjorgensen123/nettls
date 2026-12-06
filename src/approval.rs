@@ -6,7 +6,7 @@
 //!
 //! | Generation | Signed by | Canonical prefix |
 //! |---|---|---|
-//! | **0** | the operator, via portal's Ed25519 key | `nettls-approve/v1` |
+//! | **0** | the operator, via portal's ML-DSA-65 with Ed25519 key *(0.12.0)* | `nettls-approve/v2` |
 //! | **1..n** | previous + current certificate | `nettls-rotate/v2` |
 //!
 //! ## Why they share a code path
@@ -22,23 +22,24 @@
 //! ## What the operator's approval actually is
 //!
 //! Not an act of trust the app interprets, but a **signature** — made with the
-//! approving party's Ed25519 key, which its peers already pin. The actor is
-//! inside the signed string (§6.4): a signature that does not cover who acted
-//! does not say who acted.
+//! approving party's key, which its peers already pin: an ML-DSA-65 with
+//! Ed25519 key, krypto's hybrid signature *(0.12.0)*. The actor is inside the
+//! signed string (§6.4): a signature that does not cover who acted does not
+//! say who acted.
 
 use serde::{Deserialize, Serialize};
 
 use crate::announcement::Announcement;
 use crate::canonical;
 use crate::error::{TlsError, to_hex};
-use crate::signature::signature_from_hex;
+use crate::signature::{hybrid_signature_from_hex, sign_hybrid, verify_hybrid};
 
 /// Serialized operator approval (§6.4). A key the type does not know is
 /// refused when the JSON is read *(0.12.0)*.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalJson {
-    /// Always `"nettls-approve/v1"`.
+    /// Always `"nettls-approve/v2"` *(0.12.0)*.
     pub v: String,
     /// The peer being approved.
     pub peer: String,
@@ -52,7 +53,8 @@ pub struct ApprovalJson {
     /// Who signed. Today `"portal"`; later `"op:<name>"` if the operator gets
     /// their own key. The shape does not change — only the key (§6.4).
     pub key_id: String,
-    /// Ed25519 signature, hex.
+    /// ML-DSA-65 with Ed25519 signature, lowercase hex: exactly 6746
+    /// characters *(0.12.0)*.
     pub sig: String,
 }
 
@@ -68,22 +70,27 @@ pub struct Approval {
 }
 
 impl Approval {
-    /// Create and sign an approval.
-    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
-    #[allow(deprecated)]
+    /// Create and sign an approval with the approving party's hybrid private
+    /// key, 64 bytes, made with `krypto::sign::mldsa65_ed25519_keypair`
+    /// *(0.12.0)*.
+    ///
+    /// A key of another length is [`TlsError::Sign`] with krypto's text,
+    /// which gives both lengths, and so is a failure inside krypto. krypto
+    /// states that signing runs on a thread with a stack of 320 KiB in an
+    /// optimised build and 576 KiB in a debug build, as it measured them on
+    /// x86-64 Linux; a thread with less may overflow its stack, which ends the
+    /// process.
     pub fn new(
         peer: &str,
         fingerprint: &str,
         approved_by: &str,
         timestamp: i64,
         key_id: &str,
-        ed25519_seed: &krypto::SecretBuf,
+        signing_key: &krypto::SecretBuf,
     ) -> Result<Self, TlsError> {
-        let message = canonical::approve_v1(peer, fingerprint, approved_by, timestamp)?;
+        let message = canonical::approve_v2(peer, fingerprint, approved_by, timestamp)?;
         canonical::require_name(key_id, "key_id", 64)?;
-        let sig = krypto::sign::ed25519_sign(ed25519_seed, &message)
-            .map_err(|e| TlsError::Sign(format!("Ed25519 signing failed: {e}")))?
-            .to_vec();
+        let sig = sign_hybrid(signing_key, canonical::APPROVE_V2, &message)?;
         Ok(Self {
             peer: peer.to_string(),
             fingerprint: fingerprint.to_string(),
@@ -96,7 +103,7 @@ impl Approval {
 
     /// The canonical string this approval signs.
     pub fn canonical(&self) -> Result<Vec<u8>, TlsError> {
-        canonical::approve_v1(
+        canonical::approve_v2(
             &self.peer,
             &self.fingerprint,
             &self.approved_by,
@@ -120,8 +127,11 @@ impl Approval {
     /// from outside is the point of the `key_id` mechanism: if the operator one
     /// day moves from portal-attested to their own key, the lookup changes — not
     /// the message shape (§6.4).
-    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
-    #[allow(deprecated)]
+    ///
+    /// The key it gives must be an ML-DSA-65 with Ed25519 public key, 1984
+    /// bytes; another length is [`TlsError::Params`], before the signature is
+    /// checked. A signature that does not hold is [`TlsError::ProofInvalid`]
+    /// *(0.12.0)*.
     pub fn verify(
         &self,
         expected_peer: &str,
@@ -151,8 +161,13 @@ impl Approval {
                 self.key_id
             )));
         };
-        krypto::sign::ed25519_verify(&pk, &self.canonical()?, &self.sig)
-            .map_err(|_| TlsError::ProofInvalid("the Ed25519 signature does not hold".into()))
+        verify_hybrid(
+            &pk,
+            &format!("the key for {:?}", self.key_id),
+            canonical::APPROVE_V2,
+            &self.canonical()?,
+            &self.sig,
+        )
     }
 
     /// The fingerprint that was approved.
@@ -180,7 +195,7 @@ impl Approval {
     /// cannot be encoded as hex *(0.12.0)*.
     pub fn to_json(&self) -> Result<ApprovalJson, TlsError> {
         Ok(ApprovalJson {
-            v: canonical::APPROVE_V1.to_string(),
+            v: canonical::APPROVE_V2.to_string(),
             peer: self.peer.clone(),
             fingerprint: self.fingerprint.clone(),
             approved_by: self.approved_by.clone(),
@@ -192,9 +207,10 @@ impl Approval {
 
     /// From serialized form. Fail-closed. `v` is checked as
     /// [`Announcement::from_json`] checks it *(0.12.0)*, and a field outside
-    /// its rule is [`TlsError::Proof`] as there *(0.12.0)*.
+    /// its rule is [`TlsError::Proof`] as there *(0.12.0)*. So is a `sig`
+    /// that is not exactly 6746 lowercase hex characters *(0.12.0)*.
     pub fn from_json(j: &ApprovalJson) -> Result<Self, TlsError> {
-        canonical::require_version(&j.v, canonical::APPROVE_V1)?;
+        canonical::require_version(&j.v, canonical::APPROVE_V2)?;
         canonical::require_component_name(&j.peer, "peer").map_err(TlsError::params_as_proof)?;
         canonical::require_fingerprint(&j.fingerprint, "fingerprint")
             .map_err(TlsError::params_as_proof)?;
@@ -207,7 +223,7 @@ impl Approval {
             approved_by: j.approved_by.clone(),
             timestamp: j.timestamp,
             key_id: j.key_id.clone(),
-            sig: signature_from_hex(&j.sig, "sig")?,
+            sig: hybrid_signature_from_hex(&j.sig, "sig")?,
         })
     }
 }
@@ -220,7 +236,8 @@ pub struct Context<'a> {
     /// The counterpart the caller expects: the approval's `peer` or the
     /// announcement's `announcer` must be this name *(0.12.0)*.
     pub peer: &'a str,
-    /// Key registry for `key_id` → Ed25519 public key (generation 0).
+    /// Key registry for `key_id` → ML-DSA-65 with Ed25519 public key, 1984
+    /// bytes (generation 0) *(0.12.0)*.
     pub keys: &'a dyn Fn(&str) -> Option<Vec<u8>>,
     /// The receiver's previous generation, if it exists (generation 1..n).
     pub previous_der: Option<&'a [u8]>,
@@ -295,27 +312,27 @@ mod tests {
 
     const FP: &str = "aa00112233445566778899aabbccddeeff00112233445566778899aabbccddee";
 
-    fn seed() -> SecretBuf {
-        SecretBuf::from_vec(vec![5u8; 32]).unwrap()
+    /// The approving party's hybrid private key in these tests.
+    fn signing_key() -> SecretBuf {
+        SecretBuf::from_vec(vec![5u8; 64]).unwrap()
     }
 
-    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
-    #[allow(deprecated)]
     fn register() -> impl Fn(&str) -> Option<Vec<u8>> {
-        move |id: &str| {
-            if id == "portal" {
-                krypto::sign::ed25519_public(&seed())
-                    .ok()
-                    .map(|p| p.to_vec())
-            } else {
-                None
-            }
-        }
+        let portal = krypto::sign::mldsa65_ed25519_public(&signing_key()).unwrap();
+        move |id: &str| (id == "portal").then(|| portal.clone())
     }
 
     #[test]
     fn unknown_key_id_says_anchor_cannot_be_verified() {
-        let g = Approval::new("gateway", FP, "operator", 100, "op:operator", &seed()).unwrap();
+        let g = Approval::new(
+            "gateway",
+            FP,
+            "operator",
+            100,
+            "op:operator",
+            &signing_key(),
+        )
+        .unwrap();
         let r = register();
         let err = g.verify("gateway", &r).unwrap_err();
         assert!(
@@ -328,7 +345,7 @@ mod tests {
     fn changed_actor_breaks_signature() {
         // `approved_by` lies INSIDE the signed string (§6.4): a signature that
         // does not cover who acted does not say who acted.
-        let g = Approval::new("gateway", FP, "operator", 100, "portal", &seed()).unwrap();
+        let g = Approval::new("gateway", FP, "operator", 100, "portal", &signing_key()).unwrap();
         let mut j = g.to_json().unwrap();
         j.approved_by = "someone-else".into();
         let tampered = Approval::from_json(&j).unwrap();
@@ -338,7 +355,7 @@ mod tests {
 
     #[test]
     fn changed_fingerprint_breaks_signature() {
-        let g = Approval::new("gateway", FP, "operator", 100, "portal", &seed()).unwrap();
+        let g = Approval::new("gateway", FP, "operator", 100, "portal", &signing_key()).unwrap();
         let mut j = g.to_json().unwrap();
         j.fingerprint = "bb".repeat(32);
         let tampered = Approval::from_json(&j).unwrap();
@@ -349,7 +366,7 @@ mod tests {
     #[test]
     fn an_approval_for_another_peer_is_refused() {
         // 0.12.0: a genuine approval for one peer says nothing about another.
-        let g = Approval::new("gateway", FP, "operator", 100, "portal", &seed()).unwrap();
+        let g = Approval::new("gateway", FP, "operator", 100, "portal", &signing_key()).unwrap();
         let r = register();
         let err = g.verify("service", &r).unwrap_err();
         assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
@@ -360,17 +377,13 @@ mod tests {
         g.verify("gateway", &r).expect("its own peer");
     }
 
-    // krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
-    #[allow(deprecated)]
     #[test]
     fn an_operator_key_signs_only_approvals_by_its_operator() {
         // 0.12.0: `op:<name>` may sign only what names `<name>` as approver.
-        let r = |id: &str| {
-            ["portal", "op:bob"]
-                .contains(&id)
-                .then(|| krypto::sign::ed25519_public(&seed()).unwrap().to_vec())
-        };
-        let by_alice = Approval::new("gateway", FP, "alice", 100, "op:bob", &seed()).unwrap();
+        let key = krypto::sign::mldsa65_ed25519_public(&signing_key()).unwrap();
+        let r = |id: &str| ["portal", "op:bob"].contains(&id).then(|| key.clone());
+        let by_alice =
+            Approval::new("gateway", FP, "alice", 100, "op:bob", &signing_key()).unwrap();
         let err = by_alice.verify("gateway", &r).unwrap_err();
         assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
         assert!(
@@ -378,9 +391,10 @@ mod tests {
             "unexpected: {err}"
         );
 
-        let by_bob = Approval::new("gateway", FP, "bob", 100, "op:bob", &seed()).unwrap();
+        let by_bob = Approval::new("gateway", FP, "bob", 100, "op:bob", &signing_key()).unwrap();
         by_bob.verify("gateway", &r).expect("op:bob for bob");
-        let via_portal = Approval::new("gateway", FP, "alice", 100, "portal", &seed()).unwrap();
+        let via_portal =
+            Approval::new("gateway", FP, "alice", 100, "portal", &signing_key()).unwrap();
         via_portal
             .verify("gateway", &r)
             .expect("portal is not affected");
@@ -394,7 +408,7 @@ mod tests {
             "bjørn-øyvind",
             1_700_000_000,
             "portal",
-            &seed(),
+            &signing_key(),
         )
         .unwrap();
         let t = serde_json::to_string(&g.to_json().unwrap()).unwrap();
@@ -405,7 +419,7 @@ mod tests {
 
     #[test]
     fn an_approval_with_an_unknown_key_is_refused() {
-        let g = Approval::new("gateway", FP, "operator", 100, "portal", &seed()).unwrap();
+        let g = Approval::new("gateway", FP, "operator", 100, "portal", &signing_key()).unwrap();
         let mut j = serde_json::to_value(g.to_json().unwrap()).unwrap();
         j["extra"] = 1.into();
         let err = serde_json::from_str::<ApprovalJson>(&j.to_string()).unwrap_err();
@@ -435,7 +449,7 @@ mod tests {
         let r = register();
         let recognitions = vec![
             Recognition::Operator(
-                Approval::new("gateway", &fp0, "operator", 1, "portal", &seed()).unwrap(),
+                Approval::new("gateway", &fp0, "operator", 1, "portal", &signing_key()).unwrap(),
             ),
             Recognition::Schedule(Box::new(
                 Announcement::new("gateway", None, (&fp0, &pkcs8), &pem1, 2).unwrap(),

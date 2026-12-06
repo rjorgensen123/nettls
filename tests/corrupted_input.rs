@@ -134,7 +134,7 @@ fn json<T: serde::de::DeserializeOwned>(text: &[u8]) -> Option<T> {
 }
 
 /// The valid messages of the error corpus, with the certificates and the
-/// Ed25519 key they are signed for.
+/// hybrid key they are signed with.
 fn baseline() -> serde_json::Value {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testvectors/errors.json");
     let raw = std::fs::read_to_string(path).expect("the error corpus");
@@ -170,11 +170,11 @@ fn a_corrupted_announcement_never_panics() {
 #[test]
 fn a_corrupted_receipt_or_handled_message_never_panics() {
     let b = baseline();
-    let pk = from_hex(field(&b, "ed25519_pub")).unwrap();
-    let seed = SecretBuf::from_vec(from_hex(field(&b, "ed25519_seed")).unwrap()).unwrap();
+    let pk = from_hex(field(&b, "public_key")).unwrap();
+    let signing_key = SecretBuf::from_vec(from_hex(field(&b, "signing_key")).unwrap()).unwrap();
     let fp = field(&b["receipt"], "new_fingerprint");
     let sent_at = b["receipt"]["sent_at"].as_i64().unwrap();
-    let handled = Handled::new("service", "gateway", fp, sent_at, &seed).unwrap();
+    let handled = Handled::new("service", "gateway", fp, sent_at, &signing_key).unwrap();
     let receipt_text = serde_json::to_vec(&b["receipt"]).unwrap();
     let handled_text = serde_json::to_vec(&handled.to_json().unwrap()).unwrap();
     let receipts = feed_all("receipt", &receipt_text, ITERATIONS, |t| {
@@ -193,7 +193,7 @@ fn a_corrupted_receipt_or_handled_message_never_panics() {
 #[test]
 fn a_corrupted_approval_never_panics() {
     let b = baseline();
-    let pk = from_hex(field(&b, "ed25519_pub")).unwrap();
+    let pk = from_hex(field(&b, "public_key")).unwrap();
     let keys = move |id: &str| (id == "portal").then(|| pk.clone());
     let text = serde_json::to_vec(&b["approval"]).unwrap();
     no_panics(feed_all("approval", &text, ITERATIONS, |t| {
@@ -309,8 +309,6 @@ fn copy_state(from: &Path, to: &Path) {
     }
 }
 
-// krypto deprecates this for its hybrid signature; moving changes every signed message, a change of its own.
-#[allow(deprecated)]
 #[test]
 fn corrupted_announcer_files_and_archive_never_panic() {
     let root = std::env::temp_dir().join(format!("nettls-corrupted-{}", std::process::id()));
@@ -333,9 +331,16 @@ fn corrupted_announcer_files_and_archive_never_panic() {
     // `pending-rotation.json` and `new/` beside it.
     let a = start(&valid).unwrap();
     let first = a.prepare(100).unwrap();
-    let seed = SecretBuf::from_vec(vec![7; 32]).unwrap();
-    let pk = krypto::sign::ed25519_public(&seed).unwrap();
-    let receipt = Receipt::new("service", "gateway", first.new_fingerprint(), 100, &seed).unwrap();
+    let signing_key = SecretBuf::from_vec(vec![7; 64]).unwrap();
+    let pk = krypto::sign::mldsa65_ed25519_public(&signing_key).unwrap();
+    let receipt = Receipt::new(
+        "service",
+        "gateway",
+        first.new_fingerprint(),
+        100,
+        &signing_key,
+    )
+    .unwrap();
     a.acked("service", &receipt, &pk).unwrap();
     a.roll_if_ready(200).unwrap().expect("the switch");
     let second = a.prepare(300).unwrap();
