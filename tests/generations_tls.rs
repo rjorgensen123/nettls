@@ -149,7 +149,42 @@ async fn connect_to(trust: &Trust, port: u16) -> Result<(), String> {
     Ok(())
 }
 
+/// The lowest port an unprivileged test server may listen on.
+const FIRST_PORT: u32 = 1024;
+
+/// A port for a test server: below the range the system hands out for
+/// outgoing connections, never the same twice in this process, and checked by
+/// binding it once.
+///
+/// A port from binding port 0 comes from that range. These tests run in
+/// parallel threads, and between dropping such a listener and the server
+/// binding the port, the system can hand the port out again, as the local end
+/// of another test's connection or to another call. Where the range cannot be
+/// read (the Linux file below), or leaves no room under it, the port comes
+/// from binding port 0.
 fn free_port() -> u16 {
+    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    let low = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .ok()
+        .and_then(|text| text.split_whitespace().next()?.parse::<u32>().ok())
+        .unwrap_or(FIRST_PORT);
+    let span = low.saturating_sub(FIRST_PORT);
+    let start = if span > 0 {
+        std::process::id() % span
+    } else {
+        0
+    };
+    let mut given = GIVEN.lock().unwrap();
+    for i in 0..span {
+        let port = u16::try_from(FIRST_PORT + (start + i) % span).expect("a port below the range");
+        if given.contains(&port) {
+            continue;
+        }
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            given.push(port);
+            return port;
+        }
+    }
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()

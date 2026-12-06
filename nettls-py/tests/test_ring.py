@@ -57,12 +57,44 @@ pytestmark = pytest.mark.skipif(
 ROTATIONS = 4
 
 
+# The lowest port an unprivileged node may listen on.
+FIRST_PORT = 1024
+# The ports `free_port` has given in this test run.
+_ports_given: set[int] = set()
+
+
 def free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+    """A port for a node to listen on, below the range the system hands out
+    for outgoing connections, never the same twice in one test run, and
+    checked by binding it once.
+
+    A port from binding port 0 comes from that range. Between closing such a
+    socket and the node binding the port, the system can hand the port out
+    again, as the local end of another node's outgoing connection or to
+    another call, and the node then fails to start with "Address already in
+    use". Where the range cannot be read (the Linux file below), or leaves no
+    room under it, the port comes from binding port 0."""
+    try:
+        text = Path("/proc/sys/net/ipv4/ip_local_port_range").read_text()
+        low = int(text.split()[0])
+    except (OSError, ValueError, IndexError):
+        low = FIRST_PORT
+    span = low - FIRST_PORT
+    start = os.getpid() % span if span > 0 else 0
+    for i in range(span):
+        port = FIRST_PORT + (start + i) % span
+        if port in _ports_given:
+            continue
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        _ports_given.add(port)
+        return port
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 _rust_node_built = False
