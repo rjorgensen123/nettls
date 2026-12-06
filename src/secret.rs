@@ -47,8 +47,7 @@
 //! One intermediate is an ordinary buffer *(0.12.0)*: opening an envelope in
 //! nettls' own earlier form, the key material, the shared secret followed by
 //! the two public keys, is built in one buffer of its exact size, never
-//! reallocated, which `SecretBuf::from_vec` wipes as it takes it over; krypto
-//! has no way to build it in locked memory.
+//! reallocated, which `SecretBuf::from_vec` wipes as it takes it over.
 //!
 //! Anything short-lived we cannot put in a `SecretBuf` (PEM handed in by the
 //! consumer) is a `Zeroizing<Vec<u8>>` — guaranteed wipe, no lock. The PKCS#8

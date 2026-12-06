@@ -532,6 +532,13 @@ form: a name outside that rule is shown by its length, a waiting list over
 `Report::summary` goes by the headline alone, so a report whose peers were
 changed after `collect` cannot put a peer's name into the general view.
 
+### ⚠ Changed — nettls builds on krypto 0.10.0-rc3 *(2026-12-06)*
+
+The requirement is exact (`=0.10.0-rc3`), so a program that names krypto's
+types must depend on the same version. Nothing new in it is used yet, and no
+format, limit or error of krypto that nettls rests on has changed: files,
+envelopes and messages written with krypto 0.10.0-rc2 are read as before.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

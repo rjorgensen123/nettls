@@ -15,7 +15,7 @@ input.
 
 Some signatures name types from the `krypto` crate: `krypto::SecretBuf`, `krypto::SecretString`,
 `krypto::Alg` and *(0.12.0)* `krypto::hpke::Kem`. They are the types of krypto 0.10 *(0.12.0)*, so a caller that names them
-depends on `krypto = "=0.10.0-rc2"` itself for now.
+depends on `krypto = "=0.10.0-rc3"` itself for now.
 
 Two normative rules bind whoever *changes* the surface:
 

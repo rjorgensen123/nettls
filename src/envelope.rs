@@ -349,10 +349,10 @@ fn open_earlier(key: &RecipientKey, envelope: &[u8]) -> Result<SecretBuf, TlsErr
 /// sealed with.
 ///
 /// The key material is built in one buffer of its exact size, never
-/// reallocated, which `SecretBuf::from_vec` wipes as it takes it over; krypto
-/// has no way to build it in locked memory. Key material that cannot be held
-/// in locked memory is [`TlsError::LockedMemory`]; a derivation krypto refuses
-/// is [`TlsError::Envelope`].
+/// reallocated, which `SecretBuf::from_vec` wipes as it takes it over. Key
+/// material that cannot be held in locked memory is
+/// [`TlsError::LockedMemory`]; a derivation krypto refuses is
+/// [`TlsError::Envelope`].
 fn earlier_key(
     shared: &SecretBuf,
     sender: &[u8],
