@@ -743,6 +743,32 @@ def test_an_existing_x25519_key_opens_what_is_sealed_to_it_by_choice():
     assert E.open(key, k) == b"pair-secret"
 
 
+def test_a_recipient_key_from_its_private_key_alone():
+    # 0.12.0: the public key is computed from the private key.
+    private, public = krypto_py.hpke.hpke_kem_keypair()
+    key = E.RecipientKey.from_private(private.expose(bytes))
+    assert key.public() == public
+    assert E.open(key, E.seal(public, b"pair-secret")) == b"pair-secret"
+    # The private key is taken as bytes; a krypto_py.SecretBuf is refused.
+    with pytest.raises(TypeError):
+        E.RecipientKey.from_private(private)
+
+
+def test_an_x25519_recipient_key_from_its_private_key_alone():
+    # 0.12.0: the public key is the one krypto's key agreement gives.
+    private = bytes([0x42] * 32)
+    public = krypto_py.exchange.x25519_public(krypto_py.SecretBuf.from_vec(bytearray(private)))
+    key = E.RecipientKey.from_private_with(private, nettls.Kem.X25519)
+    assert key.public() == public
+    k = E.seal_with(public, b"pair-secret", nettls.Kem.X25519)
+    assert E.open(key, k) == b"pair-secret"
+    # The private key is taken as bytes; a krypto_py.SecretBuf is refused.
+    with pytest.raises(TypeError):
+        E.RecipientKey.from_private_with(
+            krypto_py.SecretBuf.from_vec(bytearray(private)), nettls.Kem.X25519
+        )
+
+
 # --------------------------------------------------------------------------- #
 # Encoding (0.12.0)
 # --------------------------------------------------------------------------- #

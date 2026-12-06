@@ -45,10 +45,18 @@
 //! designed to stand against a quantum computer, so that an envelope recorded
 //! today stays closed to whoever has one later; X25519 still protects it
 //! against anyone without one, should ML-KEM-768 fail. An existing X25519 key is used
-//! only by choice, with [`RecipientKey::from_bytes_with`], [`seal_with`] and
-//! `Kem::X25519`, and such an envelope has no protection against a quantum
-//! computer. A key opens only envelopes of its own KEM, and nothing is
-//! negotiated. The AEAD is AES-256-GCM, the only one krypto's HPKE has.
+//! only by choice, with [`RecipientKey::from_private_with`] or
+//! [`RecipientKey::from_bytes_with`], [`seal_with`] and `Kem::X25519`, and such
+//! an envelope has no protection against a quantum computer. A key opens only
+//! envelopes of its own KEM, and nothing is negotiated. The AEAD is
+//! AES-256-GCM, the only one krypto's HPKE has.
+//!
+//! A key that must outlive the process is kept as its private key alone and
+//! given to [`RecipientKey::from_private`], which computes the public key
+//! *(0.12.0)*, or as both keys, given to [`RecipientKey::from_bytes`], which
+//! checks that they belong together. The private key does not say which KEM
+//! it is for, so a program that keeps it alone keeps that too, or uses the
+//! default throughout.
 //!
 //! nettls opens an envelope in its own earlier form, magic `NETENV\x01\x00`,
 //! with the X25519 key it was sealed to *(0.12.0)*: the sender's
@@ -86,9 +94,6 @@ pub const XWING_PUBLIC_LEN: usize = hpke::HPKE_XWING_PUBLIC_LEN;
 const INFO: &[u8] = b"nettls/envelope/v2";
 /// The HPKE associated data: none.
 const AAD: &[u8] = b"";
-/// What the check that a private and a public key belong together seals and
-/// opens again.
-const KEY_PAIR_PROBE: &[u8] = b"nettls/envelope/key-pair-check";
 
 /// A recipient's key pair: the private key, the public key, and the KEM they
 /// are for *(0.12.0)*.
@@ -134,40 +139,81 @@ impl RecipientKey {
     /// private bytes and the public key `krypto::exchange::x25519_public`
     /// gives for them.
     ///
-    /// The two are checked to belong together: a probe is sealed to the public
-    /// key and opened with the private key. A key of the wrong length, a
-    /// public key krypto refuses or whose X25519 part is low-order, and a pair
-    /// that does not belong together, are [`TlsError::Params`]. A probe or a
-    /// secret of the check that cannot be held in locked memory is
-    /// [`TlsError::LockedMemory`], and a seal krypto cannot carry out is
-    /// [`TlsError::Envelope`], with krypto's text.
+    /// The two are checked to belong together: the public key is computed from
+    /// the private key, as [`RecipientKey::from_private_with`] does, and
+    /// compared with the one given. A public key of the wrong length is
+    /// [`TlsError::Params`], refused before the private key is used. Then the
+    /// errors are those of `from_private_with`, and a public key that is not
+    /// the one computed, a pair that does not belong together, is
+    /// [`TlsError::Params`].
     pub fn from_bytes_with(private: SecretBuf, public: &[u8], kem: Kem) -> Result<Self, TlsError> {
-        let probe = SecretBuf::from_vec(KEY_PAIR_PROBE.to_vec())
-            .map_err(|e| TlsError::not_held("the probe of the key-pair check", e))?;
-        let sealed = seal_held(public, &probe, kem)?;
-        let opened = hpke::hpke_open_with(kem, Aead::Aes256Gcm, &private, INFO, AAD, &sealed)
-            .map_err(|e| match e {
-                krypto::Error::Hardening(_) => {
-                    TlsError::not_held("a secret of the key-pair check", e)
-                }
-                krypto::Error::Format(_) => {
-                    TlsError::Params(format!("the private key was not accepted: {e}"))
-                }
-                _ => TlsError::Params(
-                    "the public key does not belong to the private key: an envelope sealed to \
-                     the public key does not open with the private key"
-                        .into(),
-                ),
-            })?;
-        if !opened.expose(|b| b == KEY_PAIR_PROBE) {
-            return Err(TlsError::Envelope(
-                "the key-pair check opened other content than it sealed".into(),
-            ));
+        let (_, public_len) = key_lens(kem)?;
+        if public.len() != public_len {
+            return Err(TlsError::Params(format!(
+                "the recipient's public key was not accepted: a public key for {} must be \
+                 {public_len} bytes, got {}",
+                kem_name(kem),
+                public.len()
+            )));
+        }
+        let key = Self::from_private_with(private, kem)?;
+        if key.public.as_slice() != public {
+            return Err(TlsError::Params(format!(
+                "the public key does not belong to the private key: the private key gives \
+                 another {} public key",
+                kem_name(kem)
+            )));
+        }
+        Ok(key)
+    }
+
+    /// An X-Wing key from its 32-byte private key alone *(0.12.0)*: the
+    /// 1216-byte public key is computed from it, so a program stores the
+    /// private key alone. **Consumes** the private key, as `from_bytes` does.
+    /// Otherwise as [`RecipientKey::from_private_with`] with `Kem::XWing`.
+    pub fn from_private(private: SecretBuf) -> Result<Self, TlsError> {
+        Self::from_private_with(private, Kem::XWing)
+    }
+
+    /// A key for the named KEM from its private key alone *(0.12.0)*: krypto's
+    /// `hpke_kem_public` computes the public key. An existing X25519 key is
+    /// used with `Kem::X25519` and its 32 private bytes.
+    ///
+    /// The private key does not say which KEM it was made for: both are 32
+    /// bytes, and any 32 bytes are a private key of either. Naming another KEM
+    /// than the key was made for is therefore not an error: it gives a valid
+    /// key of that other KEM, with another public key, which opens nothing
+    /// sealed to the first. A program that stores the private key alone stores
+    /// which KEM it is for, or uses the default throughout.
+    /// [`RecipientKey::from_bytes_with`] detects it: the public key handed in
+    /// has the length of the KEM it was made for, 32 bytes for X25519 and 1216
+    /// for X-Wing, and one of the other KEM's length is [`TlsError::Params`].
+    ///
+    /// A private key of the wrong length, and a KEM this crate does not know,
+    /// are [`TlsError::Params`]. A public key krypto cannot compute is
+    /// [`TlsError::Envelope`], with krypto's text, and so is a computed public
+    /// key that does not have the KEM's length.
+    pub fn from_private_with(private: SecretBuf, kem: Kem) -> Result<Self, TlsError> {
+        let (_, public_len) = key_lens(kem)?;
+        let public = hpke::hpke_kem_public(kem, &private).map_err(|e| match e {
+            krypto::Error::Format(_) => {
+                TlsError::Params(format!("the private key was not accepted: {e}"))
+            }
+            _ => TlsError::Envelope(format!(
+                "the public key could not be computed from the private key: {e}"
+            )),
+        })?;
+        if public.len() != public_len {
+            return Err(TlsError::Envelope(format!(
+                "the {} public key computed from the private key is {} bytes, not {public_len}",
+                kem_name(kem),
+                public.len()
+            )));
         }
         Ok(Self {
             kem,
             private,
-            public: public.to_vec(),
+            public,
         })
     }
 
@@ -211,7 +257,8 @@ impl RecipientKey {
     }
 
     /// The public part — distributed as a file, same pattern as the signing
-    /// keys. It is the public key the pair was made or given with.
+    /// keys. It is the public key the pair was made with, or the one the
+    /// private key gives *(0.12.0)*.
     pub fn public(&self) -> &[u8] {
         &self.public
     }
@@ -377,8 +424,16 @@ fn key_lens(kem: Kem) -> Result<(usize, usize), TlsError> {
     }
 }
 
-/// The seal of [`seal_with`] and of the key-pair check, on a plaintext already
-/// in locked memory.
+/// The name of `kem` in messages.
+fn kem_name(kem: Kem) -> &'static str {
+    match kem {
+        Kem::XWing => "X-Wing",
+        Kem::X25519 => "X25519",
+        _ => "this KEM",
+    }
+}
+
+/// The seal of [`seal_with`], on a plaintext already in locked memory.
 fn seal_held(
     recipient_public: &[u8],
     plaintext: &SecretBuf,
@@ -493,22 +548,32 @@ mod tests {
     /// AEAD, from `testvectors/envelope-earlier.json`: the X25519 key they are
     /// sealed to, their plaintext, and the envelopes.
     fn earlier_vectors() -> (RecipientKey, Vec<u8>, Vec<Vec<u8>>) {
+        let (private, public, plaintext, envelopes) = earlier_vector_bytes();
+        let private = SecretBuf::from_vec(private).unwrap();
+        let key = RecipientKey::from_bytes_with(private, &public, Kem::X25519).unwrap();
+        (key, plaintext, envelopes)
+    }
+
+    /// The same file as bytes: the X25519 private and public key, the
+    /// plaintext, and the envelopes.
+    fn earlier_vector_bytes() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<Vec<u8>>) {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("testvectors/envelope-earlier.json");
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let hex = |value: &serde_json::Value| krypto::hex::decode(value.as_str().unwrap()).unwrap();
-        let private = SecretBuf::from_vec(hex(&v["x25519_private_hex"])).unwrap();
-        let key =
-            RecipientKey::from_bytes_with(private, &hex(&v["x25519_public_hex"]), Kem::X25519)
-                .unwrap();
         let envelopes = v["envelopes"]
             .as_array()
             .unwrap()
             .iter()
             .map(|e| hex(&e["hex"]))
             .collect();
-        (key, hex(&v["plaintext_hex"]), envelopes)
+        (
+            hex(&v["x25519_private_hex"]),
+            hex(&v["x25519_public_hex"]),
+            hex(&v["plaintext_hex"]),
+            envelopes,
+        )
     }
 
     #[test]
@@ -665,13 +730,116 @@ mod tests {
         assert!(matches!(err, TlsError::Params(_)), "{err:?}");
         let err = seal(&[0x09; 31], b"x").unwrap_err();
         assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        // 0.12.0: the message names the lengths and carries no key bytes.
+        let short = SecretBuf::from_vec(vec![0x42; 16]).unwrap();
+        let err = RecipientKey::from_private(short).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(
+            format!("{err}").contains("a private key for X-Wing must be 32 bytes, got 16"),
+            "{err}"
+        );
+        assert!(!format!("{err}").contains("4242"), "{err}");
+        let private = SecretBuf::from_vec(vec![0x42; X25519_LEN]).unwrap();
+        let err = RecipientKey::from_bytes(private, &[0x09; 31]).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(
+            format!("{err}").contains("must be 1216 bytes, got 31"),
+            "{err}"
+        );
     }
 
     #[test]
     fn a_private_and_a_public_key_that_do_not_belong_together_are_refused() {
+        // 0.12.0: for both KEMs; the public key the private key gives is
+        // compared with the one handed in.
         let (_, public) = RecipientKey::generate().unwrap();
         let other = SecretBuf::from_vec(vec![0x07; hpke::HPKE_XWING_SECRET_LEN]).unwrap();
         let err = RecipientKey::from_bytes(other, &public).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(format!("{err}").contains("does not belong"), "{err}");
+        let (_, public) = RecipientKey::generate_with(Kem::X25519).unwrap();
+        let other = SecretBuf::from_vec(vec![0x07; X25519_LEN]).unwrap();
+        let err = RecipientKey::from_bytes_with(other, &public, Kem::X25519).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert!(format!("{err}").contains("does not belong"), "{err}");
+    }
+
+    #[test]
+    fn from_private_gives_the_public_key_of_the_pair_and_opens_what_is_sealed_to_it() {
+        let (private, public) = hpke::hpke_kem_keypair().unwrap();
+        let key = RecipientKey::from_private(private).unwrap();
+        assert_eq!(key.public(), &public[..]);
+        let k = seal(&public, b"pair-secret").unwrap();
+        open(&key, &k)
+            .unwrap()
+            .expose(|b| assert_eq!(b, b"pair-secret"));
+    }
+
+    #[test]
+    fn from_private_with_x25519_gives_the_x25519_public_key_and_opens_both_forms() {
+        let (private, public, plaintext, envelopes) = earlier_vector_bytes();
+        let computed =
+            krypto::exchange::x25519_public(&SecretBuf::from_vec(private.clone()).unwrap())
+                .unwrap();
+        let key =
+            RecipientKey::from_private_with(SecretBuf::from_vec(private).unwrap(), Kem::X25519)
+                .unwrap();
+        assert_eq!(key.public(), &computed[..]);
+        assert_eq!(key.public(), &public[..]);
+        for envelope in &envelopes {
+            assert!(envelope.starts_with(EARLIER_MAGIC));
+            open(&key, envelope)
+                .unwrap()
+                .expose(|b| assert_eq!(b, &plaintext[..]));
+        }
+        let k = seal_with(&public, b"pair-secret", Kem::X25519).unwrap();
+        open(&key, &k)
+            .unwrap()
+            .expose(|b| assert_eq!(b, b"pair-secret"));
+    }
+
+    #[test]
+    fn the_same_private_bytes_named_as_the_other_kem_give_another_public_key() {
+        // The documented limit: the private key does not say its KEM. The
+        // bytes of an X25519 key, named as X-Wing, make a working X-Wing key
+        // whose public key is another one, down to its X25519 part.
+        let first = RecipientKey::from_private_with(
+            SecretBuf::from_vec(vec![0x42; 32]).unwrap(),
+            Kem::X25519,
+        )
+        .unwrap();
+        let other =
+            RecipientKey::from_private(SecretBuf::from_vec(vec![0x42; 32]).unwrap()).unwrap();
+        assert_eq!(first.public().len(), X25519_LEN);
+        assert_eq!(other.public().len(), XWING_PUBLIC_LEN);
+        assert_ne!(
+            &other.public()[XWING_PUBLIC_LEN - X25519_LEN..],
+            first.public()
+        );
+        let k = seal(other.public(), b"x").unwrap();
+        open(&other, &k).unwrap().expose(|b| assert_eq!(b, b"x"));
+        let k = seal_with(first.public(), b"x", Kem::X25519).unwrap();
+        let err = open(&other, &k).unwrap_err();
+        assert!(matches!(err, TlsError::Envelope(_)), "{err:?}");
+    }
+
+    #[test]
+    fn the_right_public_key_in_another_encoding_or_an_unusable_one_does_not_belong() {
+        // The public key must be the bytes the private key gives, not a key
+        // that decodes to the same point.
+        let private = || SecretBuf::from_vec(vec![0x42; X25519_LEN]).unwrap();
+        let right = krypto::exchange::x25519_public(&private()).unwrap();
+        let mut top_bit = right;
+        top_bit[31] |= 0x80;
+        assert_ne!(top_bit, right);
+        for public in [top_bit, [0u8; X25519_LEN], [0xff; X25519_LEN]] {
+            let err = RecipientKey::from_bytes_with(private(), &public, Kem::X25519).unwrap_err();
+            assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+            assert!(format!("{err}").contains("does not belong"), "{err}");
+        }
+        let (secret, mut public) = hpke::hpke_kem_keypair().unwrap();
+        public[XWING_PUBLIC_LEN - 1] |= 0x80;
+        let err = RecipientKey::from_bytes(secret, &public).unwrap_err();
         assert!(matches!(err, TlsError::Params(_)), "{err:?}");
         assert!(format!("{err}").contains("does not belong"), "{err}");
     }
@@ -702,13 +870,24 @@ mod tests {
     #[test]
     fn an_x_wing_roundtrip_runs_on_a_256_kib_thread_stack() {
         // krypto states 192 KiB for the HPKE operations in a debug build; the
-        // test profile is one.
+        // test profile is one. 0.12.0: a key from its private key alone, and
+        // one whose pair is checked, are the same key, made on this stack too.
         std::thread::Builder::new()
             .stack_size(256 * 1024)
             .spawn(|| {
                 let (n, public) = RecipientKey::generate().unwrap();
                 let k = seal(&public, b"x").unwrap();
                 open(&n, &k).unwrap().expose(|b| assert_eq!(b, b"x"));
+
+                let (private, public) = hpke::hpke_kem_keypair().unwrap();
+                let pair =
+                    RecipientKey::from_bytes(crate::secret::copy(&private).unwrap(), &public)
+                        .unwrap();
+                let alone = RecipientKey::from_private(private).unwrap();
+                assert_eq!(alone.public(), pair.public());
+                let k = seal(&public, b"x").unwrap();
+                open(&alone, &k).unwrap().expose(|b| assert_eq!(b, b"x"));
+                open(&pair, &k).unwrap().expose(|b| assert_eq!(b, b"x"));
             })
             .unwrap()
             .join()

@@ -279,11 +279,14 @@ reserved once at that file's bound of 1 MiB, and is wiped *(0.12.0)*. What nettl
   (aws-lc-rs) loads them under `Zeroizing`.
 - The base64 buffer inside the PEM reader of `rustls-pki-types`.
 - What krypto expands from a recipient's X-Wing private key each time it opens with it, at
-  `envelope::open` and in the pair check of `RecipientKey::from_bytes` and `from_bytes_with`, and
-  when `generate` or `generate_with` makes an X-Wing pair *(0.12.0)*: the 32-byte key lies on the
-  stack, and X-Wing expands it into the ML-KEM decapsulation key and an X25519 secret in ordinary
-  memory, not locked. X-Wing wipes them when they are dropped, and krypto overwrites the stack
-  afterwards.
+  `envelope::open`, each time it gives its public key with `hpke_kem_public`, at
+  `RecipientKey::from_private`, `from_private_with` and in the pair check of `from_bytes` and
+  `from_bytes_with`, and when `generate` or `generate_with` makes an X-Wing pair *(0.12.0)*: the
+  32-byte key lies on the stack, and X-Wing expands it into the ML-KEM decapsulation key and an
+  X25519 secret in ordinary memory, not locked. X-Wing wipes them when they are dropped, and krypto
+  overwrites the stack afterwards. For an X25519 recipient key, `hpke_kem_public` gives the public
+  key with krypto's `x25519_public`, which copies the private key onto the stack into
+  x25519-dalek's secret type; krypto overwrites the stack afterwards here too.
 
 **The honest limit:** `TlsMaterial` keeps the
 key as rustls' `PrivateKeyDer` (wrapped in `Zeroizing`, ordinary heap), and rustls holds
@@ -1728,9 +1731,11 @@ pub const XWING_PUBLIC_LEN: usize = 1216;                     // (0.12.0)
 impl RecipientKey {                       // Debug: [REDACTED]; the private key lives in a SecretBuf
     pub fn from_bytes(private: krypto::SecretBuf, public: &[u8]) -> Result<Self, TlsError>;   // X-Wing; consumes — the secret-types rule (0.12.0)
     pub fn from_bytes_with(private: krypto::SecretBuf, public: &[u8], kem: krypto::hpke::Kem) -> Result<Self, TlsError>;   // (0.12.0)
+    pub fn from_private(private: krypto::SecretBuf) -> Result<Self, TlsError>;   // X-Wing; the public key computed; consumes (0.12.0)
+    pub fn from_private_with(private: krypto::SecretBuf, kem: krypto::hpke::Kem) -> Result<Self, TlsError>;   // (0.12.0)
     pub fn generate() -> Result<(Self, Vec<u8>), TlsError>;   // X-Wing; (key, public)
     pub fn generate_with(kem: krypto::hpke::Kem) -> Result<(Self, Vec<u8>), TlsError>;   // (0.12.0)
-    pub fn public(&self) -> &[u8];                             // the public key it was made or given with (0.12.0)
+    pub fn public(&self) -> &[u8];                             // the public key it was made with, or the one its private key gives (0.12.0)
 }
 
 pub fn seal(recipient_public: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, TlsError>;   // X-Wing only (0.12.0)
@@ -1745,22 +1750,38 @@ cannot open.
 
 - **The default KEM is X-Wing**, ML-KEM-768 with X25519. ML-KEM-768 is designed to stand against
   a quantum computer, so that an envelope recorded today stays closed to whoever has one later;
-  X25519 still protects it against anyone without one, should ML-KEM-768 fail. `generate` and
-  `from_bytes` make and take X-Wing key pairs, and `seal` seals only to an X-Wing public key. A
-  32-byte public key given to `seal` or `from_bytes` is an X25519 key and is `Params`, with the
-  way to use it by choice in the message. `generate` keeps the private key inside the
-  `RecipientKey`, which gives no way to read it. A key that must outlive the process is made with
-  krypto's `krypto::hpke::hpke_kem_keypair()`, which gives the 32-byte private key as a
-  `krypto::SecretBuf` and the 1216-byte public key; the program stores both and hands them to
-  `from_bytes` when it starts.
-- **An existing X25519 key is used by choice**: `from_bytes_with(private, public, Kem::X25519)`
-  with its 32 private bytes and the public key `krypto::exchange::x25519_public` gives for them,
-  and `seal_with(public, plaintext, Kem::X25519)` where it is sealed to. `generate_with(Kem::X25519)`
-  makes a new X25519 pair by the same choice. Such an envelope has **no protection against a
-  quantum computer**: one computed recipient key opens every envelope sealed to it.
+  X25519 still protects it against anyone without one, should ML-KEM-768 fail. `generate`,
+  `from_private` *(0.12.0)* and `from_bytes` make and take X-Wing keys, and `seal` seals only to an
+  X-Wing public key. A 32-byte public key given to `seal` or `from_bytes` is an X25519 key and is
+  `Params`, with the way to use it by choice in the message. `generate` keeps the private key
+  inside the `RecipientKey`, which gives no way to read it.
+- **A key that must outlive the process** is made with krypto's `krypto::hpke::hpke_kem_keypair()`,
+  which gives the 32-byte private key as a `krypto::SecretBuf` and the 1216-byte public key. The
+  program stores the private key and, when it starts, hands it to `from_private`, which computes
+  the public key from it with krypto's `hpke_kem_public` *(0.12.0)*; or it stores both and hands
+  them to `from_bytes`, which checks that they belong together.
+- **What the private key alone does not say** *(0.12.0)*: a private key is 32 bytes for both
+  KEMs, and any 32 bytes are a private key of either, so `from_private_with` cannot tell which
+  KEM a key was made for. Naming another KEM than the key was made for is not an error: it gives a
+  valid key of that other KEM, with another public key, which opens nothing sealed to the first. A
+  program that stores the private key alone stores which KEM it is for, or uses the default
+  throughout. `from_bytes` and `from_bytes_with` detect it: the public key handed in has the
+  length of the KEM it was made for, 32 bytes for X25519 and 1216 for X-Wing, and a public key of
+  the other KEM's length is `Params`.
+- **An existing X25519 key is used by choice**: `from_private_with(private, Kem::X25519)` with its
+  32 private bytes *(0.12.0)*, or `from_bytes_with(private, public, Kem::X25519)` with those and
+  the public key `krypto::exchange::x25519_public` gives for them, and
+  `seal_with(public, plaintext, Kem::X25519)` where it is sealed to. `generate_with(Kem::X25519)`
+  makes a new X25519 pair by the same choice and keeps its private key inside the `RecipientKey`.
+  A new X25519 key that must be stored is made with krypto's
+  `krypto::hpke::hpke_kem_keypair_with(Kem::X25519)`, which gives the 32-byte private key as a
+  `krypto::SecretBuf` and the 32-byte public key *(0.12.0)*. Such an envelope has **no
+  protection against a quantum computer**: one computed recipient key opens every envelope sealed
+  to it.
 - A key opens only envelopes of its own KEM, and nothing is negotiated. `from_bytes` and
-  `from_bytes_with` check that the private and the public key belong together, by sealing a probe
-  to the public key and opening it with the private key; `public()` gives the public key back.
+  `from_bytes_with` check that the private and the public key belong together, by computing the
+  public key from the private key and comparing it with the one given *(0.12.0)*; `public()`
+  gives the public key back.
 - Sizes: for X-Wing a 32-byte private key, a 1216-byte public key and an envelope 1147 bytes
   longer than the plaintext (the 11-byte header, the 1120-byte `enc` and the 16-byte tag); for
   X25519 32, 32 and 59 bytes.
@@ -1770,7 +1791,8 @@ cannot open.
   process and is not an error nettls can return.
 - **An envelope in nettls' own earlier form** *(0.12.0)*, magic `NETENV\x01\x00`, is opened by
   `open` with the X25519 key it was sealed to, a `RecipientKey` made with
-  `from_bytes_with(private, public, Kem::X25519)`; `open` tells the two forms apart by the magic.
+  `from_private_with(private, Kem::X25519)` or `from_bytes_with(private, public, Kem::X25519)`;
+  `open` tells the two forms apart by the magic.
   The form is the sender's ephemeral X25519 key, then a krypto blob sealed with a key krypto's HKDF
   derives from the shared secret and both public keys; the blob's header names its AEAD,
   AEGIS-256, XChaCha20-Poly1305 or AES-256-GCM. nettls never makes one: `seal` and `seal_with`
@@ -1793,11 +1815,12 @@ largest blob, is `Envelope`, refused before the key is used, and so is one whose
 refuses as no blob; one whose sender's key would force a predictable shared secret, or whose blob
 is not sealed to this key or was altered, is `ProofInvalid` *(0.12.0)*. A key generation or seal
 krypto cannot carry out is `Envelope`, with krypto's text, which names what failed: krypto gives a failed random source and locked
-memory that cannot be had as one class, so nettls claims neither. A new pair whose keys do not
-have the KEM's lengths, and a probe that opens to other content than was sealed, are `Envelope`
-too. An envelope not sealed to the key, or altered, cut short or given an unknown version or
-algorithm past its magic, is `ProofInvalid`. A plaintext, a probe or a secret of an opening that
-cannot be held in locked memory is `LockedMemory`.
+memory that cannot be had as one class, so nettls claims neither. A public key krypto cannot
+compute from a private key is `Envelope`, with krypto's text *(0.12.0)*. A new pair whose keys do
+not have the KEM's lengths, and a public key computed from a private key that does not have the
+KEM's length *(0.12.0)*, are `Envelope` too. An envelope not sealed to the key, or altered, cut
+short or given an unknown version or algorithm past its magic, is `ProofInvalid`. A plaintext or
+a secret of an opening that cannot be held in locked memory is `LockedMemory`.
 
 ## `lockbox` — lock with a password
 

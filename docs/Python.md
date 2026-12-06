@@ -355,18 +355,36 @@ assert envelope.open(key, sealed) == b"only the recipient may see"
 The key is X-Wing by default. `RecipientKey.generate()` keeps the private key inside the key,
 which gives no way to read it. A key that must outlive the process is made with
 `krypto_py.hpke.hpke_kem_keypair()`, which gives the 32-byte private key as a `krypto_py.SecretBuf`
-and the 1216-byte public key as `bytes`: the program stores the private key's bytes (`expose`
-gives them) and the public key, and hands both to `envelope.RecipientKey.from_bytes(private,
-public)` as `bytes` when it starts.
+and the 1216-byte public key as `bytes`. The program stores the private key's bytes (`expose`
+gives them) and, when it starts, hands them as `bytes` to
+`envelope.RecipientKey.from_private(private)`, which computes the public key from them
+*(0.12.0)*; or it stores the public key too and hands both to
+`envelope.RecipientKey.from_bytes(private, public)`, which checks that they belong together.
 
-An existing X25519 key is used only by choice. `envelope.RecipientKey.from_bytes_with(private,
-public, Kem.X25519)` takes the 32 private bytes as `bytes`, and a `SecretBuf` raises `TypeError`;
-the public key is what `krypto_py.exchange.x25519_public` gives when handed the private key as a
-`krypto_py.SecretBuf`. `envelope.seal_with(public, plaintext, Kem.X25519)` seals to it; `Kem` is
-`nettls_py.Kem`. Such an envelope has no protection against a quantum computer *(0.12.0)*.
+The private key does not say which KEM it is for: it is 32 bytes for both, and any 32 bytes are
+a private key of either *(0.12.0)*. Naming another KEM than the key was made for, in
+`RecipientKey.from_private_with(private, kem)`, is not an error: it gives a valid key of that
+other KEM, with another public key, which opens nothing sealed to the first. A program that
+stores the private key alone stores which KEM it is for, or uses the default throughout.
+`from_bytes` and `from_bytes_with` detect it: the public key handed in has the length of the KEM
+it was made for, 32 bytes for X25519 and 1216 for X-Wing, and a public key of the other KEM's
+length raises `ParamsError`.
+
+An existing X25519 key is used only by choice. `envelope.RecipientKey.from_private_with(private,
+Kem.X25519)` *(0.12.0)* and `envelope.RecipientKey.from_bytes_with(private, public, Kem.X25519)`
+take the 32 private bytes as `bytes`, and a `SecretBuf` raises `TypeError`; the public key
+`from_bytes_with` takes is what `krypto_py.exchange.x25519_public` gives when handed the private
+key as a `krypto_py.SecretBuf`. `envelope.seal_with(public, plaintext, Kem.X25519)` seals to it;
+`Kem` is `nettls_py.Kem`, and krypto_py's own `krypto_py.hpke.Kem` given to nettls_py's functions
+raises `TypeError`. `RecipientKey.generate_with(Kem.X25519)` makes a new X25519 key by the same
+choice and keeps its private key inside the key. A new X25519 key that must be stored is made
+with `krypto_py.hpke.hpke_kem_keypair_with(krypto_py.hpke.Kem.X25519)`, which gives the 32-byte
+private key as a `krypto_py.SecretBuf` and the 32-byte public key as `bytes` *(0.12.0)*. Such an
+envelope has no protection against a quantum computer *(0.12.0)*.
 
 An envelope in nettls' own earlier form, magic `NETENV`, is opened by `envelope.open` with the X25519
-key it was sealed to, made with `RecipientKey.from_bytes_with(private, public, Kem.X25519)`. An
+key it was sealed to, made with `RecipientKey.from_private_with(private, Kem.X25519)` or
+`RecipientKey.from_bytes_with(private, public, Kem.X25519)`. An
 X-Wing key raises `EnvelopeError`, and so does an envelope shorter than its magic and the sender's
 key, or one whose content is not a krypto blob; another X25519 key, or an envelope altered so that
 it does not authenticate, raises `ProofInvalidError`. nettls never makes one *(0.12.0)*.

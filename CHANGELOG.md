@@ -549,6 +549,16 @@ ordinary buffer and then moved there. What is written to disk is the same
 bytes as before. The `Io` error for a buffer that could not be reserved for
 the two announcer files is gone with that buffer.
 
+### Added — a recipient key from its private key alone *(2026-12-06)*
+
+`envelope::RecipientKey::from_private` and `from_private_with`, in Rust and in
+Python, build the key from the private key, and krypto computes the public
+key, so a program can store the private key alone. `from_bytes` and
+`from_bytes_with` keep their form and still refuse a public key that does not
+belong to the private one; they now compare the two instead of sealing and
+opening a probe. The private key does not say which KEM it is for: a program
+that stores it alone stores that too, or uses the default throughout.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

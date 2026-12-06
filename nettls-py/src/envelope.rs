@@ -33,6 +33,25 @@ impl RecipientKey {
             .map_err(err)
     }
 
+    /// An X-Wing key from its private key alone; the public key is computed
+    /// from it.
+    #[staticmethod]
+    fn from_private(private: &[u8]) -> PyResult<Self> {
+        let key = hold(private, "a recipient key")?;
+        nettls::envelope::RecipientKey::from_private(key)
+            .map(|inner| Self { inner })
+            .map_err(err)
+    }
+
+    /// A key for the named KEM from its private key alone.
+    #[staticmethod]
+    fn from_private_with(private: &[u8], kem: Kem) -> PyResult<Self> {
+        let key = hold(private, "a recipient key")?;
+        nettls::envelope::RecipientKey::from_private_with(key, kem.into())
+            .map(|inner| Self { inner })
+            .map_err(err)
+    }
+
     /// A new X-Wing key and its public part.
     #[staticmethod]
     fn generate() -> PyResult<(Self, Bytes)> {

@@ -28,12 +28,14 @@
 //! - **rcgen at generation.** The freshly generated key pair passes through
 //!   rcgen's `KeyPair` before it becomes ours.
 //! - **krypto's X-Wing expansion** *(0.12.0)*. Each time krypto opens with a
-//!   recipient's X-Wing private key — `envelope::open`, and the pair check of
-//!   `RecipientKey::from_bytes` and `from_bytes_with` — and when `generate` or
-//!   `generate_with` makes an X-Wing pair, the 32-byte key lies on the stack,
-//!   and X-Wing expands it into the ML-KEM decapsulation key and an X25519
-//!   secret in ordinary memory, not locked. X-Wing wipes them when they are
-//!   dropped, and krypto overwrites the stack afterwards.
+//!   recipient's X-Wing private key — `envelope::open` — or gives the public
+//!   key of one with `hpke_kem_public` — `RecipientKey::from_private`,
+//!   `from_private_with`, and the pair check of `from_bytes` and
+//!   `from_bytes_with` — and when `generate` or `generate_with` makes an X-Wing
+//!   pair, the 32-byte key lies on the stack, and X-Wing expands it into the
+//!   ML-KEM decapsulation key and an X25519 secret in ordinary memory, not
+//!   locked. X-Wing wipes them when they are dropped, and krypto overwrites the
+//!   stack afterwards.
 //! - **krypto's Ed25519 signing** *(0.12.0)*. When a message is signed with an
 //!   Ed25519 key, which is only by the caller's choice, and when a key change
 //!   is made from one, krypto does not overwrite the stack afterwards, as it
@@ -44,7 +46,10 @@
 //!   it copies the recipient's X25519 private key onto the stack and builds
 //!   the shared secret in x25519-dalek's types, and krypto does not overwrite
 //!   the stack afterwards, as it does after its HPKE operations, which call the
-//!   same key agreement inside them.
+//!   same key agreement inside them. For an X25519 recipient key,
+//!   `hpke_kem_public` gives the public key with krypto's `x25519_public`,
+//!   which copies the private key onto the stack into x25519-dalek's secret
+//!   type; krypto overwrites the stack afterwards.
 //!
 //! Anything short-lived we cannot put in a `SecretBuf` (PEM handed in by the
 //! consumer) is a `Zeroizing<Vec<u8>>` — guaranteed wipe, no lock. The PKCS#8
