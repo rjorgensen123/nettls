@@ -570,9 +570,11 @@ impl Announcer {
         .ok_or_else(|| files::missing(&path))?;
         let out = crate::lockbox::unlock(pw, &file).map_err(|e| files::in_file(e, &path))?;
         out.expose(|b| {
-            // Split on the raw bytes, and parse both parts where they lie in
-            // locked memory: no copy of the key on the way *(0.12.0)*. The
-            // origin is the one `TlsMaterial::load` gives PEM from memory.
+            // Split on the raw bytes where they lie in locked memory, so the
+            // PEM is not copied to be split *(0.12.0)*. The PEM reader that
+            // parses the key copies its base64 into ordinary memory, as
+            // `secret.rs` says. The origin is the one `TlsMaterial::load`
+            // gives PEM from memory.
             const MARKER: &[u8] = b"-----BEGIN PRIVATE KEY-----";
             let key_start = b
                 .windows(MARKER.len())

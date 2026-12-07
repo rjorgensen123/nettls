@@ -6,9 +6,11 @@
 //! `[REDACTED]` in `Debug`, and readable only inside an `expose` closure. That
 //! covers the PKCS#8 keys of the generation triple ([`OwnMaterial`],
 //! [`Pending`]), the anchor handed to the consumer ([`TlsMaterial::anchor_pkcs8`]),
-//! the PEM read from disk, the PEM unlocked from `material.locked`, whose
-//! chain and key are parsed where they lie *(0.12.0)*, and the PEM written to
-//! disk. What the announcer locks, and the previous-key file, are built in
+//! the PEM read from disk, the PEM unlocked from `material.locked`, which is
+//! split into chain and key where it lies *(0.12.0)*, and the PEM written to
+//! disk. The PEM reader that parses a key read from disk or unlocked copies
+//! its base64 out of locked memory; that copy is named below. What the
+//! announcer locks, and the previous-key file, are built in
 //! place in locked memory, and sealed or written from there *(0.12.0)*. The
 //! key material that opens an envelope in nettls' own earlier form, the shared
 //! secret followed by the two public keys, is built in place in locked memory
@@ -16,15 +18,35 @@
 //! into one buffer reserved once at that file's bound, and is wiped
 //! *(0.12.0)*.
 //!
-//! **The honest limit.** Five places hold key material outside our fence, and
+//! **The honest limit.** Nine places hold key material outside our fence, and
 //! no amount of wrapping here changes that:
 //!
+//! - **The PEM reader's buffers.** Every private key nettls reads from PEM is
+//!   read by the PEM reader of `rustls-pki-types`, which copies the key's
+//!   base64 into a buffer of its own in ordinary memory and frees it without
+//!   wiping it. When that buffer grows for a long key, the blocks it leaves
+//!   are freed the same way; and when the base64 cannot be decoded, so is the
+//!   part of the key decoded before the fault. A private-key block in the
+//!   certificate PEM a program gives or names, a combined file or the same PEM
+//!   given as both, lies in an ordinary buffer that is not wiped, and the
+//!   reader of the certificates decodes every block it knows, so it copies and
+//!   decodes that key too, into ordinary buffers it frees unwiped, also when
+//!   the load succeeds.
 //! - **rustls' own key.** `TlsMaterial` keeps the key as rustls'
 //!   `PrivateKeyDer` because that is the only type rustls accepts. We wrap it
 //!   in [`zeroize::Zeroizing`] as the first thing done with it *(0.12.0)*, so
 //!   it is wiped on drop, also when the pair is refused, but it is ordinary heap
-//!   — not locked. And when a `ServerConfig` is built, the rustls provider parses
-//!   the key into its own structures, which live as long as the config does.
+//!   — not locked. The copies `TlsMaterial` hands to rustls with `clone_key()`,
+//!   to check the pair and to build a config, are loaded by rustls' provider
+//!   (aws-lc-rs) under `Zeroizing`. And when a `ServerConfig` is built, the
+//!   rustls provider parses the key into its own structures, which live as long
+//!   as the config does.
+//! - **The handshake secrets and record keys of a TLS connection.** rustls and
+//!   the cipher library hold them in their own memory, not locked. For the
+//!   AEGIS-256 suite nettls adds, nettls holds the record key in a `Zeroizing`
+//!   array, wiped when rustls drops the suite's encrypter or decrypter but not
+//!   locked, and copies it for each record into a value of the `aegis` crate
+//!   that is not wiped.
 //! - **rcgen at generation.** The freshly generated key pair passes through
 //!   rcgen's `KeyPair` before it becomes ours.
 //! - **krypto's X-Wing expansion** *(0.12.0)*. Each time krypto opens with a
@@ -41,6 +63,12 @@
 //!   is made from one, krypto does not overwrite the stack afterwards, as it
 //!   does after the hybrid's work; what the signing leaves on the stack stays
 //!   there until it is overwritten.
+//! - **krypto's P-256 signing.** When a message is signed with a
+//!   certificate's ECDSA P-256 key, with `krypto::sign::ecdsa_p256_sign`, and
+//!   when such a key is checked with `ecdsa_p256_public`, krypto parses the key
+//!   into the `p256` crate's signing key, which wipes its scalar when it is
+//!   dropped, and does not overwrite the stack afterwards; what the parsing and
+//!   the signing leave on the stack stays there until it is overwritten.
 //! - **krypto's X25519 key agreement** *(0.12.0)*. Opening an envelope in
 //!   nettls' own earlier form calls `krypto::exchange::x25519_shared` directly:
 //!   it copies the recipient's X25519 private key onto the stack and builds
@@ -50,14 +78,21 @@
 //!   `hpke_kem_public` gives the public key with krypto's `x25519_public`,
 //!   which copies the private key onto the stack into x25519-dalek's secret
 //!   type; krypto overwrites the stack afterwards.
+//! - **serde_json's digits** *(0.12.0)*. As the previous key is written to
+//!   `previous-key.json` and read back from it, with or without a password,
+//!   serde_json formats or reads the digits of each of its bytes on its stack,
+//!   which is not overwritten afterwards. The buffers themselves are the ones
+//!   named above, and are wiped.
 //!
 //! Anything short-lived we cannot put in a `SecretBuf` (PEM handed in by the
 //! consumer) is a `Zeroizing<Vec<u8>>` — guaranteed wipe, no lock. The PKCS#8
-//! built from a SEC1 key has no such intermediate *(0.12.0)*: the scalar goes
-//! straight into a `SecretBuf`, and the key is assembled in one buffer of its
-//! final size, which `SecretBuf::from_vec` wipes as it takes it over. Nor has
-//! the PEM of a key nettls writes *(0.12.0)*: its base64 goes straight into a
-//! `SecretBuf`, and the PEM is assembled from it in the same way.
+//! built from a SEC1 key passes through ordinary buffers that are wiped
+//! *(0.12.0)*: the scalar is copied into one, which `SecretBuf::from_vec` wipes
+//! as it takes it over, and the key is assembled in one buffer of its final
+//! size, which is wiped in the same way. So does the PEM of a key nettls writes
+//! *(0.12.0)*: its base64 is made in an ordinary buffer, wiped in the same way
+//! as it goes into a `SecretBuf`, and the PEM is assembled from it in one
+//! buffer of its final size, wiped in the same way.
 //! `pem::wipe`, the best-effort loop this crate
 //! carried under `forbid(unsafe_code)`, is gone: `zeroize` does the same job
 //! with a guarantee, and without `unsafe` in this crate.
@@ -81,6 +116,20 @@ use crate::error::TlsError;
 /// cannot be locked [`TlsError::LockedMemory`] *(0.12.0)*.
 pub(crate) fn hold(v: Vec<u8>) -> Result<SecretBuf, TlsError> {
     SecretBuf::from_vec(v).map_err(|e| TlsError::not_held("a private key", e))
+}
+
+/// Refuses content of `len` bytes over `krypto::MAX_DATA_BYTES` before it is
+/// copied anywhere, with the answer `SecretBuf::from_vec` gives for it:
+/// [`TlsError::Params`], naming `what` *(0.12.0)*.
+pub(crate) fn check_len(what: &str, len: usize) -> Result<(), TlsError> {
+    let max = krypto::MAX_DATA_BYTES;
+    if len > max {
+        return Err(TlsError::not_held(
+            what,
+            krypto::Error::Format(format!("secret is {len} bytes — max {max}")),
+        ));
+    }
+    Ok(())
 }
 
 /// A second locked copy. `SecretBuf` is deliberately not `Clone`; this is the
@@ -202,6 +251,18 @@ mod tests {
         assert!(
             matches!(&err, TlsError::Encode(s) if s == "the test value"),
             "{err:?}"
+        );
+    }
+
+    #[test]
+    fn check_len_refuses_with_the_text_krypto_gives_for_the_same_length() {
+        let len = krypto::MAX_DATA_BYTES + 1;
+        let kryptos = SecretBuf::from_vec(vec![0u8; len]).unwrap_err();
+        let err = check_len("the plaintext", len).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            TlsError::not_held("the plaintext", kryptos).to_string()
         );
     }
 

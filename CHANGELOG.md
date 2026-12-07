@@ -636,6 +636,14 @@ and `pin::classify` does not answer `Untrusted` for it. The key in an announced
 certificate must be a point on P-256 where the certificate is read. A stored
 key-change message is added to the test vectors.
 
+### Fixed — an envelope that cannot get locked memory says so *(2026-12-07)*
+
+Opening an envelope in the earlier form gives `LockedMemory`, where it gave
+`Envelope`, when locked memory cannot be had for the key it derives. `seal_with`
+and `lock_with` check the size bound before they copy the plaintext.
+`src/secret.rs` also names the PEM reader's buffer and the secrets of a TLS
+connection among the places where key material is outside locked memory.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

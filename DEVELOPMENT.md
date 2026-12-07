@@ -35,8 +35,9 @@ the [README](README.md) and under [`docs/`](docs/Home.md).
   the consumer installs a logger.
 - **Fail-closed.** What cannot be done as promised is an error, never a weaker result.
 - **Private keys the crate holds are in krypto's locked memory** and wiped when dropped. The
-  exceptions are stated in `src/secret.rs`: rustls' copy of the key is not locked, short-lived
-  buffers are wiped but not locked, and a new key passes through rcgen before the crate holds it.
+  exceptions are stated in `src/secret.rs`, among them: rustls' copy of the key is not locked,
+  short-lived buffers are wiped but not locked, except the PEM reader's, which is not wiped, and
+  a new key passes through rcgen before the crate holds it.
   Types that hold a key do not show it in `Debug`. Guards, for `TlsMaterial`, `CertSource` and
   `RecipientKey`: `debug_never_leaks_the_key` in `tests/selfsigned.rs` and
   `the_key_is_redacted_in_debug` in `src/envelope.rs`.

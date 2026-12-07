@@ -24,9 +24,10 @@ use crate::signature::p256_public_key as ec_p256_public_key;
 ///   have been incomprehensible.
 /// - Everything else (RSA) → an explanatory error.
 ///
-/// On the `Sec1` path the scalar is in locked memory from the moment it is
-/// read out, and the PKCS#8 is assembled in one buffer that is moved into
-/// locked memory and wiped *(0.12.0)*.
+/// On the `Sec1` path the scalar is read out into locked memory through an
+/// ordinary buffer of its 32 bytes, which is wiped as it is taken over, and
+/// the PKCS#8 is assembled in one buffer that is moved into locked memory and
+/// wiped *(0.12.0)*.
 pub(crate) fn pkcs8_p256(
     key: &PrivateKeyDer<'static>,
     cert_der: &[u8],
@@ -71,8 +72,9 @@ fn sec1_form_error() -> TlsError {
     )
 }
 
-/// Extracts the private scalar from a SEC1 `ECPrivateKey`, straight into
-/// locked memory *(0.12.0)*.
+/// Extracts the private scalar from a SEC1 `ECPrivateKey` into locked memory,
+/// through an ordinary buffer of its 32 bytes, which `SecretBuf::from_vec`
+/// wipes as it takes it over *(0.12.0)*.
 ///
 /// ```text
 /// ECPrivateKey ::= SEQUENCE {

@@ -277,7 +277,30 @@ reserved once at that file's bound of 1 MiB, and is wiped *(0.12.0)*. What nettl
   themselves are the ones named above, and are wiped *(0.12.0)*.
 - The copies of the key `TlsMaterial` hands to rustls (`clone_key()`); rustls' provider
   (aws-lc-rs) loads them under `Zeroizing`.
-- The base64 buffer inside the PEM reader of `rustls-pki-types`.
+- The buffer of the PEM reader of `rustls-pki-types`, which reads every private key nettls reads
+  from PEM: it copies the key's base64 into the buffer, in ordinary memory, and frees it without
+  wiping it. When the buffer grows for a long key, the blocks it leaves are freed the same way;
+  and when the base64 cannot be decoded, so is the part of the key decoded before the fault. A
+  private-key block in the certificate PEM a program gives or names, a combined file or the same
+  PEM given as both, lies in an ordinary buffer that is not wiped, and the reader of the
+  certificates decodes every block it knows, so it copies and decodes that key too, into ordinary
+  buffers it frees unwiped, also when the load succeeds.
+- The handshake secrets and record keys of a TLS connection, held by rustls and the cipher
+  library in their own memory, not locked. For the AEGIS-256 suite nettls adds, nettls holds the
+  record key in a `Zeroizing` array, wiped when rustls drops the suite's encrypter or decrypter
+  but not locked, and copies it for each record into a value of the `aegis` crate that is not
+  wiped.
+- What krypto's Ed25519 signing leaves on the stack, when a message is signed with an Ed25519
+  key, which is only by the caller's choice, and when a key change is made from one: krypto does
+  not overwrite the stack afterwards, as it does after the hybrid's work *(0.12.0)*.
+- What krypto's P-256 signing leaves on the stack, when a message is signed with a certificate's
+  ECDSA P-256 key, with `krypto::sign::ecdsa_p256_sign`, and when such a key is checked with
+  `ecdsa_p256_public`: krypto parses the key into the `p256` crate's signing key, which wipes its
+  scalar when it is dropped, and does not overwrite the stack afterwards.
+- What krypto's X25519 key agreement leaves on the stack when an envelope in nettls' own earlier
+  form is opened: `krypto::exchange::x25519_shared` copies the recipient's X25519 private key onto
+  the stack and builds the shared secret in x25519-dalek's types, and krypto does not overwrite
+  the stack afterwards, as it does after its HPKE operations *(0.12.0)*.
 - What krypto expands from a recipient's X-Wing private key each time it opens with it, at
   `envelope::open`, each time it gives its public key with `hpke_kem_public`, at
   `RecipientKey::from_private`, `from_private_with` and in the pair check of `from_bytes` and
@@ -1962,7 +1985,7 @@ pub enum TlsError {
 | `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous), or an approval signed with a key not in the registry |
 | `Sign` | signing failed, with krypto's reason; also a hybrid private key given to `Receipt::new`, `Handled::new` or `Approval::new` that is not 64 bytes, with krypto's text, which gives both lengths *(0.12.0)*; also a private key given to a `new_with` or to `KeyChange::new` that is not of the length its kind takes, with krypto's text *(0.12.0)*; also `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is not a usable ECDSA P-256 key *(0.12.0)* |
 | `Negotiation` | a call of the retired signed support statement *(0.12.0)*: `SupportStatement::signed`, `SupportStatement::verify` and `choose` return it, with a text that says nettls does not negotiate an algorithm between its ends and that the program chooses the algorithm in its own code; nothing else in nettls gives it; the message is that text alone, without a prefix |
-| `Envelope` | the sealed envelope or the password lock failed: a locked file too short for its header and salt, wrong format, or a key, derivation or sealing step *(0.11.0)*, except, in the password lock, memory for the key, which is `LockedMemory`, and a nonce that cannot be drawn, which is `Random` *(0.12.0)*; longer than krypto allows for a blob or an envelope *(0.12.0)*, except a locked file on disk, which is `Io` before it is read *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)*; an envelope that names another KEM than the key's *(0.12.0)*; an envelope in nettls' own earlier form given to a key that is not X25519, or shorter than its magic and the sender's key, or longer than those and krypto's largest blob *(0.12.0)*; a sealed value cut short, or altered so that it no longer authenticates, is `ProofInvalid` |
+| `Envelope` | the sealed envelope or the password lock failed: a locked file too short for its header and salt, wrong format, or a key, derivation or sealing step *(0.11.0)*, except memory for the key, in the password lock and as an envelope is opened, which is `LockedMemory`, and a nonce the password lock cannot draw, which is `Random` *(0.12.0)*; longer than krypto allows for a blob or an envelope *(0.12.0)*, except a locked file on disk, which is `Io` before it is read *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)*; an envelope that names another KEM than the key's *(0.12.0)*; an envelope in nettls' own earlier form given to a key that is not X25519, or shorter than its magic and the sender's key, or longer than those and krypto's largest blob *(0.12.0)*; a sealed value cut short, or altered so that it no longer authenticates, is `ProofInvalid` |
 | `LockedMemory` | a secret could not be held in locked memory (`mlock`, `RLIMIT_MEMLOCK`) *(0.11.0)*, also while the pair in `new/` is loaded to restore a promised rotation at start *(0.12.0)*; a secret over krypto's size limit is `Params` *(0.12.0)* |
 | `Random` | random numbers could not be obtained; the message says why *(0.11.0)* |
 | `LockPoisoned` | a thread panicked while holding one of the crate's locks — a bug, not an input error *(0.11.0)* |
@@ -2300,7 +2323,7 @@ size (`read` when it is given no buffer) with `ValueError`.
 | | Rust | Python |
 |---|---|---|
 | Private keys the crate holds (`TlsMaterial`, `Announcer`, `RecipientKey`) | `Announcer` and `RecipientKey`: in krypto's locked memory, kept out of core dumps on Linux, wiped on drop. `TlsMaterial`: rustls' `PrivateKeyDer` in `Zeroizing`, wiped on drop, ordinary heap, not locked; rustls holds its own parsed copy for as long as a config or resolver built from it lives, the resolver an `Announcer` switches included | The same: the objects hold Rust memory |
-| What goes in | `SecretBuf`, `SecretString` | Copied in. The `bytes` or `str` passed stays as Python keeps it, neither locked nor wiped. A key given inside a tuple (`Announcement.new`, `OwnMaterial(…)`) passes through an ordinary buffer made by PyO3, which is wiped as the key is taken into locked memory *(0.12.0)*. It is not wiped when the call is refused before that because an argument cannot be converted, and any other copy PyO3 makes while converting is not nettls's to wipe |
+| What goes in | `SecretBuf`, `SecretString` | Copied in. The `bytes` or `str` passed stays as Python keeps it, neither locked nor wiped. A key given inside a tuple (`Announcement.new`, `OwnMaterial(…)`) passes through an ordinary buffer made by PyO3, which is wiped as the key is taken into locked memory *(0.12.0)*. It is not wiped when the call is refused before that because an argument cannot be converted, and any other copy PyO3 makes while converting is not nettls's to wipe. `lockbox.lock`, `lock_with` and `unlock` take the password into locked memory, after checking its length, before nettls checks the size of the plaintext or the file: memory that cannot be locked for the password is `LockedMemoryError`, also for an input over the bound |
 | What comes out | `SecretBuf` | `bytes`: a copy Python holds, neither locked nor wiped |
 | Locked memory | Counted against `RLIMIT_MEMLOCK` of the process | The same, in the Python process |
 | `fork` | The child's copies of locked pages are not locked | The same |

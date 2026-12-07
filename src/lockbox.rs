@@ -74,6 +74,7 @@ pub fn lock(password: &SecretString, plaintext: &[u8]) -> Result<Vec<u8>, TlsErr
 /// for [`lock`] *(0.12.0)*.
 pub fn lock_with(password: &SecretString, plaintext: &[u8], alg: Alg) -> Result<Vec<u8>, TlsError> {
     check_password_len(password)?;
+    crate::secret::check_len("the plaintext", plaintext.len())?;
     let plaintext = SecretBuf::from_vec(plaintext.to_vec())
         .map_err(|e| TlsError::not_held("the plaintext", e))?;
     lock_held(password, &plaintext, alg)
@@ -258,14 +259,16 @@ mod tests {
         let mut file = lock(&pw("secret"), b"something important").unwrap();
         let last = file.len() - 1;
         file[last] ^= 0x01;
-        assert!(unlock(&pw("secret"), &file).is_err());
+        let err = unlock(&pw("secret"), &file).unwrap_err();
+        assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
     }
 
     #[test]
     fn altered_salt_is_rejected() {
         let mut file = lock(&pw("secret"), b"something important").unwrap();
         file[MAGIC.len()] ^= 0x01;
-        assert!(unlock(&pw("secret"), &file).is_err());
+        let err = unlock(&pw("secret"), &file).unwrap_err();
+        assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
     }
 
     #[test]

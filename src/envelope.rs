@@ -295,6 +295,7 @@ pub fn seal(recipient_public: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, TlsErr
 /// Like [`seal`], but with the KEM named *(0.12.0)*: `Kem::X25519` seals to an
 /// existing X25519 public key (32 bytes). The errors are those of `seal`.
 pub fn seal_with(recipient_public: &[u8], plaintext: &[u8], kem: Kem) -> Result<Vec<u8>, TlsError> {
+    crate::secret::check_len("the plaintext", plaintext.len())?;
     let plaintext = SecretBuf::from_vec(plaintext.to_vec())
         .map_err(|e| TlsError::not_held("the plaintext", e))?;
     seal_held(recipient_public, &plaintext, kem)
@@ -396,9 +397,9 @@ fn open_earlier(key: &RecipientKey, envelope: &[u8]) -> Result<SecretBuf, TlsErr
 /// sealed with.
 ///
 /// The key material is built in place in locked memory *(0.12.0)*. Key
-/// material that cannot be held in locked memory is
-/// [`TlsError::LockedMemory`]; a derivation krypto refuses is
-/// [`TlsError::Envelope`].
+/// material, or a derived key, that cannot be held in locked memory is
+/// [`TlsError::LockedMemory`]; a derivation krypto refuses for another reason
+/// is [`TlsError::Envelope`].
 fn earlier_key(
     shared: &SecretBuf,
     sender: &[u8],
@@ -409,7 +410,17 @@ fn earlier_key(
     let root = krypto::MasterKey::from_bytes(material)
         .map_err(|e| TlsError::Envelope(format!("could not build the key root: {e}")))?;
     root.derive(EARLIER_INFO, sender)
-        .map_err(|e| TlsError::Envelope(format!("key derivation failed: {e}")))
+        .map_err(earlier_key_failed)
+}
+
+/// The error for a derivation of [`earlier_key`] that krypto refuses
+/// *(0.12.0)*: memory that cannot be locked for the key is
+/// [`TlsError::LockedMemory`], any other refusal [`TlsError::Envelope`].
+fn earlier_key_failed(e: krypto::Error) -> TlsError {
+    match e {
+        krypto::Error::Hardening(_) => TlsError::not_held("the AEAD key of the envelope", e),
+        _ => TlsError::Envelope(format!("key derivation failed: {e}")),
+    }
 }
 
 /// The private and the public key length of `kem`, as krypto states them. A
@@ -637,6 +648,35 @@ mod tests {
         let err = open(&key, &envelope).unwrap_err();
         assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
         assert!(format!("{err}").contains("ephemeral key"), "{err}");
+    }
+
+    #[test]
+    fn an_earlier_key_that_cannot_be_held_is_locked_memory_and_another_refusal_envelope() {
+        let err = earlier_key_failed(krypto::Error::Hardening("mlock refused".into()));
+        assert!(
+            matches!(&err, TlsError::LockedMemory(s)
+                if s.starts_with("the AEAD key of the envelope")),
+            "{err:?}"
+        );
+        let err = earlier_key_failed(krypto::Error::Format("empty info".into()));
+        assert!(
+            matches!(&err, TlsError::Envelope(s) if s.starts_with("key derivation failed")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_plaintext_over_krypto_limit_is_refused_as_lock_with_refuses_it() {
+        // The same class and text as `lockbox::lock_with` gives for it, whose
+        // test makes an input of this size too.
+        let large = vec![0u8; krypto::MAX_DATA_BYTES + 1];
+        let (_, public) = x25519_key();
+        let err = seal_with(&public, &large, Kem::X25519).unwrap_err();
+        assert!(matches!(err, TlsError::Params(_)), "{err:?}");
+        let password = krypto::SecretString::from_string("secret".into()).unwrap();
+        let locked =
+            crate::lockbox::lock_with(&password, &large, krypto::Alg::Aegis256).unwrap_err();
+        assert_eq!(err.to_string(), locked.to_string());
     }
 
     #[test]

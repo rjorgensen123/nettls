@@ -108,9 +108,9 @@ pub enum TlsError {
     /// another KEM than the key's. The blob in a locked file, or *(0.12.0)* an envelope,
     /// that starts with krypto's magic but was cut short, or altered so that it
     /// no longer authenticates, is [`TlsError::ProofInvalid`].
-    /// In the password lock, memory that cannot be had for the key is
-    /// [`TlsError::LockedMemory`] and a nonce that cannot be drawn is
-    /// [`TlsError::Random`] *(0.12.0)*;
+    /// Memory that cannot be had for the key, in the password lock and as an
+    /// envelope is opened, is [`TlsError::LockedMemory`], and a nonce the
+    /// password lock cannot draw is [`TlsError::Random`] *(0.12.0)*;
     /// also content krypto refuses as too large after opening *(0.12.0)*. A
     /// wrong key or password is [`TlsError::ProofInvalid`]. A locked file on
     /// disk over the bound is [`TlsError::Io`], before it is read *(0.12.0)*.

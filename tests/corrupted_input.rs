@@ -13,6 +13,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
 
+use krypto::hpke::Kem;
 use krypto::{SecretBuf, SecretString};
 use nettls::announcement::{self as ann, Announcement, AnnouncementJson, Handled, HandledJson};
 use nettls::announcement::{IdentityJson, Receipt, ReceiptJson};
@@ -260,9 +261,30 @@ fn a_corrupted_pin_never_panics() {
 fn a_corrupted_envelope_never_panics() {
     let (key, public) = RecipientKey::generate().unwrap();
     let sealed = envelope::seal(&public, b"example content").unwrap();
-    no_panics(feed_all("envelope", &sealed, ITERATIONS, |t| {
+    let xwing = feed_all("envelope", &sealed, ITERATIONS, |t| {
         envelope::open(&key, t).is_ok()
-    }));
+    });
+    // The X25519 key of the earlier-form vectors opens both its envelope in
+    // that form and an X25519 envelope sealed to it.
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/testvectors/envelope-earlier.json"
+    );
+    let raw = std::fs::read_to_string(path).expect("the earlier-form envelopes");
+    let v = serde_json::from_str::<serde_json::Value>(&raw).expect("JSON");
+    let hex = |value: &serde_json::Value| krypto::hex::decode(value.as_str().unwrap()).unwrap();
+    let private = SecretBuf::from_vec(hex(&v["x25519_private_hex"])).unwrap();
+    let public = hex(&v["x25519_public_hex"]);
+    let key = RecipientKey::from_bytes_with(private, &public, Kem::X25519).unwrap();
+    let earlier = hex(&v["envelopes"][0]["hex"]);
+    let earliers = feed_all("envelope in the earlier form", &earlier, ITERATIONS, |t| {
+        envelope::open(&key, t).is_ok()
+    });
+    let sealed = envelope::seal_with(&public, b"example content", Kem::X25519).unwrap();
+    let x25519 = feed_all("X25519 envelope", &sealed, ITERATIONS, |t| {
+        envelope::open(&key, t).is_ok()
+    });
+    no_panics([xwing, earliers, x25519].concat());
 }
 
 /// Before `unlock` derives a key from the password, it checks that the file
