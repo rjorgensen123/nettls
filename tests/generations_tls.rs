@@ -1694,6 +1694,68 @@ fn after_a_restart_a_peer_taken_out_of_the_list_is_not_waited_for() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn after_a_restart_a_peer_added_to_the_list_is_waited_for() {
+    // `portal` comes into the consumer's list after the announcement, at the
+    // next start: it is waited for, and is given the same announcement
+    // (0.12.0).
+    nettls::install_crypto_provider();
+    let dir = std::env::temp_dir().join(format!("nettls-peer-added-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let c0 = generation();
+    let announced = {
+        let announcer = announcer_for(&dir, &c0, &["service"]);
+        let k = announcer.prepare(100).unwrap();
+        let (receipt, key) = receipt_for(&announcer, "service");
+        announcer.acked("service", &receipt, &key).unwrap();
+        k
+    }; // the process "dies"
+
+    let announcer = announcer_for(&dir, &c0, &["service", "portal"]);
+    assert_eq!(announcer.status(0, 0).unwrap().waiting_for, ["portal"]);
+    assert!(
+        announcer.roll_if_ready(200).unwrap().is_none(),
+        "rolled without portal"
+    );
+    assert_eq!(announcer.pending().unwrap(), Some(announced));
+    let (receipt, key) = receipt_for(&announcer, "portal");
+    announcer.acked("portal", &receipt, &key).unwrap();
+    assert!(
+        announcer.roll_if_ready(200).unwrap().is_some(),
+        "could not roll"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_promise_that_does_not_name_who_has_answered_is_read_by_its_waiting_list() {
+    // The promise file without `answered`: the start waits for the peers in
+    // its waiting list that are in the consumer's list, and for no other
+    // (0.12.0).
+    nettls::install_crypto_provider();
+    let dir = std::env::temp_dir().join(format!("nettls-no-answered-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let c0 = generation();
+    {
+        let announcer = announcer_for(&dir, &c0, &["service"]);
+        announcer.prepare(100).unwrap();
+        let (receipt, key) = receipt_for(&announcer, "service");
+        announcer.acked("service", &receipt, &key).unwrap();
+    } // the process "dies"
+    let file = dir.join(nettls::announcer::PENDING_FILE);
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(json.as_object_mut().unwrap().remove("answered").is_some());
+    std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let announcer = announcer_for(&dir, &c0, &["service", "portal"]);
+    assert!(announcer.status(0, 0).unwrap().waiting_for.is_empty());
+    assert!(announcer.roll_if_ready(200).unwrap().is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Rotates once without a password in a fresh directory named after `name`,
 /// lets `edit` change `previous-key.json`, and builds the announcer again over
 /// the same directory, as the next start would.

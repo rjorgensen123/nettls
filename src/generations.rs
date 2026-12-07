@@ -235,6 +235,10 @@ impl Generations {
     /// happens. If it is anything else, rejecting it is **not** this
     /// function's job — the handshake has already done that
     /// (`accepted_in_handshake`).
+    ///
+    /// Call it only after the handshake signature has held, as [`Trust`]
+    /// does: it promotes on the fingerprint alone, and `next` is public, so a
+    /// certificate seen before its signature holds proves nothing *(0.12.0)*.
     pub fn observed(&mut self, fp: &str) -> bool {
         let Some(n) = &self.next else { return false };
         if !same_fingerprint(n.fingerprint(), fp) {

@@ -599,6 +599,14 @@ certificate it showed, as with a server that shows a pinned certificate without
 holding its key. In Python it is `HandshakeSignatureError`. Such a handshake was
 refused before as well.
 
+### ⚠ Fixed — a peer added after the announcement is waited for *(2026-12-07)*
+
+An announcer that starts with a rotation pending waits for every peer on the
+program's list that has not answered, also one added after the announcement, and
+that peer is given the same announcement. `pending-rotation.json` gets the field
+`answered`; a file without it is read as before. `prepare` writes the file before
+the announcement can be read, and `Pending.new_pkcs8` is marked deprecated.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

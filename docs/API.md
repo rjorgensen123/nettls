@@ -579,6 +579,7 @@ impl Generations {
     pub fn receive(&mut self, k: &Announcement, expected_announcer: &str)
         -> Result<Received, TlsError>;   // another announcer is refused, nothing stored (0.12.0)
     pub fn observed(&mut self, fp: &str) -> bool;                    // promotion ON OBSERVATION
+        // call only after the handshake signature has held (0.12.0)
     pub fn accepted_in_handshake(&self) -> Vec<&Generation>;         // current + next — NEVER previous
     pub fn for_signing(&self) -> (Option<&Generation>, &Generation); // (previous, current)
     pub fn current(&self) -> &Generation;
@@ -590,6 +591,9 @@ impl Generations {
 
 The two roles do not overlap: `previous` verifies announcements but lets no one into a
 handshake.
+
+`observed` promotes on the fingerprint alone, and `next` is public: call it only after the
+handshake signature has held, as `Trust` does *(0.12.0)*.
 
 `restore` checks the shape only: `previous`, `current` and `next` must be pairwise different, else
 `Params`.
@@ -1058,6 +1062,7 @@ impl Schedule {
     pub fn new(peers: impl IntoIterator<Item = String>, attempt_at: i64)
         -> Result<Self, TlsError>;               // peers checked (0.12.0)
     pub fn add_peer(&mut self, name: impl Into<String>) -> Result<(), TlsError>;   // checked (0.12.0)
+        // a peer already in the schedule is left as it is (0.12.0)
     pub fn remove_peer(&mut self, name: &str);   // no proof: the operator's named way out (0.12.0)
     pub fn should_announce(&self, now: i64) -> bool;
     pub fn announced(&mut self, now: i64);
@@ -1077,7 +1082,7 @@ impl Schedule {
     pub fn next_retry(&self, now: i64) -> Result<Option<i64>, TlsError>;       // Result (0.12.0)
     pub fn alarm(&self, now: i64) -> bool;
     pub fn restore_announced(&mut self, waiting_for: Vec<String>, first_announced: i64);  // after restart;
-                                       // only peers in the list given to `new` (0.11.0)
+                                       // only peers the schedule holds (0.11.0)
 }
 
 pub fn draw_roll_time(issued: i64) -> Result<i64, TlsError>;   // issued + 7 d ± 2 d (CSPRNG)
@@ -1123,8 +1128,10 @@ Peer names are checked when they are given (`Schedule::new`, `add_peer`, `Announ
 *(0.12.0)*: each must be a component name, by `require_component_name` (`[a-z0-9-]{1,32}`), and a
 schedule holds at most 1024 different peers. A name outside the rule, or a peer beyond the bound, is
 `Params`, and nothing changes; `Schedule::new` gives the place in the list of a name it refuses. A
-peer already in the schedule can be added again at the bound. The acker of a receipt or handled
-message must be a component name and equal to the peer's name.
+peer already in the schedule can be added again at the bound. Adding a peer that is already in the
+schedule changes nothing: one that has acknowledged the pending announcement stays acknowledged
+*(0.12.0)*. The acker of a receipt or handled message must be a component name and equal to the
+peer's name.
 
 ### `Status` — for alerting
 
@@ -1176,6 +1183,7 @@ pub struct OwnMaterial {                       // keys as SecretBuf since 0.8.3 
 }
 pub struct Pending {                           // Debug (redacted) — NOT Clone since 0.8.3
     pub announcement: Announcement, pub new_cert_pem: String, pub new_pkcs8: krypto::SecretBuf }
+    // new_pkcs8 is deprecated: nettls does not use it, and it will be removed (0.12.0)
 pub struct OwnTrio {                           // fingerprints only — never keys
     pub previous_fingerprint: Option<String>,
     pub current_fingerprint: String,
@@ -1205,6 +1213,7 @@ impl Announcer {
         -> Result<(), TlsError>;   // the same, for a Handled (0.12.0)
     pub fn add_peer(&self, name: impl Into<String>) -> Result<(), TlsError>;   // persists (0.11.0)
         // the name is checked as Schedule::add_peer checks it; nothing changes on an error (0.12.0)
+        // a pending rotation waits for the new peer; nothing is announced again (0.12.0)
     pub fn remove_peer(&self, name: &str) -> Result<(), TlsError>;             // persists (0.11.0)
         // no proof: the operator's named way out (0.12.0)
     pub fn roll_if_ready(&self, now: i64) -> Result<Option<String>, TlsError>;
@@ -1233,12 +1242,23 @@ of neither 1984 nor 32 bytes, or one krypto refuses, is `Params` from `verify` *
 other refusal is `TlsError::ProofInvalid`, a message whose form does not fit the kind of the key
 included *(0.12.0)*. On a refusal neither the waiting list nor the saved promise changes.
 `acked_handled` saves the promise as `acked` does. `remove_peer` takes no proof: it is the
-operator's named way out, not an acknowledgement.
+operator's named way out, not an acknowledgement. Removing a peer drops its answer to the pending
+announcement. The removal holds across a restart only when the program's list no longer names the
+peer: one still on that list at the next start is waited for again *(0.12.0)*.
 
-`prepare` and `acked` save the promise themselves, so a restart resumes it *(0.10.0)*. When the
+`add_peer` while a rotation is pending puts the new peer on the waiting list. Nothing is announced
+again for it: `pending` and `prepare` give the same announcement, with the same certificate and the
+same time of the first announcement, for the program to send to it. A peer already in the list is
+left as it is: one that has acknowledged stays acknowledged *(0.12.0)*.
+
+`prepare` and `acked` save the promise themselves, so a restart resumes it *(0.10.0)*. `prepare`
+saves it before it puts the announcement in memory, so `pending` and `own_trio` cannot give the
+announcement to another thread before the promise is on disk *(0.12.0)*. When the
 promise cannot be written, the call returns the error and leaves memory as it was before it: a
-`prepare` then leaves nothing pending, so its announcement does not exist, and `acked`,
-`acked_handled`, `add_peer` and `remove_peer` leave the schedule as it was *(0.12.0)*. With nothing
+`prepare` then leaves nothing pending, so its announcement has not been handed out, and `acked`,
+`acked_handled`, `add_peer` and `remove_peer` leave the schedule as it was *(0.12.0)*. When only the
+directory sync after the write of a `prepare` failed, the promise is in place, and the next start
+restores it as pending *(0.12.0)*. With nothing
 pending, `prepare` checks the current signing key, and the previous one when there is one, wherever
 it came from, before anything is made or written: one that is not a usable ECDSA P-256 key is
 `Sign`, naming the key, with krypto's reason *(0.12.0)*. A switch
@@ -1326,6 +1346,15 @@ longest file `lockbox::unlock` takes (header, salt and krypto's largest blob), a
 `previous-key.json` and `pending-rotation.json` against 1 MiB. A file that grows past
 its bound while it is read is refused the same way, also for the pair in `new/` read while a
 promised rotation is restored at start *(0.12.0)*.
+`pending-rotation.json` holds the announcement, its certificate, the time of the first
+announcement, the peers still waited for (`waiting_for`) and the peers counted as answered
+(`answered`, always written) *(0.12.0)*. At start, when `answered` is there, every peer the
+`Schedule` given to `Announcer::new` holds that is not in it is waited for, so a peer that came onto
+the list after the announcement is waited for too. A file without `answered` is read by its
+`waiting_for`: the peers in it that the `Schedule` holds are waited for, and every other peer the
+`Schedule` holds counts as answered, one that came onto the list across that start included; the
+next write records them in `answered`, so they stay so for that rotation. An `answered` that is not
+a list of strings, `null` included, is content not of the file's form *(0.12.0)*.
 `pending-rotation.json` that is not JSON of its form, not UTF-8 included, is `Proof` naming the
 file, in fixed words that do not show the content *(0.12.0)*. A `new_cert_pem` in `pending-rotation.json`
 over `MAX_CERT_PEM_LEN` is `Proof` *(0.12.0)*. The locked and JSON files are written through a temp file beside each (`material.tmp`,

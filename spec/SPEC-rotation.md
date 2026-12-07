@@ -31,7 +31,9 @@ version has one form and one algorithm.
 
 The three generations at the receiver have different standing. The **previous** certificate
 verifies announcements and is not accepted in a handshake. The **current** one does both. The
-**next** one is accepted in a handshake and verifies nothing. The receiver moves forward when it
+**next** one is accepted in a handshake and verifies nothing. The receiver holds one next
+certificate for the previous and current certificates it holds: a later announcement for the
+same ones that verifies replaces it. The receiver moves forward when it
 meets the next certificate in a handshake whose signature holds. While it runs, nettls holds
 these generations in memory and moves them forward itself; storing them between runs is the
 program's.
@@ -103,10 +105,16 @@ a hybrid key as its old key; its new key is never an Ed25519 key.
   previous key's signature is not verified.
 - **A promise is written before it is announced, and kept.** The one who rotates makes the next
   certificate, signs the announcement and stores the promise, in that order, before anything
-  leaves. A switch goes to the certificate that was announced and to nothing else.
+  leaves. The promise holds the announcement, the time it was first published, the peers still
+  waited for and the peers counted as answered. A switch goes to the certificate that was
+  announced and to nothing else.
 - **The switch waits for the answers.** It happens when every peer on the list has answered. A
-  program may allow a switch without all answers, as a stated choice, and then only after a
-  long wait.
+  peer that comes onto the list after the announcement, also across a restart, is waited for
+  too, and is given the same announcement: nothing is announced again. The one exception is a
+  start that reads a promise which does not name the peers counted as answered: there every
+  peer on the list that the promise does not name as waited for counts as answered, one that
+  came onto the list across that start included. A program may allow a switch without all
+  answers, as a stated choice, and then only after a long wait.
 - **An announcement met again is not an error.** As long as the receiver holds that certificate
   as the next one, the announcement is recognised and answered again, so a lost answer costs a
   repetition and nothing else. A copy that arrives after the receiver has moved forward no
@@ -194,7 +202,7 @@ Where each thing stands:
 | The approval, the receipt and the handled message | the newest form and the one before it | the newest, with the hybrid signature | the earlier form, by a constructor that names Ed25519 |
 | The sealed envelope | krypto's HPKE envelope, and nettls' own earlier form with the X25519 key it was sealed to | krypto's HPKE envelope with X-Wing | an X25519 recipient key, in the newest form |
 | The announcement and the certificates | one form and one kind of key, ECDSA P-256 | the same | a post-quantum key in the certificate is not in nettls; when it comes, it enters by this frame |
-| The announcer's own files | the form nettls writes; a previous-key file that lacks what a start needs is refused | the same | none |
+| The announcer's own files | the form nettls writes; a previous-key file that lacks what a start needs is refused; a promise that does not name the peers counted as answered is read by the peers it names as waited for, and every other peer on the list counts as answered | the same | none |
 
 A signing key is replaced by the operator handing out the new one, or, by choice, by a key
 change message in which the old key vouches for the new one.

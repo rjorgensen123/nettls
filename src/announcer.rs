@@ -193,6 +193,9 @@ impl Schedule {
     /// Register a peer. From now on its acknowledgement, too, is waited for
     /// before we roll.
     ///
+    /// A peer that is already registered is left as it is: one that has
+    /// acknowledged the pending announcement stays acknowledged *(0.12.0)*.
+    ///
     /// The name must be a component name, and a schedule holds at most 1024
     /// peers; a name outside the rule, or a new peer beyond the bound, is
     /// [`TlsError::Params`], and nothing is changed *(0.12.0)*.
@@ -205,6 +208,9 @@ impl Schedule {
                  added",
                 self.peers.len()
             )));
+        }
+        if self.peers.contains(&name) {
+            return Ok(());
         }
         if let ChainState::Announced { waiting_for, .. } = &mut self.state {
             waiting_for.insert(name.clone());
@@ -1432,6 +1438,7 @@ pub struct Pending {
     /// in the memory of a process that has just promised something binding.
     ///
     /// In locked memory (0.8.3).
+    #[deprecated(note = "nettls does not use this field, and it will be removed")]
     pub new_pkcs8: krypto::SecretBuf,
 }
 
@@ -1674,6 +1681,17 @@ mod tests {
             "the service's answer must stand"
         );
         assert_eq!(r.first_announced(), Some(0), "the time must not move");
+    }
+
+    #[test]
+    fn adding_a_peer_that_has_acknowledged_leaves_it_acknowledged() {
+        // 0.12.0
+        let mut r = Schedule::new(peers(), 0).unwrap();
+        r.announced(0);
+        let (rc, key) = receipt("service");
+        r.acked("service", &rc, &key, FP).unwrap();
+        r.add_peer("service").unwrap();
+        assert_eq!(r.waiting_for(), vec!["portal"]);
     }
 }
 
@@ -2422,8 +2440,11 @@ impl Announcer {
     ///    first boot; `anchor` becomes generation 0.
     ///
     /// A pending, announced-but-not-switched rotation (M-26) is restored the
-    /// same way. So you get a correct `Announcer`, one that serves its
-    /// current certificate and, when it cannot rotate, says so in its status
+    /// same way. It waits for every peer `schedule` holds that does not count
+    /// as answered, a peer added to the list after the announcement included;
+    /// a promise file that does not name who counts as answered is read by
+    /// its waiting list *(0.12.0)*. So you get a correct `Announcer`, one that
+    /// serves its current certificate and, when it cannot rotate, says so in its status
     /// (outcome 3), or an error you must handle. (This used to be two
     /// separate calls the consumer had to remember — the trap SPEC-nettls
     /// §6.11b exists to remove.) What cannot be told from a first boot says
@@ -2730,11 +2751,16 @@ impl Announcer {
     /// the switch is made (§6.8a).
     ///
     /// The promise is saved before the announcement is returned, so a restart
-    /// resumes it (§6.9c). If saving fails, the error is returned and memory is
-    /// left as it was before the call: nothing is pending and the schedule has
-    /// not moved, so the announcement does not exist; the pair already written
-    /// to `new/` is replaced by the next call, or removed by the next start
-    /// *(0.12.0)*.
+    /// resumes it (§6.9c). It is saved before the announcement is put in
+    /// memory, too, so [`pending`](Self::pending) and
+    /// [`own_trio`](Self::own_trio) cannot give it to another thread before
+    /// the promise is on disk *(0.12.0)*. If saving fails, the error is
+    /// returned and memory is as it was before the call: nothing is pending
+    /// and the schedule has not moved, so the announcement has not been handed
+    /// out; the pair already written to `new/` is replaced by the next call,
+    /// or removed by the next start, unless only the directory sync after the
+    /// write failed: then the promise is in place, and that start restores it
+    /// as pending *(0.12.0)*.
     ///
     /// While the previous key is missing, see [`Status::previous_key_missing`],
     /// and nothing is pending, the call is [`TlsError::Io`] for the
@@ -2832,36 +2858,30 @@ impl Announcer {
         )?;
         drop(m);
 
-        // The promise is on disk before the announcement exists: if it cannot
-        // be written, memory is left as it was before the call (0.12.0).
-        let schedule_before = self
+        // The promise is on disk before the announcement is put in memory,
+        // where `pending` and `own_trio` hand it out: if it cannot be written,
+        // nothing in memory has changed (0.12.0).
+        let mut schedule = self
             .schedule
             .read()
             .map_err(|_| TlsError::poisoned("the rotation lock"))?
             .clone();
-        *self
-            .pending
-            .write()
-            .map_err(|_| TlsError::poisoned("the pending lock"))? = Some(Pending {
+        schedule.announced(now);
+        self.write_promise(&k, &pem, &schedule)?;
+        #[allow(deprecated)]
+        let pending = Pending {
             announcement: k.clone(),
             new_cert_pem: pem,
             new_pkcs8,
-        });
-        self.schedule
+        };
+        *self
+            .pending
             .write()
-            .map_err(|_| TlsError::poisoned("the rotation lock"))?
-            .announced(now);
-        if let Err(e) = self.write_pending() {
-            *self
-                .pending
-                .write()
-                .map_err(|_| TlsError::poisoned("the pending lock"))? = None;
-            *self
-                .schedule
-                .write()
-                .map_err(|_| TlsError::poisoned("the rotation lock"))? = schedule_before;
-            return Err(e);
-        }
+            .map_err(|_| TlsError::poisoned("the pending lock"))? = Some(pending);
+        *self
+            .schedule
+            .write()
+            .map_err(|_| TlsError::poisoned("the rotation lock"))? = schedule;
         Ok(k)
     }
 
@@ -2985,6 +3005,12 @@ impl Announcer {
     /// announced waits for it as well. The promise is saved at once, so the
     /// change survives a restart.
     ///
+    /// Nothing is announced again for it: [`pending`](Self::pending) and
+    /// [`prepare`](Self::prepare) give the same pending announcement, with the
+    /// same certificate and the same time of the first announcement, for the
+    /// program to send it. A peer that is already registered is left as it
+    /// is: one that has acknowledged stays acknowledged *(0.12.0)*.
+    ///
     /// nettls keeps no register of its own: the consumer's list, which goes
     /// into [`Schedule::new`] at start, must change too.
     ///
@@ -3015,6 +3041,11 @@ impl Announcer {
     /// *(0.12.0)*. A rotation already announced stops waiting for it, and the
     /// promise is saved at once. As with [`Announcer::add_peer`], the
     /// consumer's own list must change too.
+    ///
+    /// Removing a peer drops its answer to the pending announcement. The
+    /// removal holds across a restart only when the program's list no longer
+    /// names the peer: one still on that list at the next start is waited for
+    /// again *(0.12.0)*.
     ///
     /// It takes no proof: it is the operator's named way out, not an
     /// acknowledgement *(0.12.0)*.
@@ -3076,8 +3107,12 @@ impl Announcer {
     ///
     /// Everything new is written to disk and read back before anything in
     /// memory moves. If that fails, nothing has been switched, the error is
-    /// returned, and the next call tries again. An error after the switch can
-    /// only come from removing the promise or `new/`, and says so *(0.10.0)*.
+    /// returned, and the next call tries again. Once the disk holds the new
+    /// pair, handing it to the resolver can still fail, and so can a lock that
+    /// is poisoned: that error is returned as it is, without a note that the
+    /// disk is switched. An error from removing `new/` or the promise, which
+    /// comes after memory has moved, says that the switch is done
+    /// *(0.12.0)*.
     ///
     /// What is read back from `new/` must be the certificate that was
     /// announced. If it is not, the switch is refused with
@@ -3571,10 +3606,11 @@ mod lifetime_tests {
 ///
 /// **A known hole, left open** (2026-12-02). The file is cleartext and is not
 /// authenticated, also when a password locks the keys beside it, and a start
-/// trusts the waiting list and the time of the first announcement it reads
-/// from it. Someone who can write in the announcer's directory can therefore
-/// empty the list, and after the next start a switch goes through without the
-/// peers' receipts. No key is read or changed that way, and whoever can write
+/// trusts what it reads from it about which peers have answered, and the time
+/// of the first announcement. Someone who can write in the announcer's
+/// directory can therefore make it say that every peer has answered, and
+/// after the next start a switch goes through without the peers' receipts.
+/// No key is read or changed that way, and whoever can write
 /// there can already stop the node by removing a file. Closing it takes an
 /// authenticated store for the announcer's state, which is a good deal of
 /// complexity for a limited problem. This is followed up in issue #57 and
@@ -3588,7 +3624,19 @@ struct PendingOnDisk {
     new_cert_pem: String,
     /// Peers that have not yet acked.
     waiting_for: Vec<String>,
+    /// Peers counted as answered *(0.12.0)*. Always written. When it is there,
+    /// a start waits for every peer its schedule holds that is not named here,
+    /// so a peer added to the list after the announcement is waited for too; a
+    /// file without it is read by `waiting_for`. `null` is refused.
+    #[serde(default, deserialize_with = "answered_list")]
+    answered: Option<Vec<String>>,
     first_announced: i64,
+}
+
+/// Reads `answered` in the promise when it is there: a list of names, not
+/// `null` *(0.12.0)*. When it is not there, it is `None`.
+fn answered_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    <Vec<String> as serde::Deserialize>::deserialize(d).map(Some)
 }
 
 impl Announcer {
@@ -3627,11 +3675,29 @@ impl Announcer {
             .schedule
             .read()
             .map_err(|_| TlsError::poisoned("the rotation lock"))?;
+        self.write_promise(&v.announcement, &v.new_cert_pem, &r)
+    }
+
+    /// Writes the promise of `announcement`, whose certificate is
+    /// `new_cert_pem`, with who is waited for, who has answered and when it
+    /// was first announced by `schedule` *(0.12.0)*.
+    fn write_promise(
+        &self,
+        announcement: &Announcement,
+        new_cert_pem: &str,
+        schedule: &Schedule,
+    ) -> Result<(), TlsError> {
+        let path = self.dir.join(PENDING_FILE);
         let on_disk = PendingOnDisk {
-            announcement: v.announcement.to_json()?,
-            new_cert_pem: v.new_cert_pem.clone(),
-            waiting_for: r.waiting_for().into_iter().map(str::to_string).collect(),
-            first_announced: r.first_announced().unwrap_or(0),
+            announcement: announcement.to_json()?,
+            new_cert_pem: new_cert_pem.to_string(),
+            waiting_for: schedule
+                .waiting_for()
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            answered: Some(schedule.answered()),
+            first_announced: schedule.first_announced().unwrap_or(0),
         };
         let text = serde_json::to_string_pretty(&on_disk)
             .map_err(|e| TlsError::Encode(format!("the pending rotation as JSON: {e}")))?;
@@ -3651,8 +3717,13 @@ impl Announcer {
     /// and awaits the new certificate, would be left holding a promise nobody keeps.
     ///
     /// **The material is read from `new/`, not from the file.** The file
-    /// carries only the announcement and who we are waiting for; the private
-    /// key lies where it was written in `prepare`. A promise whose certificate
+    /// carries only the announcement, who we are waiting for and who counts as
+    /// answered; the private key lies where it was written in `prepare`. When
+    /// the file names who counts as answered, every peer the schedule given
+    /// to [`Announcer::new`] holds that is not among them is waited for, one
+    /// added to the list after the announcement included; a file that does
+    /// not name them is read by its waiting list, through
+    /// [`Schedule::restore_announced`] *(0.12.0)*. A promise whose certificate
     /// is already the current one was switched before the restart; only its
     /// cleanup is left, and that is done here *(0.10.0)*. That holds too for a
     /// switch [`Announcer::restore_material`] has just finished *(0.12.0)*.
@@ -3734,20 +3805,25 @@ impl Announcer {
         let der = m.leaf_der()?.to_vec();
         let new_pkcs8 = crate::pkcs8::pkcs8_p256(m.key_der(), &der)?;
 
-        *self
-            .pending
-            .write()
-            .map_err(|_| TlsError::poisoned("the pending lock"))? = Some(Pending {
+        #[allow(deprecated)]
+        let pending = Pending {
             announcement: k,
             new_cert_pem: on_disk.new_cert_pem,
             new_pkcs8,
-        });
+        };
+        *self
+            .pending
+            .write()
+            .map_err(|_| TlsError::poisoned("the pending lock"))? = Some(pending);
 
         let mut r = self
             .schedule
             .write()
             .map_err(|_| TlsError::poisoned("the rotation lock"))?;
-        r.restore_announced(on_disk.waiting_for, on_disk.first_announced);
+        match on_disk.answered {
+            Some(answered) => r.restore_answered(&answered, on_disk.first_announced),
+            None => r.restore_announced(on_disk.waiting_for, on_disk.first_announced),
+        }
         Ok(true)
     }
 
@@ -3786,8 +3862,9 @@ impl Schedule {
     /// announced** — otherwise a restart would reset the 12-hour clock, and
     /// the alarm would never fire in a service that restarts often.
     ///
-    /// Only peers that are in the list given to [`Schedule::new`] are waited
-    /// for *(0.11.0)*: a peer the consumer has taken out of its list is not,
+    /// Only peers the schedule holds, those given to [`Schedule::new`] with
+    /// any added or removed since, are waited for *(0.11.0)*: a peer the
+    /// consumer has taken out of its list is not,
     /// or a decommissioned module would block the rotation. A peer
     /// left out by mistake gets a certificate it has not acked, and the trust
     /// failure that follows is visible and stops the traffic to it.
@@ -3799,6 +3876,38 @@ impl Schedule {
                 .collect(),
             first_announced,
         };
+    }
+
+    /// Sets the state back to "announced" after a restart from the peers
+    /// counted as answered *(0.12.0)*: every peer the schedule holds that is
+    /// not among `answered` is waited for, one added to the list after the
+    /// announcement included. `first_announced` is kept as
+    /// [`Schedule::restore_announced`] keeps it.
+    fn restore_answered(&mut self, answered: &[String], first_announced: i64) {
+        let answered: BTreeSet<&str> = answered.iter().map(String::as_str).collect();
+        self.state = ChainState::Announced {
+            waiting_for: self
+                .peers
+                .iter()
+                .filter(|p| !answered.contains(p.as_str()))
+                .cloned()
+                .collect(),
+            first_announced,
+        };
+    }
+
+    /// The peers counted as answered to the pending announcement: every peer
+    /// that is not waited for. Empty when nothing is announced *(0.12.0)*.
+    fn answered(&self) -> Vec<String> {
+        match &self.state {
+            ChainState::Announced { waiting_for, .. } => self
+                .peers
+                .iter()
+                .filter(|p| !waiting_for.contains(*p))
+                .cloned()
+                .collect(),
+            ChainState::Idle { .. } => Vec::new(),
+        }
     }
 }
 
@@ -5312,6 +5421,29 @@ mod bound_tests {
     }
 
     #[test]
+    fn a_pending_file_whose_answered_is_null_is_proof_naming_it() {
+        // 0.12.0: `null` is not read as a file without `answered`.
+        let d = scratch("pending-answered-null");
+        let anchor = anchor();
+        announcer(&d, &anchor, None).unwrap().prepare(100).unwrap();
+        let path = d.join(PENDING_FILE);
+        let mut on_disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        on_disk["answered"] = serde_json::Value::Null;
+        std::fs::write(&path, on_disk.to_string()).unwrap();
+        let err = refused(announcer(&d, &anchor, None));
+        assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
+        assert!(
+            err.to_string().contains(&format!(
+                "the pending file {} could not be parsed",
+                path.display()
+            )),
+            "{err}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_pending_file_whose_new_cert_pem_is_over_the_bound_is_refused() {
         // 0.12.0: the announcement in the file is left as it was written.
         let d = scratch("pending-pem");
@@ -5583,6 +5715,7 @@ mod bound_tests {
             announcement: announced.to_json().unwrap(),
             new_cert_pem: cert.pem(),
             waiting_for: vec!["service".to_string()],
+            answered: Some(Vec::new()),
             first_announced: 100,
         };
         std::fs::write(d.join(PENDING_FILE), serde_json::to_vec(&promise).unwrap()).unwrap();
