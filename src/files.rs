@@ -1810,12 +1810,17 @@ mod tests {
         out
     }
 
-    /// The fence: outside this module, no code in `src/` touches the file
-    /// system; tests may. The reader is shown to see the calls in this module,
-    /// so a reader that sees nothing cannot pass.
+    /// The fence: outside this module, no code in `src/` or in the binding's
+    /// `nettls-py/src/` touches the file system; tests may. The reader is
+    /// shown to see the calls in this module, so a reader that sees nothing
+    /// cannot pass. The published crate does not carry `nettls-py/`, and
+    /// there only `src/` is read; a `nettls-py/` without `src/`, or one that
+    /// cannot be looked at, fails.
     #[test]
     fn no_module_but_this_one_touches_the_file_system() {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let binding_crate = Path::new(env!("CARGO_MANIFEST_DIR")).join("nettls-py");
+        let binding = binding_crate.join("src");
         let calls = |path: &Path| {
             let code = without_tests(&code_only(&fs::read_to_string(path).unwrap()));
             let code = without_calls_through_files(&code);
@@ -1839,6 +1844,31 @@ mod tests {
             if path != src.join("files.rs") {
                 found.extend(calls(&path));
             }
+        }
+        match fs::metadata(&binding_crate) {
+            Ok(_) => {
+                assert!(
+                    binding.is_dir(),
+                    "{} is there, but {} is not a directory",
+                    binding_crate.display(),
+                    binding.display()
+                );
+                let paths = rust_files(&binding);
+                assert!(
+                    paths.contains(&binding.join("lib.rs")),
+                    "the fence does not see the binding's lib.rs: {paths:?}"
+                );
+                for path in paths {
+                    found.extend(calls(&path));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("the published crate does not carry nettls-py/: only src/ was read");
+            }
+            Err(e) => panic!(
+                "cannot tell whether {} is there: {e}",
+                binding_crate.display()
+            ),
         }
         assert!(
             found.is_empty(),

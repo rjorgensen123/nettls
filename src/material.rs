@@ -906,8 +906,8 @@ pub(crate) fn settle_interrupted_save(
             let unexplained = |found: String| TlsError::Io {
                 path: Some(key_tmp.clone()),
                 detail: format!(
-                    "{found}; an interrupted save cannot leave that, so nettls left it \
-                     untouched; remove it to start"
+                    "{found}; an interrupted save cannot leave that, and it may be the only \
+                     copy of a key, so nettls left it untouched; remove it to start"
                 ),
             };
             let Some(cert) = files::read(
@@ -918,7 +918,7 @@ pub(crate) fn settle_interrupted_save(
             )?
             else {
                 return Err(unexplained(format!(
-                    "it holds a key, and no certificate is in place beside it at {}",
+                    "no certificate is in place beside it at {}, so it was not read",
                     cert_path.display()
                 )));
             };
@@ -938,8 +938,7 @@ pub(crate) fn settle_interrupted_save(
                 }
                 Err(e) => {
                     return Err(unexplained(format!(
-                        "it holds a key that cannot be put in place beside the certificate in \
-                         {}: {e}",
+                        "what it holds cannot be put in place beside the certificate in {}: {e}",
                         cert_path.display()
                     )));
                 }

@@ -110,10 +110,12 @@ Known, and not handled:
 | Failure | Why |
 |---|---|
 | Two programs saving a certificate pair into the same directory at once, without an announcer | They would use the same temporary names. That is the caller's to avoid |
-| A file system, or a system, that cannot lock a directory | The hold on the directory cannot be taken there, and one announcer per directory is then the caller's to ensure |
+| A file system, or a system, that cannot lock a directory | Where the system answers that locking is not supported, and on systems other than unix, the announcer goes on without the hold, and one announcer per directory is then the caller's to ensure. Any other error from the lock call refuses the announcer: the start, or the call that would take the hold, fails with an error naming the directory |
 | A file replaced by something that blocks when opened, in the instant between being examined and being opened | Only someone who can write in the directory can do it (§5) |
 | A system without file modes and file identity | The checks that rest on them are not made there |
 | Memory running out while content is being parsed | The process ends, as for any other allocation |
+| An announcer that started when its directory was not there, and another announcer that has made the directory since and let it go | The first does not read what the other put there: its first call that finds the directory takes the hold and works from its own state, so it can put its own next certificate and promise in place of the other's, or remove the other's promise. While the other announcer holds the directory, that call is refused |
+| Two records appended to the archive of announcements at once, when it is close to its bound | The bound is checked against the length found before the record is written, with no lock, so both can pass the check and together take the archive past its bound. The archive is then refused when it is read, and so is every later append |
 
 ## 5. What it does not do
 

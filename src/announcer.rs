@@ -666,7 +666,9 @@ impl Announcer {
     /// previous-key file names as previous the material in the directory, or
     /// the anchor when the directory holds no material, and the promise
     /// announces the certificate the file names as current, another one than
-    /// the previous. A state that is not recognised is treated as before.
+    /// the previous. When the rest fits and the promise cannot be read, the
+    /// error of that read is returned, naming the promise file *(0.12.0)*. A
+    /// state that is not recognised is treated as before.
     ///
     /// Returns `true` if a chain was restored, `false` if there is no
     /// previous-key file: we have never rolled, or the file is missing, and
@@ -733,7 +735,7 @@ impl Announcer {
                     "the certificate fingerprint",
                     &krypto::sha256(m.leaf_der()?),
                 )?;
-                if self.switch_stopped(&read_back.fingerprint, &fp, c) {
+                if self.switch_stopped(&read_back.fingerprint, &fp, c)? {
                     let finished = self.finish_switch(&read_back.fingerprint, c)?;
                     self.repaired.push(self.finished_text(c));
                     finished
@@ -751,7 +753,8 @@ impl Announcer {
                     .current
                     .0
                     .clone();
-                if !(self.no_material()? && self.switch_stopped(&read_back.fingerprint, &anchor, c))
+                if !(self.no_material()?
+                    && self.switch_stopped(&read_back.fingerprint, &anchor, c)?)
                 {
                     return Err(e);
                 }
@@ -986,15 +989,21 @@ impl Announcer {
     /// the previous-key file and before it wrote the material: `on_disk`, the
     /// material in the directory or the anchor when there is none, is still
     /// `previous`, `current` is another certificate, and the promise announces
-    /// `current`. A promise that cannot be read does not count as one
-    /// *(0.12.0)*.
-    fn switch_stopped(&self, previous: &str, on_disk: &str, current: &str) -> bool {
-        same_fingerprint(previous, on_disk)
-            && !same_fingerprint(previous, current)
-            && matches!(
-                self.read_promise(),
-                Ok(Some((_, k))) if same_fingerprint(k.new_fingerprint(), current)
-            )
+    /// `current`. When the first two hold, a promise that cannot
+    /// be read is the error of that read, naming the promise file: the start
+    /// cannot go on without it either way *(0.12.0)*.
+    fn switch_stopped(
+        &self,
+        previous: &str,
+        on_disk: &str,
+        current: &str,
+    ) -> Result<bool, TlsError> {
+        if !same_fingerprint(previous, on_disk) || same_fingerprint(previous, current) {
+            return Ok(false);
+        }
+        Ok(self
+            .read_promise()?
+            .is_some_and(|(_, k)| same_fingerprint(k.new_fingerprint(), current)))
     }
 
     /// Finishes a switch from `previous` to `current` that stopped after the
@@ -2458,7 +2467,10 @@ impl Announcer {
     /// previous the material in `dir`, or the anchor when `dir` holds none,
     /// and the promise announces the certificate the file names as current,
     /// `new/` is checked as the switch checks it, written and read back. The
-    /// gate is not asked.
+    /// gate is not asked. When the rest of this fits, the file names as
+    /// current another certificate than the previous, and the promise cannot
+    /// be read, the start fails with the error of that read, naming the
+    /// promise file *(0.12.0)*.
     ///
     /// Before anything is read, what an interrupted write left in `dir` and
     /// `new/` is settled *(0.12.0)*: temp files are removed, and `cert.tmp`
@@ -2484,13 +2496,17 @@ impl Announcer {
     /// [`TlsError::Io`] naming it, and nothing is read or changed. An announcer
     /// that started before `dir` was there takes the hold with the first call
     /// that finds it there, and such a call is refused, changing nothing, when
-    /// another announcer holds `dir` *(0.12.0)*. The hold ends when the
+    /// another announcer holds `dir` *(0.12.0)*. A start that does not find
+    /// `dir` reads and changes nothing in it, also when it comes into being
+    /// while the start runs *(0.12.0)*. The hold ends when the
     /// announcer is dropped, or when the process ends. A child started as a
     /// new program does not keep it; a forked copy of the process shares it for
     /// as long as that copy lives, and must not use the announcer: every call
     /// that changes it refuses there with [`TlsError::Io`] *(0.12.0)*. Where
     /// the file system does not support locking, and on non-unix, there is no
-    /// hold.
+    /// hold. Any other error from the lock call refuses the announcer: the
+    /// start, or the call that would take the hold, is [`TlsError::Io`] naming
+    /// `dir` *(0.12.0)*.
     ///
     /// `name` must be a component name, by
     /// [`canonical::require_component_name`](crate::canonical::require_component_name),
@@ -2553,12 +2569,22 @@ impl Announcer {
 
     /// The part of [`Announcer::new`] that reads and settles the directory.
     fn start(&mut self) -> Result<(), TlsError> {
-        *self.dir_set_up.get_mut() = files::dir_is_there(&self.dir)?;
-        // The directory is held before anything in it is settled or read
-        // (0.12.0).
-        if *self.dir_set_up.get_mut() {
-            self.hold_dir()?;
+        let there = files::dir_is_there(&self.dir)?;
+        self.start_after_first_look(there)
+    }
+
+    /// The start after its first look at `dir`, which found it there or not
+    /// *(0.12.0)*. A `dir` that was there is held before anything in it is
+    /// settled or read. One that was not there holds nothing to settle or
+    /// read, and if it comes into being while the start runs, another
+    /// announcer may already hold it, so the start reads and changes nothing
+    /// in it; the first call that finds it there takes the hold.
+    fn start_after_first_look(&mut self, there: bool) -> Result<(), TlsError> {
+        *self.dir_set_up.get_mut() = there;
+        if !there {
+            return Ok(());
         }
+        self.hold_dir()?;
         self.settle_at_start()?;
         if !self.restore_material()? {
             self.adopted_without_previous = self.restore_without_previous()?;
@@ -4837,8 +4863,8 @@ mod bound_tests {
         assert!(
             text.contains(&format!(
                 "could not use {}: it holds a key that does not belong to the certificate in {}; \
-                 an interrupted save cannot leave that, so nettls left it untouched; remove it to \
-                 start",
+                 an interrupted save cannot leave that, and it may be the only copy of a key, so \
+                 nettls left it untouched; remove it to start",
                 key_tmp.display(),
                 d.join(crate::material::CERT_FILE).display()
             )),
@@ -5337,6 +5363,38 @@ mod bound_tests {
         drop((late, holder));
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&root2);
+    }
+
+    #[test]
+    fn a_start_that_found_no_directory_leaves_one_made_after_its_first_look() {
+        // 0.12.0: the steps in order, by hand. The start's first look finds
+        // no directory; another announcer's first prepare then sets it up;
+        // the rest of the start runs after that.
+        let root = scratch("held-during-start");
+        let d = root.join("announcer");
+        let anchor = anchor();
+        let mut b = announcer(&d, &anchor, None).unwrap();
+        let a = announcer(&d, &anchor, None).unwrap();
+        a.prepare(100).unwrap();
+
+        // No promise names `new/` yet, as before the other's promise is
+        // written: the pair in it is left.
+        std::fs::remove_file(d.join(PENDING_FILE)).unwrap();
+        let before = files(&d);
+        b.start_after_first_look(false).unwrap();
+        assert_eq!(files(&d), before, "something on disk changed");
+        assert!(d.join(NEW_DIR).join(crate::material::KEY_FILE).exists());
+
+        // With the promise written, the start reads nothing of it either.
+        a.prepare(100).unwrap();
+        assert!(d.join(PENDING_FILE).exists());
+        let before = files(&d);
+        b.start_after_first_look(false).unwrap();
+        assert_eq!(files(&d), before, "something on disk changed");
+        assert!(b.pending().unwrap().is_none(), "the start read the promise");
+        assert!(b.hold.lock().unwrap().is_none(), "the start took a hold");
+        drop((a, b));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The directory the child run of
@@ -5859,6 +5917,37 @@ mod bound_tests {
             "{err}"
         );
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_switch_whose_promise_cannot_be_read_is_the_error_for_the_promise() {
+        // 0.12.0: with the material in `dir`, and at a first switch, with
+        // none. The promise is a link, which the file layer refuses.
+        let anchor = anchor();
+        for material_there in [true, false] {
+            let d = scratch("stopped-switch-promise-link");
+            if material_there {
+                announcer(&d, &anchor, None)
+                    .unwrap()
+                    .save(&anchor, &d)
+                    .unwrap();
+            }
+            stop_switch_after_previous_key(&d, &anchor, None);
+            let promise = d.join(PENDING_FILE);
+            let kept = d.join("promise-kept.json");
+            std::fs::rename(&promise, &kept).unwrap();
+            std::os::unix::fs::symlink(&kept, &promise).unwrap();
+
+            let err = refused(announcer(&d, &anchor, None));
+            match &err {
+                TlsError::Io { path, .. } => {
+                    assert_eq!(path.as_deref(), Some(promise.as_path()), "{err}")
+                }
+                other => panic!("expected Io, got {other:?}"),
+            }
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     #[test]

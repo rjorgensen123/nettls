@@ -1273,8 +1273,10 @@ with the previous key names as previous the pair in `dir`, or the anchor when no
 current pair is in `dir`, and the promise announces the certificate that file names as current,
 another one than the previous, it checks `new/` as a switch does, writes the new pair and reads
 both back, with the errors a switch gives there. The gate is not asked, the file with the previous
-key is not written again, and no new rotation time is drawn. A state that does not fit this is
-treated as before. Before a switch asks the gate or reads `new/`, it checks that `now`
+key is not written again, and no new rotation time is drawn. When the rest fits and the promise
+cannot be read, the start fails with the error of that read, naming the promise file *(0.12.0)*.
+A state that does not fit this is treated as before.
+Before a switch asks the gate or reads `new/`, it checks that `now`
 plus the most `draw_roll_time` can add, 9 days less a second, fits in an `i64`; when it does not,
 the call is `Params`, the gate is not asked, and nothing has been switched *(0.12.0)*. Once it has
 read `new/` and found the announced certificate there, and before it writes anything, a switch
@@ -1418,12 +1420,16 @@ behind; a restart in the same process drops the old `Announcer` before it makes 
 `Announcer` that started before its directory was there takes the hold with the first call that
 finds the directory there: every call that changes the announcer makes sure it holds the directory
 before it writes or removes anything in it, and is refused, changing nothing, when another holds
-it. A child started as a new program does not keep the hold. A forked copy of the process, made
+it. A start that does not find its directory reads and changes nothing in it, also when the
+directory comes into being while the start runs.
+A child started as a new program does not keep the hold. A forked copy of the process, made
 without starting a new program, shares it for as long as it lives, and must not use the
 announcer: every call that changes it refuses there with `Io` naming the directory, "this
 announcer was made in another process, and a forked copy must not use it, so nothing was read or
 changed; make a new announcer in the process that is to run it". On a file system that does not support
-locking, and on non-unix, the announcer goes on without it. `TlsMaterial::save_pem` and
+locking, and on non-unix, the announcer goes on without it. Any other error from the lock call
+refuses the announcer: the start, or the call that would take the hold, is `Io` naming the
+directory. `TlsMaterial::save_pem` and
 `CertSource::auto` do not take it.
 
 `password: None` means **key material in cleartext on disk**. That is right for mode 1, where the

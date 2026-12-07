@@ -347,7 +347,7 @@ fn a_temp_key_the_save_cannot_explain_is_reported_and_left() {
     let key_tmp = dir.path().join(KEY_TMP);
     let stray = fs::read(other.path().join(KEY_FILE)).unwrap();
     fs::write(&key_tmp, &stray).unwrap();
-    let left = |e: nettls::TlsError, found: &str| {
+    let left = |e: nettls::TlsError, found: &str, kept: &[u8]| {
         assert!(
             matches!(&e, nettls::TlsError::Io { path: Some(p), .. } if *p == key_tmp),
             "{e}"
@@ -355,23 +355,35 @@ fn a_temp_key_the_save_cannot_explain_is_reported_and_left() {
         let text = e.to_string();
         assert!(text.contains(found), "{text}");
         assert!(
-            text.contains("an interrupted save cannot leave that, so nettls left it untouched; remove it to start"),
+            text.contains("an interrupted save cannot leave that, and it may be the only copy of a key, so nettls left it untouched; remove it to start"),
             "{text}"
         );
-        assert_eq!(fs::read(&key_tmp).unwrap(), stray);
+        assert_eq!(fs::read(&key_tmp).unwrap(), kept);
+        text
     };
 
     // A key that does not belong to the certificate in place.
     left(
         TlsMaterial::load(&CertSource::auto(dir.path(), params())).unwrap_err(),
         "it holds a key that does not belong to the certificate in",
+        &stray,
     );
-    // A key with no certificate beside it.
-    fs::remove_file(dir.path().join(CERT_FILE)).unwrap();
-    left(
+    // Something that is not a key is not called one.
+    fs::write(&key_tmp, b"not a key").unwrap();
+    let text = left(
         TlsMaterial::load(&CertSource::auto(dir.path(), params())).unwrap_err(),
-        "it holds a key, and no certificate is in place beside it",
+        "what it holds cannot be put in place beside the certificate in",
+        b"not a key",
     );
+    assert!(!text.contains("holds a key"), "{text}");
+    // No certificate beside it: it is not read, and not called a key.
+    fs::remove_file(dir.path().join(CERT_FILE)).unwrap();
+    let text = left(
+        TlsMaterial::load(&CertSource::auto(dir.path(), params())).unwrap_err(),
+        "no certificate is in place beside it at",
+        b"not a key",
+    );
+    assert!(!text.contains("holds a key"), "{text}");
 }
 
 #[test]

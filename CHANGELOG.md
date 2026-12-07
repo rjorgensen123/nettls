@@ -613,6 +613,14 @@ the announcement can be read, and `Pending.new_pkcs8` is marked deprecated.
 No requirement in `Cargo.toml` changes; a crate that depends on nettls resolves
 the version itself.
 
+### Fixed — an announcer's start leaves a directory made after its first look, and names a promise it cannot read *(2026-12-07)*
+
+A start that finds no directory reads and changes nothing there. After an
+interrupted switch, a promise file that cannot be read is the error, with its
+path, where the start named another cause. The error for a temporary key file
+nettls cannot explain says that it may be the only copy of a key. CI runs the
+tests that rest on file permissions as a user that is not root.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

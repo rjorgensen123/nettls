@@ -142,6 +142,25 @@ jobs:
       - name: Package check (as before publishing)
         run: cargo package --locked
 
+      # The tests that rest on file permissions skip themselves as root, which
+      # reads and removes past a mode. This runs exactly those tests, by name, as
+      # a user that is not root, and fails unless each of them ran and none
+      # skipped. It is the last step, since it hands the cargo home and `target`
+      # to that user.
+      - name: Tests that rest on file permissions (as a user that is not root)
+        run: |
+          useradd --create-home nettls-test
+          chown -R nettls-test target "$CARGO_HOME"
+          out=$(runuser -u nettls-test -- env PATH="$PATH" CARGO_HOME="$CARGO_HOME" RUSTUP_HOME="$RUSTUP_HOME" \
+            cargo test --locked --lib --test files_and_auto -- --exact --nocapture --color never \
+            files::tests::a_directory_of_its_own_whose_contents_cannot_be_reached_is_named_itself \
+            files::tests::a_removal_that_fails_names_the_path_and_what_it_means \
+            announcer::bound_tests::a_failed_removal_of_new_after_a_switch_keeps_the_promise_for_the_next_start \
+            auto_reports_an_unreadable_stored_file_and_leaves_it 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          case "$out" in *skipp*) echo "a test skipped itself" >&2; exit 1 ;; esac
+          test "$(echo "$out" | grep -c ' \.\.\. ok$')" -eq 4
+
   # `rust-version` in Cargo.toml is the oldest Rust the crate promises to build
   # with, and the jobs above run on the newest stable. This job reads the version
   # from the manifest and builds every target with exactly that Rust, so the

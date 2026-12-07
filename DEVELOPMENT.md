@@ -253,6 +253,13 @@ reviewer is named in the Reviews section of `README.md` and `docs/Home.md`.
     `cargo test --locked --all-targets`, `cargo test --locked --doc` for the examples in the doc
     comments *(0.12.0)*, `cargo doc --locked --no-deps` with `RUSTDOCFLAGS="-D warnings"`
     *(0.12.0)*, and `cargo package --locked`;
+  - as a user that is not root, the tests that rest on file permissions and skip themselves as
+    root, each by name: in `src/files.rs`,
+    `a_directory_of_its_own_whose_contents_cannot_be_reached_is_named_itself` and
+    `a_removal_that_fails_names_the_path_and_what_it_means`; in `src/announcer.rs`,
+    `a_failed_removal_of_new_after_a_switch_keeps_the_promise_for_the_next_start`; and in
+    `tests/files_and_auto.rs`, `auto_reports_an_unreadable_stored_file_and_leaves_it`. The step
+    fails unless each of them ran and none skipped *(0.12.0)*;
   - for the binding, in a virtual environment with the packages from
     `nettls-py/requirements-ci.txt`:
     `cargo clippy --locked -p nettls-py --all-targets -- -D warnings`,
