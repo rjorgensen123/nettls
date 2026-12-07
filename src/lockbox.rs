@@ -74,10 +74,18 @@ pub fn lock(password: &SecretString, plaintext: &[u8]) -> Result<Vec<u8>, TlsErr
 /// for [`lock`] *(0.12.0)*.
 pub fn lock_with(password: &SecretString, plaintext: &[u8], alg: Alg) -> Result<Vec<u8>, TlsError> {
     check_password_len(password)?;
-    crate::secret::check_len("the plaintext", plaintext.len())?;
+    check_plaintext(plaintext)?;
     let plaintext = SecretBuf::from_vec(plaintext.to_vec())
         .map_err(|e| TlsError::not_held("the plaintext", e))?;
     lock_held(password, &plaintext, alg)
+}
+
+/// Refuses a plaintext [`lock`] and [`lock_with`] refuse for its size, over
+/// `krypto::MAX_DATA_BYTES`, with the same [`TlsError::Params`] they give,
+/// without a password *(0.12.0)*. A caller can check the size before it
+/// holds the password in locked memory; [`lock_with`] calls it.
+pub fn check_plaintext(plaintext: &[u8]) -> Result<(), TlsError> {
+    crate::secret::check_len("the plaintext", plaintext.len())
 }
 
 /// [`lock`] for content already in locked memory, which is sealed where it
@@ -120,6 +128,32 @@ fn lock_held(
 /// cannot be held in locked memory is [`TlsError::LockedMemory`].
 pub fn unlock(password: &SecretString, file: &[u8]) -> Result<SecretBuf, TlsError> {
     check_password_len(password)?;
+    check_locked_file(file)?;
+    let salt = &file[MAGIC.len()..MAGIC.len() + SALT_LEN];
+    let blob = &file[MAGIC.len() + SALT_LEN..];
+
+    let dk = derive_lock_key(password, salt)?;
+
+    krypto::open(&dk, blob).map_err(|e| match e {
+        krypto::Error::Hardening(_) => TlsError::not_held("the unlocked content", e),
+        krypto::Error::Format(_) => {
+            TlsError::Envelope(format!("the locked file was not accepted: {e}"))
+        }
+        _ => TlsError::ProofInvalid(
+            "could not unlock the local state — wrong password, or the file was altered. \
+             (We store no verification hash, so this is the AEAD speaking up.)"
+                .into(),
+        ),
+    })
+}
+
+/// Refuses a locked file [`unlock`] refuses before it uses the password, with
+/// the same [`TlsError::Envelope`] it gives, in the same order: too short for
+/// the header and the salt, a header that is not nettls's, and longer than the
+/// header, the salt and krypto's largest blob *(0.12.0)*. A caller can check
+/// the file before it holds the password in locked memory; [`unlock`] calls
+/// it.
+pub fn check_locked_file(file: &[u8]) -> Result<(), TlsError> {
     if file.len() < MAGIC.len() + SALT_LEN {
         return Err(TlsError::Envelope(
             "the locked file is too short to contain header and salt".into(),
@@ -139,22 +173,7 @@ pub fn unlock(password: &SecretString, file: &[u8]) -> Result<SecretBuf, TlsErro
             file.len()
         )));
     }
-    let salt = &file[MAGIC.len()..MAGIC.len() + SALT_LEN];
-    let blob = &file[MAGIC.len() + SALT_LEN..];
-
-    let dk = derive_lock_key(password, salt)?;
-
-    krypto::open(&dk, blob).map_err(|e| match e {
-        krypto::Error::Hardening(_) => TlsError::not_held("the unlocked content", e),
-        krypto::Error::Format(_) => {
-            TlsError::Envelope(format!("the locked file was not accepted: {e}"))
-        }
-        _ => TlsError::ProofInvalid(
-            "could not unlock the local state — wrong password, or the file was altered. \
-             (We store no verification hash, so this is the AEAD speaking up.)"
-                .into(),
-        ),
-    })
+    Ok(())
 }
 
 fn seal(

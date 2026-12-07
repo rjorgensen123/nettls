@@ -701,6 +701,55 @@ def test_password_over_krypto_limit_is_params():
         L.unlock("p" * (limit + 1), b"short")
 
 
+NO_LOCKED_MEMORY = """
+import resource, sys
+import krypto_py
+import nettls_py as nettls
+
+L = nettls.lockbox
+resource.setrlimit(resource.RLIMIT_MEMLOCK, (0, resource.getrlimit(resource.RLIMIT_MEMLOCK)[1]))
+try:
+    L.lock("pw", b"x")
+    sys.exit(77)
+except nettls.LockedMemoryError:
+    pass
+plaintext = bytes(krypto_py.MAX_DATA_BYTES + 1)
+file = b"NETTLS\\x01\\x00" + bytes(32 + krypto_py.MAX_DATA_BYTES + 87)
+for call in (
+    lambda: L.lock("pw", plaintext),
+    lambda: L.lock_with("pw", plaintext, nettls.Alg.Aes256Gcm),
+    lambda: L.unlock("pw", file),
+):
+    try:
+        call()
+    except nettls.TlsError as e:
+        print(type(e).__name__, e)
+"""
+
+
+def test_an_input_over_the_bound_is_refused_by_size_also_without_locked_memory():
+    # A child with a memlock limit of zero cannot hold the password, so it
+    # gets the size refusal only if that comes first. With CAP_IPC_LOCK, as
+    # root outside a container has, no limit binds and the test is skipped.
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", NO_LOCKED_MEMORY],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if done.returncode == 77:
+        pytest.skip("no memlock limit binds this process")
+    assert done.returncode == 0, done.stderr
+    max_data = krypto_py.MAX_DATA_BYTES
+    lock, lock_with, unlock = done.stdout.splitlines()
+    for line in (lock, lock_with):
+        assert line.startswith("ParamsError "), line
+        assert "the plaintext was not accepted" in line, line
+        assert f"secret is {max_data + 1} bytes — max {max_data}" in line, line
+    assert unlock.startswith("EnvelopeError "), unlock
+    assert "the locked file is too long" in unlock, unlock
+
+
 def test_envelope_roundtrip_and_public_part():
     key, public = E.RecipientKey.generate()
     assert len(public) == E.XWING_PUBLIC_LEN

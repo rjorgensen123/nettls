@@ -644,6 +644,14 @@ and `lock_with` check the size bound before they copy the plaintext.
 `src/secret.rs` also names the PEM reader's buffer and the secrets of a TLS
 connection among the places where key material is outside locked memory.
 
+### ⚠ Fixed — what goes out is checked, and a transport that ends in a handshake is an error *(2026-12-07)*
+
+`Announcement::new` refuses a certificate whose key is not a point on P-256, as
+`verify` does. In Python, `TlsConnection.receive_eof` raises `ConnectionResetError`
+when the transport ends before the handshake is done, and the connection refuses
+to read or write after it. The lockbox refuses an input over the bound before it
+takes the password; `lockbox::check_plaintext` and `check_locked_file` are new.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

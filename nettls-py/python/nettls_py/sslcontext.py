@@ -73,7 +73,8 @@ def _ssl_error(exc: OSError) -> ssl.SSLError:
                 if hasattr(exc, name):
                     setattr(error, name, getattr(exc, name))
             return error
-    # What `TlsConnection.read` raises when the transport ended without close_notify.
+    # What `TlsConnection` raises for an ended transport: `read` when it ended without
+    # close_notify, and `receive_eof` and the calls after it when it ended during the handshake.
     if isinstance(exc, ConnectionResetError):
         return ssl.SSLEOFError(ssl.SSL_ERROR_EOF, message)
     return ssl.SSLError(ssl.SSL_ERROR_SSL, message)
@@ -208,7 +209,8 @@ class _SSLObject(_Connected):
             if not count:
                 break
             taken += count
-        # rustls takes nothing only before the handshake has completed.
+        # During the handshake rustls holds what it takes until the handshake has completed,
+        # up to its limit; once that is reached it takes nothing.
         if view.nbytes and not taken:
             raise _want_read("the TLS handshake must complete before more can be written")
         return taken

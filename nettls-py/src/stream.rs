@@ -572,9 +572,25 @@ struct Inner {
     /// rustls has been told that the transport ended.
     end_given: bool,
     peer_closed: bool,
+    /// The transport ended before the handshake finished (0.12.0).
+    ended_in_handshake: bool,
 }
 
+/// The text of the `ConnectionResetError` for a transport that ended before
+/// the handshake finished (0.12.0).
+const ENDED_IN_HANDSHAKE: &str = "the transport ended during the TLS handshake";
+
 impl Inner {
+    /// Once the transport has ended during the handshake, the connection
+    /// raises that end again, as a failed handshake raises its failure again
+    /// (0.12.0).
+    fn refuse_after_end_in_handshake(&self) -> PyResult<()> {
+        if self.ended_in_handshake {
+            return Err(PyConnectionResetError::new_err(ENDED_IN_HANDSHAKE));
+        }
+        Ok(())
+    }
+
     /// The rustls error goes inside an `io::Error`, as `complete_io` puts it,
     /// where `io_err` and `nettls::pin::classify` look for it.
     fn process(&mut self) -> io::Result<IoState> {
@@ -649,6 +665,7 @@ impl TlsConnection {
                 ended: false,
                 end_given: false,
                 peer_closed: false,
+                ended_in_handshake: false,
             }),
         }
     }
@@ -698,15 +715,25 @@ impl TlsConnection {
                 data.len()
             )));
         }
+        inner.refuse_after_end_in_handshake()?;
         inner.queue.extend(data);
         inner.feed_behind_plaintext().map_err(io_err)
     }
 
-    /// The transport has ended; applied after the queued ciphertext.
+    /// The transport has ended; applied after the queued ciphertext. When the
+    /// handshake has not finished, it raises `ConnectionResetError`, and the
+    /// connection raises it again from `receive`, `receive_eof`, `read`,
+    /// `write` and `pending`, as after a failed handshake (0.12.0).
     fn receive_eof(&self) -> PyResult<()> {
         let mut inner = lock(&self.inner)?;
+        inner.refuse_after_end_in_handshake()?;
         inner.ended = true;
-        inner.feed_behind_plaintext().map_err(io_err)
+        inner.feed_behind_plaintext().map_err(io_err)?;
+        if inner.conn.is_handshaking() {
+            inner.ended_in_handshake = true;
+            return Err(PyConnectionResetError::new_err(ENDED_IN_HANDSHAKE));
+        }
+        Ok(())
     }
 
     /// Up to `n` bytes of plaintext: `b""` when none has arrived, `None` after
@@ -720,6 +747,7 @@ impl TlsConnection {
             )));
         }
         let mut inner = lock(&self.inner)?;
+        inner.refuse_after_end_in_handshake()?;
         let mut buf = vec![0u8; n];
         match inner.conn.reader().read(&mut buf) {
             // `Ok(0)` for a non-empty buffer means `close_notify`.
@@ -748,7 +776,9 @@ impl TlsConnection {
     /// Plaintext to send; returns how much rustls took. It holds at most
     /// 64 KiB (its default) not yet taken out with `take_outgoing`.
     fn write(&self, data: &[u8]) -> PyResult<usize> {
-        lock(&self.inner)?.conn.writer().write(data).map_err(io_err)
+        let mut inner = lock(&self.inner)?;
+        inner.refuse_after_end_in_handshake()?;
+        inner.conn.writer().write(data).map_err(io_err)
     }
 
     /// All ciphertext to send, including the alert after a failure.
@@ -780,6 +810,7 @@ impl TlsConnection {
     /// is not zero.
     fn pending(&self) -> PyResult<usize> {
         let mut inner = lock(&self.inner)?;
+        inner.refuse_after_end_in_handshake()?;
         let plaintext = match inner.process() {
             Ok(state) => state.plaintext_bytes_to_read(),
             // After a failure rustls gives no total, but plaintext from before

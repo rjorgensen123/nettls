@@ -44,8 +44,10 @@ The connection is `nettls_py.stream`, which exists only in Python, as does `nett
 (below): Rust consumers drive rustls themselves, and Python has nothing that can. A caller with its
 own event loop uses its
 [`TlsConnection`](API.md#tlsconnection--the-same-connection-without-a-socket-0120), which has no
-socket. `Stream` takes a socket Python has accepted or connected, and runs TLS over it with the
-config nettls gives:
+socket; a transport that ends during its handshake is a `ConnectionResetError` from
+`receive_eof`, and from then on `receive`, `receive_eof`, `read`, `write` and `pending` raise it
+again *(0.12.0)*. `Stream` takes a socket Python has accepted or connected, and runs TLS over it
+with the config nettls gives:
 
 ```python
 import socket

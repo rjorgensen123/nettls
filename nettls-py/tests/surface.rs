@@ -59,10 +59,14 @@ const RUST_ONLY: &[(&str, &str)] = &[
     ("pin.Rejection.ProtocolVersionAlert", CLASSIFY),
     ("pin.Rejection.HandshakeFailureAlert", CLASSIFY),
     ("pin.Rejection.Other", CLASSIFY),
+    ("lockbox.check_plaintext", LOCKBOX_CHECK),
+    ("lockbox.check_locked_file", LOCKBOX_CHECK),
 ];
 
 const CLASSIFY: &str =
     "reads a Rust error; Python gets the same answer as the exceptions in stream";
+const LOCKBOX_CHECK: &str = "the check that lock, lock_with and unlock make before they use the \
+     password; the Python calls make it before they hold the password";
 
 const STREAM: &str =
     "the TLS connection over a Python socket: Rust consumers drive rustls themselves";

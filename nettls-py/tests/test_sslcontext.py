@@ -395,6 +395,20 @@ def tls_pair():
     return client, server["tls"]
 
 
+def test_a_wrapped_bio_whose_transport_ends_during_the_handshake_raises_eof_from_then_on():
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    client = client_context().wrap_bio(incoming, outgoing, server_hostname="localhost")
+    with pytest.raises(ssl.SSLWantReadError):
+        client.do_handshake()
+    incoming.write_eof()
+    with pytest.raises(ssl.SSLEOFError, match="the transport ended during the TLS handshake") as e:
+        client.do_handshake()
+    assert e.value.errno == ssl.SSL_ERROR_EOF
+    for call in (client.read, client.pending, lambda: client.write(b"x")):
+        with pytest.raises(ssl.SSLEOFError):
+            call()
+
+
 def test_a_failed_send_leaves_the_socket_unusable():
     client, server = tls_pair()
     client.settimeout(0.3)

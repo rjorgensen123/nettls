@@ -114,6 +114,32 @@ def test_a_transport_that_ends_without_close_notify_is_a_reset(server_identity):
     assert not client.peer_closed()
 
 
+@pytest.mark.parametrize("side", ["client", "server"])
+def test_a_transport_that_ends_during_the_handshake_is_raised_and_ends_the_connection(
+    server_identity, side
+):
+    client = TlsConnection.client(
+        nettls.pinned_client_config(server_identity.fingerprint_sha256()), "localhost"
+    )
+    server = TlsConnection.server(server_identity.server_config())
+    server.receive(client.take_outgoing())
+    conn = client if side == "client" else server
+    ended = "the transport ended during the TLS handshake"
+    with pytest.raises(ConnectionResetError, match=ended):
+        conn.receive_eof()
+    assert conn.is_handshaking()
+    # From then on it refuses use, as after a failed handshake.
+    for call in (
+        lambda: conn.receive(b"\x16\x03\x03"),
+        conn.receive_eof,
+        conn.read,
+        lambda: conn.write(b"x"),
+        conn.pending,
+    ):
+        with pytest.raises(ConnectionResetError, match=ended):
+            call()
+
+
 def test_a_wrong_pin_is_refused_and_leaves_an_alert_to_send(server_identity):
     other = identity("other")
     client = TlsConnection.client(

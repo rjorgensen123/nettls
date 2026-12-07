@@ -134,6 +134,10 @@ impl Announcement {
     ///
     /// A `new_cert_pem` over [`MAX_CERT_PEM_LEN`] bytes is [`TlsError::Params`],
     /// refused before it is parsed *(0.12.0)*.
+    ///
+    /// `new_cert_pem` must be an X.509 certificate with a P-256 key on the
+    /// curve, checked as [`Announcement::verify`] checks it, with the same
+    /// class and text, before anything is signed *(0.12.0)*.
     pub fn new(
         announcer: &str,
         prev: Option<(&str, &krypto::SecretBuf)>,
@@ -142,6 +146,7 @@ impl Announcement {
         sent_at: i64,
     ) -> Result<Self, TlsError> {
         let new_fp = fingerprint_from_pem(new_cert_pem)?;
+        require_p256_new_cert(new_cert_pem)?;
         let (curr_fp, curr_pkcs8) = curr;
         let prev_fp = prev.map(|(fp, _)| fp.to_string());
 
@@ -235,15 +240,7 @@ impl Announcement {
 
         // 1b. The new certificate carries the key the next announcement is
         // signed with, so it must be X.509 with a P-256 key.
-        p256_public_key(&der_from_pem(&self.new_cert_pem)?).map_err(|e| match e {
-            TlsError::Certificate(s) => {
-                TlsError::Certificate(format!("new_cert_pem in the announcement: {s}"))
-            }
-            TlsError::ProofInvalid(s) => {
-                TlsError::ProofInvalid(format!("new_cert_pem in the announcement: {s}"))
-            }
-            other => other,
-        })?;
+        require_p256_new_cert(&self.new_cert_pem)?;
 
         // 2. The announcement must apply to the identity we actually have.
         let actual_curr = receiver_fingerprint("curr_cert_der", curr_cert_der)?;
@@ -403,6 +400,25 @@ impl Announcement {
     pub fn is_bootstrap(&self) -> bool {
         self.prev_fp.is_none()
     }
+}
+
+/// Refuses a `new_cert_pem` that is not an X.509 certificate with a P-256 key
+/// on the curve, read with [`p256_public_key`]: the key the next announcement
+/// is signed with. A [`TlsError::Certificate`] or [`TlsError::ProofInvalid`]
+/// carries `new_cert_pem in the announcement:` in front of its text. Both
+/// [`Announcement::new`] and [`Announcement::verify`] check it here *(0.12.0)*.
+fn require_p256_new_cert(new_cert_pem: &str) -> Result<(), TlsError> {
+    p256_public_key(&der_from_pem(new_cert_pem)?)
+        .map(|_| ())
+        .map_err(|e| match e {
+            TlsError::Certificate(s) => {
+                TlsError::Certificate(format!("new_cert_pem in the announcement: {s}"))
+            }
+            TlsError::ProofInvalid(s) => {
+                TlsError::ProofInvalid(format!("new_cert_pem in the announcement: {s}"))
+            }
+            other => other,
+        })
 }
 
 /// The fingerprint of the receiver's certificate `der`, given to
@@ -643,6 +659,7 @@ mod tests {
         // 0.12.0: it carries the key the next announcement must be signed with.
         let c0 = generation("c0");
         let c1 = generation("c1");
+        let c2 = generation("c2");
         let ed25519 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
         let ed25519_cert = rcgen::CertificateParams::new(vec!["c2".to_string()])
             .unwrap()
@@ -651,21 +668,58 @@ mod tests {
         let not_a_certificate =
             String::from_utf8(crate::pem::encode("CERTIFICATE", b"not a certificate").unwrap())
                 .unwrap();
+        // The last bit of the point's y flipped: the key keeps its form but is
+        // not on the curve.
+        let point = p256_public_key(&c2.der).unwrap();
+        let at = c2
+            .der
+            .windows(point.len())
+            .position(|w| w == point.as_slice())
+            .expect("the point in the certificate");
+        let mut off_curve_der = c2.der.clone();
+        off_curve_der[at + point.len() - 1] ^= 0x01;
+        let off_curve =
+            String::from_utf8(crate::pem::encode("CERTIFICATE", &off_curve_der).unwrap()).unwrap();
 
-        for new_cert_pem in [ed25519_cert.pem(), not_a_certificate] {
-            let k = Announcement::new(
+        for (new_cert_pem, reason) in [
+            (ed25519_cert.pem(), "not ECDSA (id-ecPublicKey)"),
+            (not_a_certificate, "new_cert_pem in the announcement: "),
+            (off_curve, "is not a point on the curve P-256"),
+        ] {
+            // What a receiver can be sent: an announcement signed with the
+            // keys it trusts, made here without `new`, which refuses it.
+            let new_fp = fingerprint_from_pem(&new_cert_pem).unwrap();
+            let message =
+                canonical::rotate_v2("gateway", Some(&c0.fp), &c1.fp, &new_fp, 100).unwrap();
+            let received = Announcement {
+                announcer: "gateway".to_string(),
+                prev_fp: Some(c0.fp.clone()),
+                curr_fp: c1.fp.clone(),
+                new_fp,
+                new_cert_pem: new_cert_pem.clone(),
+                sent_at: 100,
+                sig_prev: Some(crate::signature::sign_p256(&c0.pkcs8, &message).unwrap()),
+                sig_curr: crate::signature::sign_p256(&c1.pkcs8, &message).unwrap(),
+            };
+            let refused = received
+                .verify("gateway", Some(&c0.der), &c1.der)
+                .unwrap_err();
+            let text = format!("{refused}");
+            assert!(
+                text.contains("new_cert_pem in the announcement: ") && text.contains(reason),
+                "unexpected error: {text}"
+            );
+
+            // The one who makes it is refused with the same class and text.
+            let made = Announcement::new(
                 "gateway",
                 Some((&c0.fp, &c0.pkcs8)),
                 (&c1.fp, &c1.pkcs8),
                 &new_cert_pem,
                 100,
             )
-            .unwrap();
-            let err = k.verify("gateway", Some(&c0.der), &c1.der).unwrap_err();
-            assert!(
-                format!("{err}").contains("new_cert_pem in the announcement"),
-                "unexpected error: {err}"
-            );
+            .unwrap_err();
+            assert_eq!(format!("{made:?}"), format!("{refused:?}"));
         }
     }
 

@@ -736,7 +736,8 @@ component name; one outside the rule is `Params`, and is not shown *(0.12.0)*.
 
 `verify` requires `new_cert_pem` to be an X.509 certificate with a P-256 key, right after the
 fingerprint check and before the rest is checked: it is the key the next announcement is signed
-with *(0.12.0)*.
+with *(0.12.0)*. `new` refuses a `new_cert_pem` that is not such a certificate by the same check,
+with the same class and text, before anything is signed *(0.12.0)*.
 
 The order of the checks in `verify`: the expected announcer and the announcer, `new_fingerprint`
 against `new_cert_pem`, the key in `new_cert_pem`, `curr_cert_der` against `curr_fingerprint`,
@@ -1926,6 +1927,8 @@ a secret of an opening that cannot be held in locked memory is `LockedMemory`.
 pub fn lock(password: &krypto::SecretString, plaintext: &[u8]) -> Result<Vec<u8>, TlsError>;      // AEGIS-256
 pub fn lock_with(password: &krypto::SecretString, plaintext: &[u8], alg: krypto::Alg) -> Result<Vec<u8>, TlsError>;
 pub fn unlock(password: &krypto::SecretString, file: &[u8]) -> Result<krypto::SecretBuf, TlsError>;
+pub fn check_plaintext(plaintext: &[u8]) -> Result<(), TlsError>;   // (0.12.0)
+pub fn check_locked_file(file: &[u8]) -> Result<(), TlsError>;      // (0.12.0)
 ```
 
 argon2id + FAFN. No verification hash is stored — a wrong password is an AEAD authentication
@@ -1941,6 +1944,14 @@ password, when the memory for it cannot be had; a lock whose nonce cannot be dra
 limit for a blob (`krypto::MAX_DATA_BYTES` + 86 bytes) is `Envelope`, refused before the password
 is used. *(0.12.0)* An inner blob that is not a krypto blob, or content krypto refuses as too
 large after opening, is `Envelope`.
+
+*(0.12.0)* `check_plaintext` gives the `Params` that `lock` and `lock_with` give for a plaintext
+over `krypto::MAX_DATA_BYTES`, and `check_locked_file` the `Envelope` that `unlock` gives, in the
+same order, for a file too short for the header and the salt, without nettls's header, or too
+long, both without a password: a caller can refuse such an input before it holds the password in
+locked memory. `lock`, `lock_with` and `unlock` make the same checks themselves, after the
+password's length. A blob after the header that is not a krypto blob is found only once the key
+has been derived from the password.
 
 ---
 
@@ -2197,7 +2208,8 @@ other event loops there is `TlsConnection`, and `nettls_py.sslcontext` on top of
 TlsConnection.client(config: ClientConfig, server_name: str, alpn: list[bytes] | None = None)
 TlsConnection.server(config: ServerConfig)
 conn.receive(data)                  # ciphertext from the peer
-conn.receive_eof()                  # the transport has ended
+conn.receive_eof()                  # the transport has ended; ConnectionResetError while the
+                                    # handshake is not finished (0.12.0)
 conn.take_outgoing() -> bytes       # ciphertext to send; after a failure, the alert
 conn.read(n=65536) -> bytes | None  # b"" while nothing has arrived; None after close_notify;
                                     # n above MAX_READ is ValueError
@@ -2222,7 +2234,12 @@ saying how much waits, how much was given and the bound, and none of it is taken
 without `close_notify` is `ConnectionResetError` once the plaintext that arrived has been read.
 Other failures are the stream's exceptions, a refused certificate included. A handshake or
 certificate failure is raised by `receive` or `receive_eof`; a failure that arrives behind
-plaintext is raised by `read` once that plaintext has been taken.
+plaintext is raised by `read` once that plaintext has been taken. A transport that ends before the
+handshake has finished is raised by `receive_eof` as `ConnectionResetError`, saying that it ended
+during the TLS handshake, on either side *(0.12.0)*. After a failed handshake, and after such an
+end, `receive_eof`, `read`, `write` and `pending` raise the same failure again, and so does
+`receive` once its 16 MiB bound is checked; `take_outgoing` still gives what is queued, after a
+failure its alert.
 
 #### `nettls_py.sslcontext.SSLContext` — for libraries that take an `ssl.SSLContext` *(0.12.0)*
 
@@ -2249,7 +2266,9 @@ holds no TLS logic. `SSLContext` with anything but a nettls config is `TypeError
 
 `wrap_bio` gives the `ssl.SSLObject` methods asyncio and anyio use, with `context`, `server_side`,
 `server_hostname`, `session_reused` (`False`) and `read(len=1024, buffer=None)`, and raises
-`ssl.SSLWantReadError` while it waits for the peer. In both forms `server_hostname` may be `bytes`,
+`ssl.SSLWantReadError` while it waits for the peer, except in `write` during the handshake: rustls
+holds what it is given, up to 64 KiB, to send once the handshake has completed, so `write` returns
+how much it took, and raises `ssl.SSLWantReadError` only when it can take nothing. In both forms `server_hostname` may be `bytes`,
 decoded as ASCII. `shared_ciphers`, `compression`, `selected_npn_protocol` and
 `get_channel_binding` give `None`, `session` is
 `None`, and `get_verified_chain`, `get_unverified_chain` and `verify_client_post_handshake` are
@@ -2283,7 +2302,11 @@ size (`read` when it is given no buffer) with `ValueError`.
   `httpx.ConnectError`, with the nettls exception in its exception chain.
 - **Other failures.** Any other TLS failure is `ssl.SSLError`; for a handshake with nothing in
   common its message is the one `stream` gives *(0.12.0)*. A transport that ended during the
-  handshake or without `close_notify` is `ssl.SSLEOFError`. `recv` on the socket form gives `b""`
+  handshake or without `close_notify` is `ssl.SSLEOFError`. Once the transport has ended during
+  the handshake, `do_handshake`, `read`, `unwrap` and `pending` on the `wrap_bio` object raise
+  `ssl.SSLEOFError` each time; `write` does not look at `incoming`, so it raises it only once one
+  of those calls has seen the end, and before that takes the bytes as during the handshake
+  *(0.12.0)*. `recv` on the socket form gives `b""`
   instead for a missing `close_notify` after the handshake when `wrap_socket` was given
   `suppress_ragged_eofs=True`, or `None` (the default) while the context's
   `suppress_ragged_eofs` was `True`; the context's is `False` until it is set, where
@@ -2323,7 +2346,7 @@ size (`read` when it is given no buffer) with `ValueError`.
 | | Rust | Python |
 |---|---|---|
 | Private keys the crate holds (`TlsMaterial`, `Announcer`, `RecipientKey`) | `Announcer` and `RecipientKey`: in krypto's locked memory, kept out of core dumps on Linux, wiped on drop. `TlsMaterial`: rustls' `PrivateKeyDer` in `Zeroizing`, wiped on drop, ordinary heap, not locked; rustls holds its own parsed copy for as long as a config or resolver built from it lives, the resolver an `Announcer` switches included | The same: the objects hold Rust memory |
-| What goes in | `SecretBuf`, `SecretString` | Copied in. The `bytes` or `str` passed stays as Python keeps it, neither locked nor wiped. A key given inside a tuple (`Announcement.new`, `OwnMaterial(…)`) passes through an ordinary buffer made by PyO3, which is wiped as the key is taken into locked memory *(0.12.0)*. It is not wiped when the call is refused before that because an argument cannot be converted, and any other copy PyO3 makes while converting is not nettls's to wipe. `lockbox.lock`, `lock_with` and `unlock` take the password into locked memory, after checking its length, before nettls checks the size of the plaintext or the file: memory that cannot be locked for the password is `LockedMemoryError`, also for an input over the bound |
+| What goes in | `SecretBuf`, `SecretString` | Copied in. The `bytes` or `str` passed stays as Python keeps it, neither locked nor wiped. A key given inside a tuple (`Announcement.new`, `OwnMaterial(…)`) passes through an ordinary buffer made by PyO3, which is wiped as the key is taken into locked memory *(0.12.0)*. It is not wiped when the call is refused before that because an argument cannot be converted, and any other copy PyO3 makes while converting is not nettls's to wipe. `lockbox.lock`, `lock_with` and `unlock` check the password's length, then the plaintext or the file with the Rust `lockbox::check_plaintext` or `check_locked_file`, and only then take the password into locked memory: a plaintext over the bound is `ParamsError`, and a file too short for the header and the salt, without nettls's header, or too long is `EnvelopeError`, as from Rust, also when memory cannot be locked; memory that cannot be locked for the password is `LockedMemoryError`, also for a file with nettls's header whose blob is not a krypto blob, since that is found only after the password is held and the key derived *(0.12.0)* |
 | What comes out | `SecretBuf` | `bytes`: a copy Python holds, neither locked nor wiped |
 | Locked memory | Counted against `RLIMIT_MEMLOCK` of the process | The same, in the Python process |
 | `fork` | The child's copies of locked pages are not locked | The same |

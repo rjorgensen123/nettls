@@ -70,12 +70,19 @@ pub(crate) fn hold(b: impl Into<Vec<u8>>, what: &str) -> PyResult<krypto::Secret
 /// gives for it, refused before anything is locked, so a long password under a
 /// low memlock limit is not reported as locked memory (0.12.0).
 pub(crate) fn hold_str(s: &str, what: &str) -> PyResult<krypto::SecretString> {
+    check_password_len(s, what)?;
+    krypto::SecretString::from_string(s.to_owned()).map_err(|e| err(not_held(what, e)))
+}
+
+/// Refuses a password over `krypto::password::MAX_PASSWORD_BYTES` as
+/// [`hold_str`] does, without holding it (0.12.0).
+pub(crate) fn check_password_len(s: &str, what: &str) -> PyResult<()> {
     let max = krypto::password::MAX_PASSWORD_BYTES;
     if s.len() > max {
         let refused = krypto::Error::Format(format!("password is {} bytes — max {max}", s.len()));
         return Err(err(not_held(what, refused)));
     }
-    krypto::SecretString::from_string(s.to_owned()).map_err(|e| err(not_held(what, e)))
+    Ok(())
 }
 
 /// The error nettls gives when krypto will not hold a secret (`src/error.rs`):
