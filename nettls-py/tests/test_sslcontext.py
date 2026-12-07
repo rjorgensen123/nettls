@@ -262,6 +262,19 @@ def test_a_wrong_pin_is_a_connect_error_caused_by_the_nettls_refusal(site):
     assert httpx.get(f"{site}/", verify=client_context()).status_code == 200
 
 
+def test_a_client_uvicorn_refuses_sees_the_connection_end_instead_of_the_alert(site):
+    # 0.12.0: asyncio closes the connection when the handshake fails, before the
+    # alert the nettls server queued is sent.
+    v, g, c = nettls.TransportVersion, nettls.TransportGroup, nettls.TransportCipher
+    tls12 = nettls.TransportPolicy.exactly([v.Tls12], [g.X25519], [c.Aes256Gcm])
+    config = nettls.pinned_client_config_with(PIN, [], tls12, nettls.Expiry.Enforce)
+    sock = socket.create_connection(("127.0.0.1", int(site.rsplit(":", 1)[1])), timeout=5)
+    with pytest.raises(OSError) as e:
+        Stream.connect(sock, config, "localhost")
+    assert "the peer refused the handshake" not in str(e.value), e.value
+    assert "alert" not in str(e.value), e.value
+
+
 def test_a_rotation_shows_the_new_certificate_to_new_connections():
     old, new = identity("server"), identity("server")
     resolver = nettls.RotatingResolver(old)

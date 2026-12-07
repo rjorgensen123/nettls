@@ -166,7 +166,9 @@ them, as above. On the synchronous path (`httpx.Client`), `h2` is dropped from t
 a `ClientConfig` made with its own ALPN list is used as it is. Methods that would configure
 OpenSSL, such as `load_cert_chain` or `set_ciphers`, raise `ValueError`, and a refused certificate
 is `ssl.SSLCertVerificationError` and the nettls exception at once, which httpx reports as
-`httpx.ConnectError`. The details are in
+`httpx.ConnectError`. Under an asyncio server such as uvicorn, a client that the nettls server
+refuses because they have no TLS version, key-exchange group or cipher suite in common can see the
+connection end instead of the server's alert *(0.12.0)*. The details are in
 [API](API.md#nettls_pysslcontextsslcontext--for-libraries-that-take-an-sslsslcontext-0120).
 
 On the synchronous path, a connection that ends without `close_notify` before the response is

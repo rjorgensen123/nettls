@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use nettls::pin::{Rejection, classify};
 use nettls::{
-    CertSource, SelfSignedParams, TlsMaterial, install_crypto_provider, pinned_client_config,
+    CertSource, Expiry, SelfSignedParams, TlsMaterial, TransportCipher, TransportGroup,
+    TransportPolicy, TransportVersion, install_crypto_provider, pinned_client_config,
+    pinned_client_config_with,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -239,5 +241,31 @@ async fn the_pinned_certificate_without_its_key_does_not_get_through() {
         .await
         .expect_err("a server without the pinned key must be rejected");
     assert!(err.to_string().contains("BadSignature"), "{err}");
+    assert_eq!(classify(&err), Rejection::BadHandshakeSignature, "{err}");
+}
+
+#[tokio::test]
+async fn the_pinned_certificate_without_its_key_does_not_get_through_over_tls12() {
+    install_crypto_provider();
+    let pinned = TlsMaterial::load(&CertSource::self_signed(params())).unwrap();
+    let other = TlsMaterial::load(&CertSource::self_signed(params())).unwrap();
+    let port = start_server(copied_certificate(&pinned, &other)).await;
+    // A client with TLS 1.2 alone: the signature it checks is the server's
+    // signature over the key exchange.
+    let tls12 = TransportPolicy::exactly(
+        &[TransportVersion::Tls12],
+        &[TransportGroup::X25519],
+        &[TransportCipher::Aes256Gcm],
+    )
+    .unwrap();
+    let config =
+        pinned_client_config_with(&pinned.fingerprint_sha256(), &[], &tls12, Expiry::Enforce)
+            .unwrap();
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let name = nettls::rustls::pki_types::ServerName::try_from("localhost").unwrap();
+    let err = TlsConnector::from(config)
+        .connect(name, tcp)
+        .await
+        .expect_err("a server without the pinned key must be rejected over TLS 1.2 too");
     assert_eq!(classify(&err), Rejection::BadHandshakeSignature, "{err}");
 }

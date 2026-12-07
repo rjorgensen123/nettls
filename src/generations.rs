@@ -520,7 +520,9 @@ use std::sync::{Arc, RwLock};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, Error, SignatureScheme};
+use rustls::{
+    CertificateError, ClientConfig, DigitallySignedStruct, Error, OtherError, SignatureScheme,
+};
 
 /// The client's trust in **one** peer, wired to actual TLS.
 ///
@@ -648,15 +650,20 @@ struct GenerationVerifier {
     expiry: crate::pin::Expiry,
 }
 
+/// The handshake error for a poisoned trust lock: [`TlsError::LockPoisoned`]
+/// in rustls' `Error::Other`, so the handshake is refused and `classify` does
+/// not take the bug for an untrusted peer *(0.12.0)*.
+fn poisoned_trust_lock() -> Error {
+    Error::Other(OtherError(Arc::new(TlsError::poisoned("the trust lock"))))
+}
+
 impl GenerationVerifier {
     /// Promotes `next` once the handshake signature holds (§6.7, 0.10.0).
     fn observed_after_proof(&self, cert: &CertificateDer<'_>) -> Result<(), Error> {
         let fp = to_hex("the certificate fingerprint", &sha256(cert.as_ref()))
             .map_err(|e| Error::General(e.to_string()))?;
         // A poisoned lock fails closed.
-        let mut g = self.state.write().map_err(|_| {
-            Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure)
-        })?;
+        let mut g = self.state.write().map_err(|_| poisoned_trust_lock())?;
         g.observed(&fp);
         Ok(())
     }
@@ -676,16 +683,9 @@ impl ServerCertVerifier for GenerationVerifier {
 
         // Read only: rustls calls this before the signature, so nothing is
         // promoted here.
-        let g = match self.state.read() {
-            Ok(g) => g,
-            // A poisoned lock is a bug — but it must never turn into "accept
-            // everything". Fail closed here too.
-            Err(_) => {
-                return Err(Error::InvalidCertificate(
-                    CertificateError::ApplicationVerificationFailure,
-                ));
-            }
-        };
+        // A poisoned lock is a bug — but it must never turn into "accept
+        // everything". Fail closed here too.
+        let g = self.state.read().map_err(|_| poisoned_trust_lock())?;
 
         let accepted = g
             .accepted_in_handshake()
@@ -870,5 +870,39 @@ mod poisoned_tests {
             format!("{err}").contains("the trust lock is poisoned"),
             "{err}"
         );
+    }
+
+    /// In a handshake, a poisoned trust lock refuses the certificate as the
+    /// bug it is, which `classify` does not call `Untrusted` (0.12.0).
+    #[test]
+    fn a_poisoned_trust_lock_in_a_handshake_is_not_untrusted() {
+        let c0 = new_gen("c0");
+        let trust = Trust::from_approval(c0.g.clone());
+        let verifier = GenerationVerifier {
+            state: Arc::clone(&trust.state),
+            provider: crate::provider::provider(),
+            expiry: crate::pin::Expiry::Enforce,
+        };
+        let state = Arc::clone(&trust.state);
+        let _ = std::thread::spawn(move || {
+            let _held = state.write().unwrap();
+            panic!("poison the lock");
+        })
+        .join();
+        let cert = CertificateDer::from(c0.g.der().to_vec());
+        let name = ServerName::try_from("c0").unwrap();
+        let errors = [
+            verifier
+                .verify_server_cert(&cert, &[], &name, &[], UnixTime::now())
+                .unwrap_err(),
+            verifier.observed_after_proof(&cert).unwrap_err(),
+        ];
+        for err in errors {
+            assert_ne!(crate::pin::classify(&err), crate::pin::Rejection::Untrusted);
+            assert!(
+                err.to_string().contains("the trust lock is poisoned"),
+                "{err}"
+            );
+        }
     }
 }

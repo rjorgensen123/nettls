@@ -181,6 +181,22 @@ def test_a_key_change_from_an_ed25519_key_gives_the_new_key_and_only_to_its_hold
         read.verify(kc.KeyOwner.KeyId, "service", held)
 
 
+def test_the_stored_key_change_verifies_and_nettls_makes_it_again():
+    # The vector `tests/testvectors.rs` reads: the Ed25519 key of the earlier
+    # vectors vouches for the hybrid key of the others (0.12.0). The new
+    # signature is randomized, so it is verified, not compared.
+    kc = nettls.keychange
+    stored = json.loads((TESTVECTORS / "keychange.json").read_text())["message"]
+    read = kc.KeyChange.from_json(kc.KeyChangeJson.loads(json.dumps(stored)))
+    held = ed25519_public(ED25519_SEED)
+    assert read.verify(kc.KeyOwner.Component, "service", held) == hybrid_public(SIGNING_KEY)
+    made = kc.KeyChange.new(
+        kc.KeyOwner.Component, "service", 1_700_000_000, ED25519_SEED, ED25519, SIGNING_KEY
+    ).to_json()
+    made.sig_new = stored["sig_new"]
+    assert json.loads(made.dumps()) == stored
+
+
 # --------------------------------------------------------------------------- #
 # The form, and the fields
 # --------------------------------------------------------------------------- #

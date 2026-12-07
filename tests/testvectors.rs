@@ -37,6 +37,14 @@
 //! compared too, and each message nettls makes in that form must verify
 //! through `from_json` and `verify`. That file is never written by a test.
 //!
+//! `testvectors/keychange.json` holds one key change as nettls writes it: the
+//! Ed25519 key of the earlier vectors vouches for the hybrid key of these
+//! *(0.12.0)*. Its old signature is Ed25519 over the canonical bytes alone, its
+//! new signature the hybrid under the first line as its context, and each
+//! SHA-256 is over the raw public key. It must verify through `from_json` and
+//! `verify`, and nettls must make it again byte for byte, but for the new
+//! signature, which is randomized. That file is never written by a test.
+//!
 //! The vector names, descriptions and JSON field names went English on
 //! 2026-08-15 together with the wire keys, before first adoption. The
 //! canonical BYTES and signatures are unchanged — only versioned — they are
@@ -47,6 +55,7 @@ use std::collections::BTreeMap;
 use nettls::announcement::{Handled, Receipt};
 use nettls::approval::Approval;
 use nettls::canonical;
+use nettls::keychange::{KeyChange, KeyChangeJson, KeyOwner};
 use nettls::signature::SignatureKind;
 
 const VECTOR_FILE: &str = "testvectors/canonical.json";
@@ -436,4 +445,75 @@ fn the_earlier_vectors_match_byte_for_byte() {
              deterministic, so the message or the signing changed\n"
         );
     }
+}
+
+// --------------------------------------------------------------------------- //
+// The key change
+// --------------------------------------------------------------------------- //
+
+/// One key change as nettls writes it, from the Ed25519 key [`ed25519_seed`]
+/// to the hybrid key [`signing_key`] *(0.12.0)*.
+const KEYCHANGE_VECTOR_FILE: &str = "testvectors/keychange.json";
+
+/// The stored key change.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyChangeVector {
+    /// What the vector covers, in plain text.
+    what: String,
+    /// The key change in its JSON form.
+    message: KeyChangeJson,
+}
+
+#[test]
+// krypto marks Ed25519 alone as deprecated; the old key of the stored key change is Ed25519.
+#[allow(deprecated)]
+fn the_stored_key_change_verifies_and_nettls_makes_it_again() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(KEYCHANGE_VECTOR_FILE);
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("could not read {}: {e}", path.display()));
+    let stored: KeyChangeVector = serde_json::from_str(&text).unwrap();
+    let what = &stored.what;
+    let m = &stored.message;
+    let old_public = ed25519_public();
+    let new_public = krypto::sign::mldsa65_ed25519_public(&signing_key()).unwrap();
+
+    // Through nettls: the held Ed25519 key gets the new key back.
+    let read = KeyChange::from_json(m).unwrap();
+    let given = read
+        .verify(KeyOwner::Component, "service", &old_public)
+        .unwrap_or_else(|e| panic!("the stored key change ({what}) does not verify: {e}"));
+    assert_eq!(given, new_public);
+
+    // The same against krypto: each SHA-256 is over the raw public key, the old
+    // signature is Ed25519 over the canonical bytes alone, and the new one is
+    // the hybrid under the first line as its context.
+    let hash = |key: &[u8]| krypto::hex::encode(&krypto::sha256(key)).unwrap();
+    assert_eq!(m.old_key_sha256, hash(&old_public));
+    assert_eq!(m.new_key_sha256, hash(&new_public));
+    let bytes = read.canonical().unwrap();
+    let sig_old = krypto::hex::decode(&m.sig_old).unwrap();
+    krypto::sign::ed25519_verify(&old_public, &bytes, &sig_old).expect("the old signature");
+    let sig_new = krypto::hex::decode(&m.sig_new).unwrap();
+    krypto::sign::mldsa65_ed25519_verify(&new_public, context(&bytes), &bytes, &sig_new)
+        .expect("the new signature");
+
+    // nettls makes it again byte for byte, but for the randomized new signature.
+    let mut made = KeyChange::new(
+        KeyOwner::Component,
+        "service",
+        1_700_000_000,
+        &ed25519_seed(),
+        SignatureKind::Ed25519,
+        &signing_key(),
+    )
+    .unwrap()
+    .to_json()
+    .unwrap();
+    made.sig_new = m.sig_new.clone();
+    assert_eq!(
+        serde_json::to_value(&made).unwrap(),
+        serde_json::to_value(m).unwrap(),
+        "\nnettls does not make the stored key change ({what}) again\n"
+    );
 }

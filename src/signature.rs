@@ -428,6 +428,8 @@ pub(crate) fn verify_kind(
 ///
 /// The bytes must be exactly one certificate, nothing after it, and the key's
 /// parameters must name the curve P-256 (OID 1.2.840.10045.3.1.7) *(0.12.0)*.
+/// The point must lie on that curve: one that does not is
+/// [`TlsError::ProofInvalid`] *(0.12.0)*.
 /// More than 1 MiB of DER is [`TlsError::Params`], refused before it is parsed
 /// *(0.12.0)*.
 pub fn p256_public_key(cert_der: &[u8]) -> Result<Vec<u8>, TlsError> {
@@ -471,7 +473,34 @@ pub fn p256_public_key(cert_der: &[u8]) -> Result<Vec<u8>, TlsError> {
             point.first().copied().unwrap_or(0)
         )));
     }
+    check_on_p256_curve(point)?;
     Ok(point.to_vec())
+}
+
+/// A well-formed ECDSA signature (r = 1, s = 1, ASN.1 DER) that
+/// [`check_on_p256_curve`] gives krypto with the key.
+const ON_CURVE_PROBE_SIGNATURE: [u8; 8] = [0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01];
+
+/// Refuses an uncompressed point that is not on the curve P-256, with
+/// [`TlsError::ProofInvalid`] *(0.12.0)*. krypto has no call that only reads a
+/// P-256 key, so the key goes through its signature check with a fixed,
+/// well-formed signature: krypto answers `Error::Format` for a key it cannot
+/// read as a point on the curve, and `Error::Auth` for a signature that does not
+/// hold against a key it read.
+// krypto marks its ECDSA P-256 functions as deprecated; the certificate key is ECDSA P-256.
+#[allow(deprecated)]
+fn check_on_p256_curve(point: &[u8]) -> Result<(), TlsError> {
+    match krypto::sign::ecdsa_p256_verify(point, &[], &ON_CURVE_PROBE_SIGNATURE) {
+        Ok(()) | Err(krypto::Error::Auth) => Ok(()),
+        Err(krypto::Error::Format(_)) => Err(TlsError::ProofInvalid(
+            "the certificate's key has the uncompressed form (65 bytes, first byte 0x04) but \
+             is not a point on the curve P-256"
+                .into(),
+        )),
+        Err(e) => Err(TlsError::ProofInvalid(format!(
+            "the certificate's P-256 key could not be checked against the curve: {e}"
+        ))),
+    }
 }
 
 /// Verifies an ECDSA P-256 signature against the **issuer's certificate**.
@@ -566,6 +595,28 @@ mod tests {
         let err = p256_public_key(&other_curve).unwrap_err();
         assert!(
             format!("{err}").contains("the curve OID 1.2.840.10045.3.1.1, not P-256"),
+            "{err}"
+        );
+    }
+
+    /// A point of the right form that is not on the curve is refused where the
+    /// certificate is read (0.12.0).
+    #[test]
+    fn p256_key_must_be_a_point_on_the_curve() {
+        let (der, _) = cert_and_pkcs8();
+        let point = p256_public_key(&der).unwrap();
+        let at = der
+            .windows(point.len())
+            .position(|w| w == point.as_slice())
+            .expect("the point in the certificate");
+        // The last bit of y flipped: the point keeps its form, but y is no
+        // longer one of the two values the curve gives for x.
+        let mut off_curve = der.clone();
+        off_curve[at + point.len() - 1] ^= 0x01;
+        let err = p256_public_key(&off_curve).unwrap_err();
+        assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+        assert!(
+            format!("{err}").contains("is not a point on the curve P-256"),
             "{err}"
         );
     }

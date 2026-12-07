@@ -349,11 +349,11 @@ pub enum Rejection {
     NoCommonVersion,
     /// This end found that the peer offers no key-exchange group this end can
     /// use *(0.12.0)*. rustls finds this on the server side; a nettls (rustls)
-    /// server sends the client a `handshake_failure` alert.
+    /// server queues a `handshake_failure` alert for the client.
     NoCommonGroup,
     /// This end found that the peer offers no cipher suite this end can use
     /// *(0.12.0)*. rustls finds this on the server side; a nettls (rustls)
-    /// server sends the client a `handshake_failure` alert.
+    /// server queues a `handshake_failure` alert for the client.
     NoCommonCipherSuite,
     /// The peer refused the handshake with a `protocol_version` alert: by its
     /// account the two ends share no TLS version *(0.12.0)*.
@@ -421,8 +421,9 @@ impl std::fmt::Display for Rejection {
 /// first may be an attack, the second is a certificate someone forgot to
 /// renew — and this is how a consumer tells them apart. A client learns of a
 /// missing group or suite only from the peer's alert. A nettls (rustls) server
-/// sends `handshake_failure`, which does not say which is missing, so the
-/// client's answer is [`Rejection::HandshakeFailureAlert`]; another TLS stack
+/// queues `handshake_failure`, which does not say which is missing, so the
+/// client's answer, when the alert reaches it, is
+/// [`Rejection::HandshakeFailureAlert`]; another TLS stack
 /// may send a different alert, which stays [`Rejection::Other`] *(0.12.0)*.
 pub fn classify(err: &(dyn std::error::Error + 'static)) -> Rejection {
     let mut cur = Some(err);

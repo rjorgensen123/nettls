@@ -629,6 +629,13 @@ around the gate. The messages of `UntrustedPeerError`, `CertificateExpiredError`
 and `CertificateNotYetValidError` give nettls' sentence before rustls' text.
 `Stream` takes a socket over through CPython's own `detach`, not a subclass's.
 
+### Fixed — a poisoned trust lock is not reported as an untrusted peer, and an announced key is checked against the curve *(2026-12-07)*
+
+A handshake refused because the lock around the trust state is poisoned says so,
+and `pin::classify` does not answer `Untrusted` for it. The key in an announced
+certificate must be a point on P-256 where the certificate is read. A stored
+key-change message is added to the test vectors.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

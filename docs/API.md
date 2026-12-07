@@ -45,7 +45,7 @@ it is breaking regardless of semver:**
 | File names on disk | `cert.pem` · `key.pem` · `pending-rotation.json` · `announcements.jsonl` · `material.locked` (the material, locked with the password) · `previous-key.locked`, or `previous-key.json` without a password (the previous key) · `new/` (the next identity, before the switch) |
 | Blob magics | `NETTLS\x01\x00` (lockbox) · FAFN (krypto) · `FAFH` (the envelope, which is krypto's HPKE envelope as it is *(0.12.0)*) · `NETENV\x01\x00` (nettls' own earlier envelope form: opened with the X25519 key it was sealed to, never made *(0.12.0)*) |
 | KDF labels | `nettls/local-state/v1` (lockbox); the `key_id` in the FAFN header beside it is `nettls-local-st1`, not part of the derivation · `nettls/envelope/v2`, the HPKE `info` of the envelope, with no associated data *(0.12.0)* · `nettls/envelope/v1`, the HKDF `info` of the earlier envelope form, read only, with the sender's key as the salt; the `key_id` in its FAFN header is `nettls-envelope1`, not part of the derivation *(0.12.0)* |
-| Test vectors | `testvectors/canonical.json` + `errors.json` — `canonical_hex` values byte-identical since 0.6, except the first line of the approval, the receipt and the handled message, whose versions changed *(0.12.0)*; their hybrid signatures are verified, never compared *(0.12.0)* · `testvectors/canonical-earlier.json`: the earlier form of those three, with their Ed25519 signatures, compared byte for byte *(0.12.0)* · `testvectors/envelope-earlier.json`: envelopes in the earlier form, made by the released code *(0.12.0)* |
+| Test vectors | `testvectors/canonical.json` + `errors.json` — `canonical_hex` values byte-identical since 0.6, except the first line of the approval, the receipt and the handled message, whose versions changed *(0.12.0)*; their hybrid signatures are verified, never compared *(0.12.0)* · `testvectors/canonical-earlier.json`: the earlier form of those three, with their Ed25519 signatures, compared byte for byte *(0.12.0)* · `testvectors/envelope-earlier.json`: envelopes in the earlier form, made by the released code *(0.12.0)* · `testvectors/keychange.json`: one key change from an Ed25519 key, its old signature and hashes compared byte for byte, its hybrid new signature verified *(0.12.0)* |
 
 ---
 
@@ -372,8 +372,11 @@ ends have nothing in common, on a client or a server. `NoCommonVersion`, `NoComm
 enabled, or offers no key-exchange group or cipher suite this end can use; rustls finds a missing
 group or suite only on the server side. `ProtocolVersionAlert` and `HandshakeFailureAlert` are the
 alert the peer sent: a nettls (rustls) peer sends `protocol_version` for a missing version and
-`handshake_failure` for a missing group or suite, and another TLS stack may answer with a
-different alert, which stays `Other`. A `handshake_failure` alert alone does not say what is missing — no common group, no common
+`handshake_failure` for a missing group or suite where the code that drives its connection writes
+the alert before closing, as tokio-rustls' `TlsAcceptor` and Python's `Stream` do. In Python,
+`TlsConnection` and `SSLContext.wrap_bio` leave the alert among the bytes to send (`take_outgoing`,
+the outgoing BIO), and the other end receives it only if the code that carries the bytes sends
+them before it closes the transport. Another TLS stack may answer with a different alert, which stays `Other`. A `handshake_failure` alert alone does not say what is missing — no common group, no common
 suite, or another reason — and its text says so. On a nettls client, `BadHandshakeSignature` says
 that the server's handshake signature does not verify against the key in the certificate it
 showed, so the server has not shown that it holds that key, as with a server that shows a
@@ -391,8 +394,10 @@ breaks between the digits are skipped; any other character, or another number of
 
 **What is checked.** The pinned and `Trust` verifiers ignore the server name and any intermediate
 certificates: the identity is the SHA-256 of the leaf alone. `RotatingResolver` ignores SNI. A poisoned lock
-during a handshake makes `Trust` refuse the certificate as untrusted, and the resolver offer no
-certificate. The client configs without an `alpn` argument (`pinned_client_config`,
+during a handshake makes `Trust` refuse the handshake with rustls' `Error::Other` holding
+`TlsError::LockPoisoned`, which `classify` gives as `Other` *(0.12.0)*, and the resolver offer no
+certificate. The refusing client sends `handshake_failure`, so a nettls server's `classify`
+answers `HandshakeFailureAlert` when the alert reaches it *(0.12.0)*. The client configs without an `alpn` argument (`pinned_client_config`,
 `unverified_client_config`, `Trust::client_config`) set no ALPN, and an empty `alpn` list turns
 ALPN off in every config builder that takes one. Every call that takes an ALPN list, each
 `_with_alpn` and `_with` builder of `TlsMaterial`, `RotatingResolver`, `Trust` and `pin`, and
@@ -455,8 +460,8 @@ refused.
   policy, a mode of `browsers` or lists of its own with `exactly`: TLS 1.2 and the classical
   groups, typically for a server that also answers browsers, and the other ciphers. A peer
   without TLS 1.3 or without the hybrid is refused by the default: `classify` gives
-  `NoCommonVersion` or `NoCommonGroup` on the end that found it and `ProtocolVersionAlert` or
-  `HandshakeFailureAlert` on the other.
+  `NoCommonVersion` or `NoCommonGroup` on the end that found it and, when the alert reaches it,
+  `ProtocolVersionAlert` or `HandshakeFailureAlert` on the other.
 - **A policy that cannot work is refused when it is made** *(0.12.0)*, with `Params`: an empty
   list or a repeated entry in any of the three; TLS 1.2 without a classical group, or without a
   cipher that has a TLS 1.2 form (`Aes256Gcm`, `ChaCha20Poly1305`); `X25519Mlkem768` or
@@ -473,7 +478,7 @@ refused.
 - **The consumer's list, in the consumer's order.** rustls picks the first suite in *our* list
   the peer also offers; the server's list decides. Nothing outside the list is ever used.
 - **No common suite → hard handshake failure** (`NoCipherSuitesInCommon` server-side, an alert
-  client-side; `classify` gives `NoCommonCipherSuite` and `HandshakeFailureAlert` *(0.12.0)*). No
+  client-side when it is delivered; `classify` gives `NoCommonCipherSuite` and `HandshakeFailureAlert` *(0.12.0)*). No
   fallback, no renegotiation on the peer's word. Widening a server policy
   never breaks a default client: keep `Aes256Gcm` in the list.
 - One choice covers **both protocol versions** when the policy allows TLS 1.2 — the TLS 1.3 suite
@@ -1683,7 +1688,8 @@ pub fn verify_p256(cert_der: &[u8], message: &[u8], signature: &[u8]) -> Result<
 `p256_public_key` refuses bytes left over after the certificate, and a key whose parameters do not
 name the curve P-256 (OID 1.2.840.10045.3.1.7) *(0.12.0)*. It needs an EC key (id-ecPublicKey)
 with an uncompressed point of 65 bytes: another key kind is `ProofInvalid`, and bytes that are not
-exactly one certificate are `Certificate`. More than 1 MiB of DER is `Params`, refused before it
+exactly one certificate are `Certificate`. A point of that form that does not lie on the curve
+P-256 is `ProofInvalid` *(0.12.0)*. More than 1 MiB of DER is `Params`, refused before it
 is parsed *(0.12.0)*. `verify_p256` reads the key the same way.
 
 `SignatureKind` *(0.12.0)* names the kind of a key the caller holds for the approval, the receipt,
@@ -2300,7 +2306,7 @@ size (`read` when it is given no buffer) with `ValueError`.
 | `fork` | The child's copies of locked pages are not locked | The same |
 | TLS | rustls, with the configs above | The same rustls, through `stream` and `sslcontext`; OpenSSL never carries a connection |
 | Long calls | — | These release the GIL: `TlsMaterial.load` and `save_pem`; `lockbox.lock`, `lock_with` and `unlock`; `announcement.archive` and `read_archive`; the `Announcer`'s constructor, `prepare`, `acked`, `acked_handled` *(0.12.0)*, `add_peer`, `remove_peer`, `roll_if_ready`, `roll_if_ready_gated`, which takes the GIL only while its gate runs *(0.12.0)*, and `save_pending`; and `Stream`'s handshake, `read`, `write`, `flush` and `close`. Every other call holds it, `RecipientKey.generate()` included |
-| A panic inside nettls | Unwinds to the caller | Becomes `pyo3_runtime.PanicException`. An object whose lock was held when the panic came then raises `LockPoisonedError` from every call that reads or changes its state; `close` on a `Stream` and on the socket from `wrap_socket` releases the socket first, and `repr()` does not raise *(0.12.0)*. The binding's own locks are in `Schedule`, `ClockDrift`, `Generations`, `OwnMaterial`, `Stream` and `TlsConnection`; `repr()` of `Schedule`, `ClockDrift`, `Generations` and `Stream` then shows `Schedule(<poisoned lock>)` and so on |
+| A panic inside nettls | Unwinds to the caller | Becomes `pyo3_runtime.PanicException`. An object whose lock was held when the panic came then raises `LockPoisonedError` from every call that reads or changes its state, but for a handshake with a client config from a `Trust` whose lock is poisoned: that raises a plain `OSError` whose message carries `the trust lock is poisoned`, an `ssl.SSLError` through `sslcontext` *(0.12.0)*; `close` on a `Stream` and on the socket from `wrap_socket` releases the socket first, and `repr()` does not raise *(0.12.0)*. The binding's own locks are in `Schedule`, `ClockDrift`, `Generations`, `OwnMaterial`, `Stream` and `TlsConnection`; `repr()` of `Schedule`, `ClockDrift`, `Generations` and `Stream` then shows `Schedule(<poisoned lock>)` and so on |
 | `unsafe` | None in `nettls` (`forbid(unsafe_code)`) | Denied in the binding (`deny(unsafe_code)`) *(0.12.0)*, with one marked exception: taking over the socket's descriptor |
 
 ---
