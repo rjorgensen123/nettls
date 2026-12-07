@@ -50,7 +50,7 @@ jobs:
       image: rust:1-bookworm
       options: --ulimit memlock=1048576:1048576
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Add clippy + rustfmt
         run: rustup component add clippy rustfmt
@@ -93,7 +93,6 @@ jobs:
         run: |
           apt-get update -qq && apt-get install -y -qq python3 python3-pip python3-venv
           python3 -m venv /tmp/venv
-          /tmp/venv/bin/pip install -q --upgrade pip
           /tmp/venv/bin/pip install -q -r nettls-py/requirements-ci.txt
 
       - name: Clippy for nettls-py (warnings are errors)
@@ -148,7 +147,7 @@ jobs:
     container:
       image: rust:1-bookworm
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build with the Rust named in rust-version
         run: |
@@ -167,7 +166,7 @@ jobs:
   deny:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # A pinned binary rather than a third-party action. An action runs with
       # access to this repository and can change under its own tag. A release

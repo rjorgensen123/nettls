@@ -400,6 +400,7 @@ def test_a_failed_send_in_the_handshake_leaves_the_socket_unusable():
     tls = client_context().wrap_socket(a, server_hostname="localhost", do_handshake_on_connect=False)
     with pytest.raises(BrokenPipeError):
         tls.do_handshake()
+    assert a.fileno() >= 0, "a handshake that fails later leaves the socket to the caller"
     for call in (tls.do_handshake, lambda: tls.send(b"x"), lambda: tls.sendall(b"x"), lambda: tls.recv(1)):
         with pytest.raises(ssl.SSLError, match="unusable"):
             call()

@@ -621,6 +621,14 @@ path, where the start named another cause. The error for a temporary key file
 nettls cannot explain says that it may be the only copy of a key. CI runs the
 tests that rest on file permissions as a user that is not root.
 
+### ⚠ Fixed — Python: a blocking read does not stop the other threads, and a refusal says what it is *(2026-12-07)*
+
+`Stream.peer_fingerprint`, `peer_certificate`, `alpn_protocol` and `repr` return
+at once while another thread reads, and `roll_if_ready_gated` holds the GIL only
+around the gate. The messages of `UntrustedPeerError`, `CertificateExpiredError`
+and `CertificateNotYetValidError` give nettls' sentence before rustls' text.
+`Stream` takes a socket over through CPython's own `detach`, not a subclass's.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

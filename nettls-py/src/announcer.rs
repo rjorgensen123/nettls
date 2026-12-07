@@ -545,23 +545,31 @@ impl Announcer {
     }
 
     /// `safe_now()` must return `True` for the switch to happen. If it raises,
-    /// nothing is switched, and the exception is raised afterwards.
+    /// nothing is switched, and the exception is raised afterwards. The call
+    /// runs without the GIL and takes it only while `safe_now` runs (0.12.0).
     fn roll_if_ready_gated(
         &self,
+        py: Python<'_>,
         now: i64,
         safe_now: &Bound<'_, PyAny>,
     ) -> PyResult<Option<String>> {
-        let failure: RefCell<Option<PyErr>> = RefCell::new(None);
-        let result = self.inner.roll_if_ready_gated(now, || {
-            match safe_now.call0().and_then(|v| v.extract::<bool>()) {
-                Ok(b) => b,
-                Err(e) => {
-                    *failure.borrow_mut() = Some(e);
-                    false
-                }
-            }
+        let gate = safe_now.as_unbound();
+        let (result, failure) = py.detach(|| {
+            let failure: RefCell<Option<PyErr>> = RefCell::new(None);
+            let result = self.inner.roll_if_ready_gated(now, || {
+                Python::attach(
+                    |py| match gate.bind(py).call0().and_then(|v| v.extract::<bool>()) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            *failure.borrow_mut() = Some(e);
+                            false
+                        }
+                    },
+                )
+            });
+            (result, failure.into_inner())
         });
-        if let Some(e) = failure.into_inner() {
+        if let Some(e) = failure {
             return Err(e);
         }
         result.map_err(err)

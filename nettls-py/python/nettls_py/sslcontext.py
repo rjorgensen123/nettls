@@ -593,8 +593,12 @@ class SSLContext(ssl.SSLContext):
     ):
         """Takes `sock` over. It must be a `socket.socket`, and that is checked
         before it is asked for anything; the socket this method returns is not
-        one. A non-blocking socket is refused and left to the caller; after a
-        failed handshake `sock` is closed, as `ssl` closes it.
+        one. A non-blocking socket is refused and left to the caller. With
+        `do_handshake_on_connect=True` this method does the handshake and
+        closes `sock` when that handshake fails. With
+        `do_handshake_on_connect=False` the handshake is done by
+        `do_handshake` or by the first `recv` or `send`, and one that fails
+        there leaves the socket to the caller, as Python's `ssl` does.
 
         `suppress_ragged_eofs` decides what `recv` does when the transport
         ends without close_notify after the handshake: `True` gives `b""`,

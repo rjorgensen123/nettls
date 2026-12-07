@@ -2099,7 +2099,7 @@ No Python form: `pub use rustls`, `provider()`, `aegis::suite()` and `TlsMateria
 give rustls values with no meaning outside rustls; the crate never hands out a `Pending`; and
 `pin::classify` and `Rejection` read a Rust error, where Python has the four exceptions of
 `stream` instead, `HandshakeSignatureError` among them *(0.12.0)*, and the `Display` text in the
-message of `HandshakeSignatureError` and of the `OSError` for a handshake with
+message of each of the four and of the `OSError` for a handshake with
 nothing in common *(0.12.0)*. The report types (`PeerReport`, `IdentityReport`,
 `RotationReport`, `Report`, `Summary`), `OwnTrio` and `FallToMode1` have no constructor: they come from the calls that return
 them (`Report.collect`, `PeerReport.broken`, `Announcer.own_trio`, `FallToMode1.at`, …). `Expiry`
@@ -2128,29 +2128,37 @@ so a `RotatingResolver` server follows the rotation. Both constructors complete 
 before they return; an invalid `server_name` is `ParamsError`, and one over 253 bytes is refused
 by its length before it is copied or handed to rustls, and is not shown *(0.12.0)*. `Stream` is a
 context manager that closes on exit, and its methods raise `ValueError` after `close`. The stream
-takes the socket over
-(`socket.detach()`), and its timeout carries over; the object must be a `socket.socket`, and
-anything else is a `TypeError` *(0.12.0)*. `read`, `write`, `flush`, `close` and the
-handshake wait without the GIL; `peer_fingerprint`, `peer_certificate`, `alpn_protocol` and
-`repr()` wait for the stream's lock while holding the GIL. A non-blocking socket (timeout 0) is refused
+takes the socket over, and its timeout carries over. The object's own type must derive from
+`socket.socket` and from `_socket.socket`; anything else is a `TypeError` that names the type with
+its module *(0.12.0)*. The timeout and the descriptor are taken with `_socket.socket.gettimeout`
+and `_socket.socket.detach`, the C methods, called with the object, so no method a subclass
+defines is called *(0.12.0)*. `read`, `write`, `flush`,
+`close` and the handshake wait without the GIL; `peer_fingerprint`, `peer_certificate`,
+`alpn_protocol` and `repr()` give what the handshake settled and do not wait, also while another
+thread waits in `read` *(0.12.0)*. A non-blocking socket (timeout 0) is refused
 with `ValueError` and left to the caller; a closed socket is `ValueError` too. A failed handshake
 closes the descriptor the stream took over. `close` takes a broken pipe, a reset or a socket that
 is not connected as closed, and raises any other error after closing.
-The stream does one thing at a time: a read that waits holds it, so a write from another thread
-waits for that read. Serve each connection from one thread.
+The stream does one thing at a time: a read that waits holds it, so `write`, `flush` and `close`
+from another thread wait until that read returns, and `close` does not wake it. Serve each
+connection from one thread.
 Socket and TLS failures are `OSError`, as Python's `ssl` gives them, and a timeout is
 `TimeoutError`. A refused server certificate is one of four `OSError` subclasses, as `classify`
 names it *(0.11.0)*: `UntrustedPeerError`, `CertificateExpiredError` (with `now` and `not_after`),
 `CertificateNotYetValidError` (with `now` and `not_before`), Unix seconds, and
 `HandshakeSignatureError` when the server's handshake signature does not verify against the key in
-the certificate it showed, with the `Display` text of `BadHandshakeSignature` and rustls' own text
-in parentheses as its message *(0.12.0)*. A handshake that
+the certificate it showed *(0.12.0)*. The message of each is the `Display` text of its answer
+(`Untrusted`, `Expired`, `NotYetValid` or `BadHandshakeSignature`) with rustls' own text in
+parentheses *(0.12.0)*. A handshake that
 `classify` names as having no TLS version, key-exchange group or cipher suite in common is a plain
 `OSError` whose message is the `Display` text of its answer with rustls' own text in parentheses,
 such as
 `no cipher suite in common: the peer offers none that this end can use (peer is incompatible: NoCipherSuitesInCommon)`
-*(0.12.0)*. A peer on another TLS stack may refuse with an alert `classify` leaves as `Other`, and
-then the message is rustls' text alone. `peer_fingerprint`
+*(0.12.0)*. `classify` names no alert but `handshake_failure` and `protocol_version`: any other
+fatal alert the peer sends is a plain `OSError` whose message is rustls' text alone
+(`received fatal alert: …`), on either end and whatever TLS stack the peer runs. That includes the
+end whose certificate the peer refused, such as a nettls server whose certificate a nettls client
+does not trust. `peer_fingerprint`
 raises `EncodeError` when the fingerprint cannot be encoded as hex *(0.12.0)*. For asyncio and
 other event loops there is `TlsConnection`, and `nettls_py.sslcontext` on top of it (below).
 
@@ -2263,9 +2271,11 @@ size (`read` when it is given no buffer) with `ValueError`.
   bytes already read from `incoming` or from the socket are not put back.
 - **The socket form.** `wrap_socket` takes a `socket.socket`, and anything else is a `TypeError`
   *(0.12.0)*; the socket `wrap_socket` returns is not one, so it cannot be wrapped again. It refuses
-  a non-blocking socket with `ValueError` and leaves it to the caller, and closes the socket after
-  a failed handshake; with
-  `do_handshake_on_connect=False` the first `recv` or `send` does the handshake. One thread can
+  a non-blocking socket with `ValueError` and leaves it to the caller. With
+  `do_handshake_on_connect=True` it does the handshake itself and closes `sock` when that
+  handshake fails. With `do_handshake_on_connect=False` the handshake is done by `do_handshake` or
+  by the first `recv` or `send`, and one that fails there leaves the socket to the caller, as
+  Python's `ssl` does. One thread can
   send while another waits in `recv`, unlike `Stream`. After a failed send the connection is
   unusable, and every later `recv`, `send` and `sendall` raises `ssl.SSLError`. `close()` sends
   `close_notify` unless another thread is sending, and shuts the socket down so a blocked thread
@@ -2289,7 +2299,7 @@ size (`read` when it is given no buffer) with `ValueError`.
 | Locked memory | Counted against `RLIMIT_MEMLOCK` of the process | The same, in the Python process |
 | `fork` | The child's copies of locked pages are not locked | The same |
 | TLS | rustls, with the configs above | The same rustls, through `stream` and `sslcontext`; OpenSSL never carries a connection |
-| Long calls | — | These release the GIL: `TlsMaterial.load` and `save_pem`; `lockbox.lock`, `lock_with` and `unlock`; `announcement.archive` and `read_archive`; the `Announcer`'s constructor, `prepare`, `acked`, `acked_handled` *(0.12.0)*, `add_peer`, `remove_peer`, `roll_if_ready` and `save_pending`; and `Stream`'s handshake, `read`, `write`, `flush` and `close`. Every other call holds it, `roll_if_ready_gated` and `RecipientKey.generate()` included |
+| Long calls | — | These release the GIL: `TlsMaterial.load` and `save_pem`; `lockbox.lock`, `lock_with` and `unlock`; `announcement.archive` and `read_archive`; the `Announcer`'s constructor, `prepare`, `acked`, `acked_handled` *(0.12.0)*, `add_peer`, `remove_peer`, `roll_if_ready`, `roll_if_ready_gated`, which takes the GIL only while its gate runs *(0.12.0)*, and `save_pending`; and `Stream`'s handshake, `read`, `write`, `flush` and `close`. Every other call holds it, `RecipientKey.generate()` included |
 | A panic inside nettls | Unwinds to the caller | Becomes `pyo3_runtime.PanicException`. An object whose lock was held when the panic came then raises `LockPoisonedError` from every call that reads or changes its state; `close` on a `Stream` and on the socket from `wrap_socket` releases the socket first, and `repr()` does not raise *(0.12.0)*. The binding's own locks are in `Schedule`, `ClockDrift`, `Generations`, `OwnMaterial`, `Stream` and `TlsConnection`; `repr()` of `Schedule`, `ClockDrift`, `Generations` and `Stream` then shows `Schedule(<poisoned lock>)` and so on |
 | `unsafe` | None in `nettls` (`forbid(unsafe_code)`) | Denied in the binding (`deny(unsafe_code)`) *(0.12.0)*, with one marked exception: taking over the socket's descriptor |
 

@@ -9,22 +9,26 @@
 //! fingerprint), and which certificate to show is the server config's (a
 //! `TlsMaterial`, or a `RotatingResolver` that follows the rotation).
 //!
-//! The stream takes the socket over (`socket.detach()`): from then on only the
-//! stream reads, writes and closes it. The socket's timeout carries over, and
-//! waiting happens without the GIL. It does one thing at a time: a read that
-//! waits holds the stream, so a write from another thread waits for it. Serve
-//! each connection from one thread. Socket and TLS failures are `OSError`, as
+//! The stream takes the socket over (`_socket.socket.detach`, called with the
+//! socket): from then on only the stream reads, writes and closes it. The
+//! socket's timeout carries over, and waiting happens without the GIL. It does
+//! one thing at a time: a read that waits holds the stream, so `write`,
+//! `flush` and `close` from another thread wait until that read returns, and
+//! `close` does not wake it. Serve each connection from one thread.
+//! `peer_fingerprint`, `peer_certificate`, `alpn_protocol` and `repr()` give
+//! what the handshake settled and do not wait for a read (0.12.0). Socket and
+//! TLS failures are `OSError`, as
 //! Python's own `ssl` gives them, and a timeout is `TimeoutError`. A refused
 //! server certificate is one of four `OSError` subclasses, after
 //! `nettls::pin::classify` (0.11.0): `UntrustedPeerError`,
 //! `CertificateExpiredError` (with `now` and `not_after`),
 //! `CertificateNotYetValidError` (with `now` and `not_before`), Unix seconds,
 //! and `HandshakeSignatureError` when the server's handshake signature does
-//! not verify against the key in the certificate it showed (0.12.0), whose
-//! message gives `classify`'s text first, then rustls' own. A handshake that
-//! `classify` names as having no TLS version, key-exchange group or cipher
-//! suite in common is a plain `OSError` whose message gives `classify`'s text
-//! first, then rustls' own (0.12.0).
+//! not verify against the key in the certificate it showed (0.12.0). The
+//! message of each gives `classify`'s text first, then rustls' own (0.12.0).
+//! A handshake that `classify` names as having no TLS version, key-exchange
+//! group or cipher suite in common is a plain `OSError` whose message gives
+//! `classify`'s text first, then rustls' own (0.12.0).
 //!
 //! `TlsConnection` (0.12.0) is the same connection without a socket, for an
 //! event loop: the caller moves the ciphertext (`receive`, `take_outgoing`).
@@ -35,6 +39,7 @@ use std::collections::VecDeque;
 use std::io::{self, BufRead, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -48,25 +53,25 @@ use rustls::{ClientConnection, IoState, ProtocolVersion, ServerConnection, Strea
 use crate::{Bytes, bytes, err, lock};
 
 pyo3::create_exception!(
-    nettls_py,
+    nettls_py.stream,
     UntrustedPeerError,
     PyOSError,
     "The server's certificate is not one the client config trusts (0.11.0)."
 );
 pyo3::create_exception!(
-    nettls_py,
+    nettls_py.stream,
     CertificateExpiredError,
     PyOSError,
     "The server's certificate is trusted but expired; `now` and `not_after` are Unix seconds (0.11.0)."
 );
 pyo3::create_exception!(
-    nettls_py,
+    nettls_py.stream,
     CertificateNotYetValidError,
     PyOSError,
     "The server's certificate is trusted but not valid yet; `now` and `not_before` are Unix seconds (0.11.0)."
 );
 pyo3::create_exception!(
-    nettls_py,
+    nettls_py.stream,
     HandshakeSignatureError,
     PyOSError,
     "The server's handshake signature does not verify against the key in the certificate it showed: the server has not shown that it holds that key (0.12.0)."
@@ -177,12 +182,6 @@ impl Conn {
         both!(self, s => s.conn.alpn_protocol().map(<[u8]>::to_vec))
     }
 
-    fn peer_fingerprint(&self) -> Result<Option<String>, nettls::TlsError> {
-        self.peer_certificate()
-            .map(|leaf| nettls::cert_fingerprint_sha256(&leaf))
-            .transpose()
-    }
-
     fn peer_certificate(&self) -> Option<Vec<u8>> {
         both!(self, s => s
             .conn
@@ -239,18 +238,31 @@ impl Conn {
 /// Takes the socket over: after this, the Python socket object is detached
 /// and only the stream owns the descriptor.
 ///
-/// The object must be a `socket.socket`, and that is checked before it is
-/// asked for anything (0.12.0): the hand-over below is only true of a real
-/// socket.
+/// The object's own type must derive from `socket.socket` and from
+/// `_socket.socket`, and that is checked before the object is asked for
+/// anything (0.12.0): the hand-over below is only true of a real socket. A
+/// refusal names the type with its module. The timeout and the descriptor
+/// come from `_socket.socket.gettimeout` and `_socket.socket.detach`, the C
+/// methods, taken from that class and called with the object, so no method
+/// a subclass defines is called (0.12.0).
 fn take_socket(sock: &Bound<'_, PyAny>) -> PyResult<TcpStream> {
-    let socket_type = sock.py().import("socket")?.getattr("socket")?;
-    if !sock.is_instance(&socket_type)? {
+    let py = sock.py();
+    let socket_type = py.import("socket")?.getattr("socket")?;
+    let c_socket_type = py.import("_socket")?.getattr("socket")?;
+    // The type itself, not `isinstance`, which a `__class__` property can
+    // satisfy.
+    let given = sock.get_type();
+    if !given.is_subclass(&socket_type)? || !given.is_subclass(&c_socket_type)? {
         return Err(PyTypeError::new_err(format!(
             "expected a socket.socket, got {}",
-            sock.get_type().name()?
+            given.fully_qualified_name()?
         )));
     }
-    let timeout: Option<f64> = sock.call_method0("gettimeout")?.extract()?;
+    // `socket.socket.detach` is Python code that calls `super().detach()`,
+    // which a subclass can route to its own method; the C methods cannot be.
+    let timeout: Option<f64> = c_socket_type
+        .call_method1("gettimeout", (sock,))?
+        .extract()?;
     let timeout = match timeout {
         None => None,
         Some(t) if t > 0.0 => Some(Duration::try_from_secs_f64(t).map_err(|e| {
@@ -262,12 +274,12 @@ fn take_socket(sock: &Bound<'_, PyAny>) -> PyResult<TcpStream> {
             ));
         }
     };
-    let fd: RawFd = sock.call_method0("detach")?.extract()?;
+    let fd: RawFd = c_socket_type.call_method1("detach", (sock,))?.extract()?;
     if fd < 0 {
         return Err(PyValueError::new_err("the socket is closed"));
     }
-    // SAFETY: `socket.detach()` hands the descriptor over; the socket object
-    // no longer owns or closes it, so this is its only owner.
+    // SAFETY: `_socket.socket.detach` hands the descriptor over; the socket
+    // object no longer owns or closes it, so this is its only owner.
     #[allow(unsafe_code)]
     let tcp = TcpStream::from(unsafe { OwnedFd::from_raw_fd(fd) });
     tcp.set_nonblocking(false)?;
@@ -279,10 +291,11 @@ fn take_socket(sock: &Bound<'_, PyAny>) -> PyResult<TcpStream> {
 /// An I/O failure as Python's own sockets give it. The stream's socket is
 /// blocking, so `WouldBlock` can only mean that its timeout ran out. A refused
 /// certificate is the exception `nettls::pin::classify` names (0.11.0), and a
-/// handshake signature that does not verify is `HandshakeSignatureError` with
-/// `classify`'s text before rustls' own (0.12.0). A handshake `classify` names
-/// as having no TLS version, key-exchange group or cipher suite in common is
-/// an `OSError` with `classify`'s text before rustls' own (0.12.0).
+/// handshake signature that does not verify is `HandshakeSignatureError`
+/// (0.12.0); the message of each is `classify`'s text before rustls' own
+/// (0.12.0). A handshake `classify` names as having no TLS version,
+/// key-exchange group or cipher suite in common is an `OSError` with
+/// `classify`'s text before rustls' own (0.12.0).
 fn io_err(e: io::Error) -> PyErr {
     use nettls::pin::Rejection;
     if e.kind() == io::ErrorKind::WouldBlock {
@@ -291,13 +304,16 @@ fn io_err(e: io::Error) -> PyErr {
     let msg = e.to_string();
     let rejection = nettls::pin::classify(&e);
     let (err, times) = match rejection {
-        Rejection::Untrusted => (UntrustedPeerError::new_err(msg), None),
+        Rejection::Untrusted => (
+            UntrustedPeerError::new_err(format!("{rejection} ({msg})")),
+            None,
+        ),
         Rejection::Expired { now, not_after } => (
-            CertificateExpiredError::new_err(msg),
+            CertificateExpiredError::new_err(format!("{rejection} ({msg})")),
             Some((now, "not_after", not_after)),
         ),
         Rejection::NotYetValid { now, not_before } => (
-            CertificateNotYetValidError::new_err(msg),
+            CertificateNotYetValidError::new_err(format!("{rejection} ({msg})")),
             Some((now, "not_before", not_before)),
         ),
         Rejection::BadHandshakeSignature => {
@@ -357,14 +373,52 @@ fn to_server_name(name: &str) -> PyResult<ServerName<'static>> {
 #[pyclass(frozen, module = "nettls_py.stream", name = "Stream")]
 pub(crate) struct Stream {
     inner: Mutex<Option<Conn>>,
+    /// What the handshake settled, kept outside `inner`: a `read` holds
+    /// `inner` while it waits, and reading this must not wait for it
+    /// (0.12.0).
+    settled: Settled,
+    /// Set by `close` once it has taken the connection out of `inner`
+    /// (0.12.0).
+    closed: AtomicBool,
+}
+
+/// What a finished handshake settled about the connection; it does not
+/// change afterwards (0.12.0).
+struct Settled {
+    is_client: bool,
+    /// The peer's leaf certificate as DER.
+    peer_certificate: Option<Vec<u8>>,
+    alpn_protocol: Option<Vec<u8>>,
 }
 
 impl Stream {
     fn start(py: Python<'_>, mut conn: Conn) -> PyResult<Self> {
         py.detach(|| conn.handshake()).map_err(io_err)?;
+        let settled = Settled {
+            is_client: matches!(conn, Conn::Client(_)),
+            peer_certificate: conn.peer_certificate(),
+            alpn_protocol: conn.alpn_protocol(),
+        };
         Ok(Self {
             inner: Mutex::new(Some(conn)),
+            settled,
+            closed: AtomicBool::new(false),
         })
+    }
+
+    /// What the handshake settled, without waiting for the stream's lock: a
+    /// poisoned lock is `LockPoisonedError` and a closed stream `ValueError`,
+    /// as from the calls that take the lock (0.12.0).
+    fn settled(&self) -> PyResult<&Settled> {
+        if self.inner.is_poisoned() {
+            return Err(err(nettls::TlsError::LockPoisoned(
+                "this object's lock".to_owned(),
+            )));
+        }
+        if self.closed.load(Ordering::Acquire) {
+            return Err(closed());
+        }
+        Ok(&self.settled)
     }
 }
 
@@ -438,7 +492,10 @@ impl Stream {
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| match lock(&self.inner) {
             Ok(mut guard) => match guard.take() {
-                Some(mut conn) => conn.close().map_err(io_err),
+                Some(mut conn) => {
+                    self.closed.store(true, Ordering::Release);
+                    conn.close().map_err(io_err)
+                }
                 None => Ok(()),
             },
             Err(poisoned) => {
@@ -448,32 +505,34 @@ impl Stream {
                         .unwrap_or_else(PoisonError::into_inner)
                         .take(),
                 );
+                self.closed.store(true, Ordering::Release);
                 Err(poisoned)
             }
         })
     }
 
     /// The SHA-256 fingerprint of the peer's certificate, or `None` when the
-    /// peer showed none.
+    /// peer showed none. It does not wait for a read (0.12.0).
     fn peer_fingerprint(&self) -> PyResult<Option<String>> {
-        let guard = lock(&self.inner)?;
-        let conn = guard.as_ref().ok_or_else(closed)?;
-        conn.peer_fingerprint().map_err(err)
+        self.settled()?
+            .peer_certificate
+            .as_deref()
+            .map(nettls::cert_fingerprint_sha256)
+            .transpose()
+            .map_err(err)
     }
 
     /// The peer's certificate as DER, or `None` when the peer showed none
-    /// (0.11.0). What enrollment approves: `Generation.from_der(...)`.
+    /// (0.11.0). What enrollment approves: `Generation.from_der(...)`. It does
+    /// not wait for a read (0.12.0).
     fn peer_certificate(&self) -> PyResult<Option<Bytes>> {
-        let guard = lock(&self.inner)?;
-        let conn = guard.as_ref().ok_or_else(closed)?;
-        Ok(conn.peer_certificate().map(bytes))
+        Ok(self.settled()?.peer_certificate.clone().map(bytes))
     }
 
     /// The protocol ALPN agreed on, or `None` when none was offered or agreed.
+    /// It does not wait for a read (0.12.0).
     fn alpn_protocol(&self) -> PyResult<Option<Bytes>> {
-        let guard = lock(&self.inner)?;
-        let conn = guard.as_ref().ok_or_else(closed)?;
-        Ok(conn.alpn_protocol().map(bytes))
+        Ok(self.settled()?.alpn_protocol.clone().map(bytes))
     }
 
     fn __enter__(slf: Py<Self>) -> Py<Self> {
@@ -492,13 +551,14 @@ impl Stream {
     }
 
     fn __repr__(&self) -> &'static str {
-        match lock(&self.inner) {
-            Ok(guard) => match guard.as_ref() {
-                Some(Conn::Client(_)) => "Stream(client)",
-                Some(Conn::Server(_)) => "Stream(server)",
-                None => "Stream(closed)",
-            },
-            Err(_) => "Stream(<poisoned lock>)",
+        if self.inner.is_poisoned() {
+            "Stream(<poisoned lock>)"
+        } else if self.closed.load(Ordering::Acquire) {
+            "Stream(closed)"
+        } else if self.settled.is_client {
+            "Stream(client)"
+        } else {
+            "Stream(server)"
         }
     }
 }

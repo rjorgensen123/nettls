@@ -758,7 +758,6 @@ dependencies = [
  "nettls",
  "pyo3",
  "serde_json",
- "zeroize",
 ]
 
 [[package]]

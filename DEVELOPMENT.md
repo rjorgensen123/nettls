@@ -270,7 +270,7 @@ reviewer is named in the Reviews section of `README.md` and `docs/Home.md`.
   - `cargo deny --workspace check`.
 - The tests hold secrets in locked memory, and CI runs them under a memlock limit of 1 MiB
   (`ulimit -l 1024` sets the same locally). The Python ring tests start
-  `cargo run --example ringnode`, so `cargo`, with a Rust no older than `rust-version`, must be on
-  the path; without `cargo` they are skipped.
+  `cargo run --locked --example ringnode`, so `cargo`, with a Rust no older than `rust-version`,
+  must be on the path; without `cargo` they are skipped.
 - A new rule the code is to keep gets a test that fails when it is broken; the rules above that
   have no guard say so. CI runs on pull requests and on `main`.

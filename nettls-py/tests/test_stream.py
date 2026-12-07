@@ -9,6 +9,9 @@ server config's; the stream only carries the bytes.
 
 from __future__ import annotations
 
+import _socket
+import pickle
+import re
 import socket
 import threading
 import time
@@ -111,10 +114,13 @@ def test_the_wrong_pin_fails_the_handshake():
     m = identity("server")
     other = identity("other")
     port, thread, result = serve_once(m.server_config(), echo_line)
-    with pytest.raises(UntrustedPeerError):
+    with pytest.raises(UntrustedPeerError) as e:
         connect(port, nettls.pinned_client_config(other.fingerprint_sha256()))
     thread.join(10)
     assert isinstance(result.get("error"), OSError)
+    assert str(e.value).startswith("the peer's certificate is not one this end trusts (")
+    copy = pickle.loads(pickle.dumps(e.value))
+    assert type(copy) is UntrustedPeerError and str(copy) == str(e.value)
 
 
 # --------------------------------------------------------------------------- #
@@ -179,6 +185,10 @@ def test_an_expired_certificate_is_refused_with_its_dates():
     assert isinstance(e.value, OSError)
     assert e.value.not_after == m.not_after()
     assert e.value.now > e.value.not_after
+    assert str(e.value).startswith(
+        f"the peer's certificate is trusted but expired: notAfter {e.value.not_after}, "
+        f"now {e.value.now} (Unix seconds) ("
+    )
 
 
 def test_a_not_yet_valid_certificate_is_refused_with_its_dates():
@@ -189,6 +199,10 @@ def test_a_not_yet_valid_certificate_is_refused_with_its_dates():
     thread.join(10)
     assert e.value.not_before == m.not_before()
     assert e.value.now < e.value.not_before
+    assert str(e.value).startswith(
+        f"the peer's certificate is trusted but not valid yet: notBefore {e.value.not_before}, "
+        f"now {e.value.now} (Unix seconds) ("
+    )
 
 
 def test_expiry_ignore_lets_an_expired_certificate_through():
@@ -305,6 +319,70 @@ def test_an_object_that_is_not_a_socket_is_refused_before_it_is_asked_for_anythi
         assert not fake.detached, "the object must not be asked to hand anything over"
 
 
+def test_a_socket_subclass_cannot_hand_over_another_descriptor_or_timeout(monkeypatch):
+    m = identity("server")
+    other = socket.socket()
+    asked = []
+
+    class Overriding(socket.socket):
+        def gettimeout(self):
+            asked.append("gettimeout")
+            return 0.0  # non-blocking, which the stream refuses
+
+        def detach(self):
+            asked.append("detach")
+            return other.fileno()  # a descriptor `other` still owns
+
+    class DetachBehind(_socket.socket):
+        """Reached by the `super().detach()` in `socket.socket.detach`."""
+
+        __slots__ = ()
+
+        def detach(self):
+            asked.append("detach behind")
+            return other.fileno()
+
+    class Behind(socket.socket, DetachBehind):
+        pass
+
+    config = nettls.pinned_client_config(m.fingerprint_sha256())
+    try:
+        for subclass in (Overriding, Behind):
+            port, thread, result = serve_once(m.server_config(), echo_line)
+            sock = subclass()
+            try:
+                sock.settimeout(10)
+                sock.connect(("127.0.0.1", port))
+                with Stream.connect(sock, config, "localhost") as tls:
+                    tls.write(b"x\n")
+                    assert tls.read() == b"x\n"
+                assert sock.fileno() == -1, "the socket's own descriptor was taken over"
+            finally:
+                sock.close()
+            thread.join(10)
+            assert result == {"value": b"x\n"}
+
+        class Replacement:
+            """What a library may put in the place of `socket.socket`."""
+
+            def gettimeout(self):
+                asked.append("replacement gettimeout")
+                return None
+
+            def detach(self):
+                asked.append("replacement detach")
+                return other.fileno()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(socket, "socket", Replacement)
+            name = re.escape(f"{Replacement.__module__}.{Replacement.__qualname__}")
+            with pytest.raises(TypeError, match=f"^expected a socket.socket, got {name}$"):
+                Stream.connect(Replacement(), config, "localhost")
+        assert asked == [], "the C methods of _socket.socket are used"
+    finally:
+        other.close()
+
+
 def test_a_closed_stream_refuses_and_closes_once():
     m = identity("server")
     port, thread, _ = serve_once(m.server_config(), echo_line)
@@ -316,6 +394,42 @@ def test_a_closed_stream_refuses_and_closes_once():
     assert repr(tls) == "Stream(closed)"
     with pytest.raises(ValueError, match="closed"):
         tls.read()
+    for call in (tls.peer_fingerprint, tls.peer_certificate, tls.alpn_protocol):
+        with pytest.raises(ValueError, match="closed"):
+            call()
     with pytest.raises(ValueError, match="at most"):
         tls.read(MAX_READ + 1)
     thread.join(10)
+
+
+def test_what_the_handshake_settled_is_given_while_another_thread_reads():
+    m = identity("server")
+    release = threading.Event()
+
+    def answer_when_released(tls):
+        release.wait(10)
+        tls.write(b"done\n")
+
+    port, thread, _ = serve_once(m.server_config(), answer_when_released)
+    tls = connect(port, nettls.pinned_client_config(m.fingerprint_sha256()), timeout=5)
+    got: dict = {}
+    reader = threading.Thread(target=lambda: got.update(data=tls.read()), daemon=True)
+    reader.start()
+    time.sleep(0.5)  # The reader now waits in `read`, which times out after 5 s.
+    try:
+        for call, expected in (
+            (tls.peer_fingerprint, m.fingerprint_sha256()),
+            (tls.peer_certificate, m.cert_chain()[0]),
+            (tls.alpn_protocol, None),
+            (lambda: repr(tls), "Stream(client)"),
+        ):
+            start = time.monotonic()
+            assert call() == expected
+            assert time.monotonic() - start < 2, "the call waited for the read"
+        assert reader.is_alive(), "the read still waits"
+    finally:
+        release.set()
+        reader.join(10)
+        tls.close()
+        thread.join(10)
+    assert got == {"data": b"done\n"}

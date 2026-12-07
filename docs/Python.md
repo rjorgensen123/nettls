@@ -61,8 +61,10 @@ with Stream.accept(sock, material.server_config()) as tls:
 
 The stream takes the socket over, completes the handshake before it returns, keeps the socket's
 timeout, and waits without holding the GIL — so serve each connection from its own thread. It
-does one thing at a time: a read that waits holds the stream, so another thread's write waits for
-it. Keep each connection in one thread.
+does one thing at a time: a read that waits holds the stream, so another thread's `write`, `flush`
+and `close` wait until it returns, and `close` does not wake it; `peer_fingerprint`,
+`peer_certificate`, `alpn_protocol` and `repr()` do not wait *(0.12.0)*. Keep each connection in
+one thread.
 
 With ALPN, the configs that take it (`server_config_with_alpn`, `pinned_client_config_with_alpn`,
 `Trust.client_config_with_alpn`) offer it, and `tls.alpn_protocol()` says what was agreed.
@@ -83,14 +85,18 @@ handshake with an `OSError` subclass from `nettls_py.stream`, as Python's own `s
 `CertificateExpiredError` and `CertificateNotYetValidError` for one outside its dates, with `now`
 and `not_after` or `not_before` in Unix seconds, and `HandshakeSignatureError` *(0.12.0)* for a
 server whose handshake signature does not verify against the key in the certificate it showed: the
-server has not shown that it holds that key. Its message says so in plain words before rustls' own
-text. The dates are checked before the signature, so where they are enforced, a certificate outside
-them is `CertificateExpiredError` or `CertificateNotYetValidError` whether or not the server holds
-its key. A handshake with no TLS version, key-exchange
+server has not shown that it holds that key. The message of each of the four says in plain words
+why the handshake was refused, with the dates where there are any, before rustls' own text
+*(0.12.0)*. The dates are checked before the signature, so where they are enforced, a
+certificate outside them is `CertificateExpiredError` or `CertificateNotYetValidError` whether or
+not the server holds its key. A handshake with no TLS version, key-exchange
 group or cipher suite in common is a plain `OSError`. Its message says in plain words what this
 end found missing, or which alert the peer refused the handshake with and what that can mean,
-before rustls' own text *(0.12.0)*. A peer on another TLS stack may refuse with an alert nettls
-does not name, and then the message is rustls' text alone. A timeout is a `TimeoutError`.
+before rustls' own text *(0.12.0)*. nettls names no alert but `handshake_failure` and
+`protocol_version`: any other fatal alert the peer sends is a plain `OSError` whose message is
+rustls' text alone (`received fatal alert: …`), on either end and whatever TLS stack the peer runs.
+That includes the end whose certificate the peer refused, such as a nettls server whose
+certificate a nettls client does not trust. A timeout is a `TimeoutError`.
 
 ```python
 from nettls_py.stream import CertificateExpiredError, UntrustedPeerError

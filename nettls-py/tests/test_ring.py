@@ -106,7 +106,7 @@ def _build_rust_node() -> None:
     if _rust_node_built:
         return
     build = subprocess.run(
-        ["cargo", "build", "-q", "--example", "ringnode",
+        ["cargo", "build", "-q", "--locked", "--example", "ringnode",
          "--manifest-path", str(ROOT / "Cargo.toml")],
         capture_output=True,
         text=True,
@@ -134,7 +134,7 @@ class NodeProcess:
             [sys.executable, str(HERE / "ringnode.py")]
             if lang == "python"
             else [
-                "cargo", "run", "-q", "--example", "ringnode",
+                "cargo", "run", "-q", "--locked", "--example", "ringnode",
                 "--manifest-path", str(ROOT / "Cargo.toml"), "--",
             ]
         )
