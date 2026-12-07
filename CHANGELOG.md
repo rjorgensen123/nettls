@@ -607,6 +607,12 @@ that peer is given the same announcement. `pending-rotation.json` gets the field
 `answered`; a file without it is read as before. `prepare` writes the file before
 the announcement can be read, and `Pending.new_pkcs8` is marked deprecated.
 
+### Changed — the lockfile takes the fixed serde_json *(2026-12-07)*
+
+`Cargo.lock` moves serde_json to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
+No requirement in `Cargo.toml` changes; a crate that depends on nettls resolves
+the version itself.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python
