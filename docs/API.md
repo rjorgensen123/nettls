@@ -123,7 +123,7 @@ Where the certificate came from. **Log this.**
 > `Ephemeral` means `save_pem` failed, for any reason, for the identity `auto` generated. When
 > the certificate was not put in place, the next start generates another → a new fingerprint →
 > everyone who pinned you loses you. When it was, the pair is settled and reused at the next
-> start. `ReusedExpired` means an expired certificate was kept
+> start. `ReusedExpired` means an expired, or not yet valid, certificate was kept
 > deliberately — regeneration must be an operator action, or every pinned pairing breaks
 > silently. Both deserve loud log lines.
 >
@@ -1045,8 +1045,8 @@ the texts are of public keys.
 `from_json` refuses with `Proof`: a `v` that is not `nettls-keychange/v1`; an `owner_kind`, `owner`,
 `old_key_sha256` or `new_key_sha256` outside its rule, or two equal hashes, as `keychange_v1` does; a
 `new_key` that is not exactly 3968 lowercase hex characters; a `sig_old` that is not exactly 128 or
-6746, whose length gives the old key's kind; a `sig_new` that is not exactly 6746; the lengths
-before anything is decoded. `to_json` fails with `TlsError::Encode` when a key or a signature
+6746, whose length gives the old key's kind; a `sig_new` that is not exactly 6746; each length
+before its field is decoded. `to_json` fails with `TlsError::Encode` when a key or a signature
 cannot be encoded as hex.
 
 ---
@@ -1345,7 +1345,8 @@ start the announcer cannot rotate: `Status::previous_key_missing` is `true`, and
 for the previous-key file, before anything is made or written.
 
 `Announcer::new` passes an error from opening `material.locked` or `previous-key.locked` through
-as `lockbox::unlock` gives it, with the file's path added to the text *(0.12.0)*, not as `Chain`. An
+as `lockbox::unlock` gives it, with the file's path added to the text, except an error about
+memory (`LockedMemory`), which is passed through as it is *(0.12.0)*, not as `Chain`. An
 error loading the pair in `new/` to restore a promised rotation at start keeps the class and text
 of what failed, and adds that it was met while loading the pair the pending rotation announced
 *(0.12.0)*. Only when a file of the pair is not there, or its content is damaged (`Pem`,
@@ -1400,12 +1401,14 @@ save, the previous-key save and `save_pending` each refuse content over the boun
 back with as `Params`, and write nothing *(0.12.0)*. The files in the table, the pair in `new/` and
 the temp files beside them are nettls' own, and `new/` must be a real directory: a symbolic link,
 or anything else that is not a regular file, or for `new/` a real directory, is `Io` naming it,
-and so is a file of the pair that is missing where the other is there *(0.12.0)*. At start,
+and so is a file of the pair that is missing where the other is there; a symbolic link where a
+temp file goes is removed instead, without being followed *(0.12.0)*. At start,
 `Announcer::new` settles what an interrupted write left in `dir` and in `new/`, before anything is
 read, and before anything in `new/` is touched it checks that `new/` is a real directory: each
 temp file of a single file is removed, and `cert.tmp` and `key.tmp` are settled by the rule under
-`save_pem`, with or without a password; a temp path that holds a directory or anything else that
-is not a regular file is `Io` naming it *(0.12.0)*. After a switch, `new/` and then `pending-rotation.json` are
+`save_pem`, with or without a password; a temp path that holds a symbolic link has the link
+removed, without following it, and one that holds a directory or anything else that is neither a
+regular file nor a link is `Io` naming it *(0.12.0)*. After a switch, `new/` and then `pending-rotation.json` are
 removed *(0.12.0)*; a failure there is `Io`, saying the switch is done. In that order a stop
 between the two leaves the promise, naming the certificate in use, and the next start removes
 what is left. `Announcer::new` removes the `.tmp-material` staging directories in `dir` and
@@ -1415,8 +1418,9 @@ the promise is handled, what nettls writes in a `new/` that no promise names is 
 in either form, their temp files and the old staging directory), and `new/` itself when nothing
 else is in it: it was never announced, as when `prepare` stopped before its promise was written,
 or its switch is already done. Anything else in `new/` is left, with `new/`. A removal that fails
-does not stop the start; it is listed, saying that the file is still there. A start that fails
-leaves `new/` as it is *(0.12.0)*. `repaired()` lists what the start repaired, one plain sentence each with the path: what was
+does not stop the start; it is listed, saying that the file is still there, or why it was left.
+A start that fails does not make this removal; each repair it completed in `new/` before it failed is
+named in its error, after "; before this, " *(0.12.0)*. `repaired()` lists what the start repaired, one plain sentence each with the path: what was
 done, and why it was the only right answer: a temp file removed; a symbolic link where a temp
 file goes removed; the pair settled; a staging directory removed; a switch that stopped after the
 previous-key file was written finished; `new/` and the promise, as far as they were still
@@ -1691,7 +1695,8 @@ signature of the approval, the receipt and the handled message is `krypto::sign:
 `MLDSA65_ED25519_PUBLIC_LEN` (1984) and `MLDSA65_ED25519_SIG_LEN` (3373) are krypto's), and ECDSA
 P-256 is `krypto::sign::ecdsa_p256_*`. nettls has no public function of its own for the hybrid: the
 messages sign and verify with it, and a caller makes its key with krypto. The earlier form of the
-approval, the receipt and the handled message, and the old key of a key change, use Ed25519 alone,
+approval, the receipt and the handled message, and the old key of a key change when it is held in
+the earlier kind, use Ed25519 alone,
 `krypto::sign::ed25519_*`, which krypto marks as on the way out *(0.12.0)*. The announcement is
 signed with ECDSA P-256, with the certificate's key, and the TLS handshake with the certificate's
 key, which is ECDSA P-256 for the certificates nettls makes; ECDSA P-256 does not hold against a
@@ -1720,10 +1725,11 @@ is parsed *(0.12.0)*. `verify_p256` reads the key the same way.
 the handled message and the key change. `MlDsa65Ed25519`, krypto's hybrid, is the newest and the
 default: a 64-byte private key, a 1984-byte public key, a 3373-byte signature under the message's
 first line as its context. `Ed25519` is the earlier form: a 32-byte private key, a 32-byte public
-key, a 64-byte signature over the canonical bytes alone; it is written only where a `new_with`
-names it, and it does not hold against a quantum computer. A message is verified with the kind of
-the public key the caller hands in, told by its length; the message's `v` gives its form, and a
-form that does not fit the key is refused.
+key, a 64-byte signature over the canonical bytes alone; it is written only where a `new_with`, or
+the `old_kind` of `KeyChange::new`, names it, and it does not hold against a quantum computer. A
+message is verified with the kind of the public key the caller hands in, told by its length; the
+message's `v` gives its form, and for a key change the length of `sig_old` gives the old key's
+form, and a form that does not fit the key is refused.
 
 ## `canonical` — what actually gets signed
 
@@ -1817,11 +1823,13 @@ the receiver holds, and the receipt must name the fingerprint that was announced
 is bound as the receipt is *(0.12.0)*.
 
 **Names** *(0.12.0)*. Every `verify` takes the name of the counterpart the caller expects, as its
-first argument (`Recognition::verify` in `Context::peer`), and refuses a message about another:
+first argument (`Recognition::verify` in `Context::peer`; `KeyChange::verify` takes the owner's
+kind first and its name second), and refuses a message about another:
 the approval's `peer`, the announcement's `announcer`, the receipt's and the handled message's
 `acker`. A genuine message for one peer says nothing about another. The names are compared exactly
 as they are, and the refusal is `TlsError::ProofInvalid`, naming both. Before it is compared, the
-expected name must be a component name, by `require_component_name`; one outside the rule is
+expected name must be a component name, by `require_component_name`, or for a key change whose
+`owner_kind` is `key-id` a free-text name, by `require_name`; one outside the rule is
 `Params`, and the name is not shown (the text names the one character outside `[a-z0-9-]` when
 that is what broke the rule). The deprecated `SupportStatement::verify` compares no name: it
 returns `Negotiation` *(0.12.0)*. `Generations::receive` and `Trust::receive` take the name after
@@ -1993,7 +2001,7 @@ pub enum TlsError {
 
 | Variant | When |
 |---|---|
-| `Io` | file/directory, the message reading "could not use {path}: …" *(0.12.0)*; also a file over its bound, refused before it is read *(0.12.0)*; also a file or directory of nettls' own that is a symbolic link or anything else it should not be, a file the caller points at that leads to something other than a regular file, that was replaced between being looked at and being opened, or that is missing where it must be there, a directory a write goes into that is not there (only `save_pem` and the announcer's first save create one), memory that could not be reserved to read a file or to build what is written to it, naming the file and the size, a path nettls cannot tell is there or not, a `key.tmp` an interrupted save cannot explain, left untouched, an archive record that would take the archive past 64 MiB, and a removal that fails, saying what is still there *(0.12.0)*; also `Announcer::prepare` while the previous key is missing and nothing is pending, for the previous-key file *(0.12.0)*; also `Announcer::new` for the previous-key file when the previous key in it has the fingerprint of the material in `dir`, or the file names another certificate than that material as current, and for a previous-key file in the other form than the password setup *(0.12.0)*; also, at a switch or at a start that finishes one, for `new/` when the certificate there is not the one that was announced, or is not valid yet or has expired by the system clock, and for `dir` when what was written does not read back as written: another certificate or previous key, or no previous-key file (a read-back that fails to load gives that load's own error) *(0.12.0)* |
+| `Io` | file/directory, the message reading "could not use {path}: …" *(0.12.0)*; also a file over its bound, refused before it is read *(0.12.0)*; also a file or directory of nettls' own that is a symbolic link or anything else it should not be, a file the caller points at that leads to something other than a regular file, that was replaced between being looked at and being opened, or that is missing where it must be there, a directory a write goes into that is not there (only `save_pem`, the announcer's first save, and `Announcer::prepare` for `new/`, create one), memory that could not be reserved to read a file or to build what is written to it, naming the file and the size, a path nettls cannot tell is there or not, a `key.tmp` an interrupted save cannot explain, left untouched, an archive record that would take the archive past 64 MiB, and a removal that fails, saying what is still there *(0.12.0)*; also `Announcer::prepare` while the previous key is missing and nothing is pending, for the previous-key file *(0.12.0)*; also `Announcer::new` for the previous-key file when the previous key in it has the fingerprint of the material in `dir`, or the file names another certificate than that material as current, and for a previous-key file in the other form than the password setup *(0.12.0)*; also, at a switch or at a start that finishes one, for `new/` when the certificate there is not the one that was announced, or is not valid yet or has expired by the system clock, and for `dir` when what was written does not read back as written: another certificate or previous key, or no previous-key file (a read-back that fails to load gives that load's own error) *(0.12.0)* |
 | `Pem` | the PEM could not be read; also a private key that cannot be loaded, damaged or of a kind the provider does not take *(0.12.0)* |
 | `KeyMismatch` | the key does not belong to the certificate, and only that *(0.12.0)*; the message gives the certificate's SHA-256 fingerprint, and both file names when the pair was read from files *(0.12.0)* |
 | `Certificate` | the certificate could not be parsed; also a leaf certificate rustls cannot read when it checks the key against it *(0.12.0)*; also, at a switch or at a start that finishes one, a certificate in `new/` whose validity dates cannot be read *(0.12.0)* |
@@ -2150,7 +2158,9 @@ give rustls values with no meaning outside rustls; the crate never hands out a `
 `pin::classify` and `Rejection` read a Rust error, where Python has the four exceptions of
 `stream` instead, `HandshakeSignatureError` among them *(0.12.0)*, and the `Display` text in the
 message of each of the four and of the `OSError` for a handshake with
-nothing in common *(0.12.0)*. The report types (`PeerReport`, `IdentityReport`,
+nothing in common *(0.12.0)*. `lockbox::check_plaintext` and `check_locked_file` have none: in
+Python, `lock`, `lock_with` and `unlock` make that check themselves before they hold the password
+*(0.12.0)*. The report types (`PeerReport`, `IdentityReport`,
 `RotationReport`, `Report`, `Summary`), `OwnTrio` and `FallToMode1` have no constructor: they come from the calls that return
 them (`Report.collect`, `PeerReport.broken`, `Announcer.own_trio`, `FallToMode1.at`, …). `Expiry`
 has no `default()`. `nettls_py.stream.ClientConfig` and `ServerConfig` have no constructor and

@@ -672,6 +672,14 @@ is refused, among it characters that turn the writing direction, characters with
 width and letters of other scripts. An approval or a key change already signed with
 such a name is refused when it is read.
 
+### Fixed — `docs/API.md`: thirteen statements say what the code does *(2026-12-08)*
+
+Every statement in the document was held against the code. Among the corrections: a
+symbolic link where a temp file goes is removed, not refused; an error about locked
+memory from a locked file does not get the path added; `ReusedExpired` also covers a
+certificate that is not yet valid; the old key of a key change may be of either kind;
+and `Announcer::prepare` creates `new/`.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python
