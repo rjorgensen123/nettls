@@ -680,6 +680,15 @@ memory from a locked file does not get the path added; `ReusedExpired` also cove
 certificate that is not yet valid; the old key of a key change may be of either kind;
 and `Announcer::prepare` creates `new/`.
 
+### Changed — `docs/API.md` says what the public code does *(2026-12-08)*
+
+The public surface of the code was held against the document, and 82 statements the
+code carries were added. Among them: the headlines of the status report in their
+order, each with its level; the forms of `Status::message`, and that the countdown
+stops at zero; the format of a locked file; the order of the lines in the signed
+strings; that a generated certificate lives the days asked for and one hour; and that
+the resolver given to `Announcer.new` in Python is shared, not copied.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

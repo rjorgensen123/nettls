@@ -57,6 +57,12 @@ pub fn install_crypto_provider() -> bool;   // idempotent; true if THIS call ins
 pub fn provider() -> Arc<rustls::crypto::CryptoProvider>;
 ```
 
+`provider()` is rustls' aws-lc-rs default provider *(0.12.0)*, made once: every call returns the
+same `Arc`. The configs nettls builds use it narrowed to their `TransportPolicy`, so they do not
+depend on the process default. `install_crypto_provider` installs such a provider as the process
+default only when none is installed; when one is, of any kind, it returns `false` and leaves it in
+place.
+
 Re-exported from the root: `TlsMaterial`, `CertSource`, `SelfSignedParams`, `CertOrigin`,
 `is_valid_san`, `CERT_FILE`, `KEY_FILE`, `MAX_VALID_DAYS`, `RotatingResolver`, `TlsError`,
 `pinned_client_config`, `pinned_client_config_with_alpn`, `pinned_client_config_with`,
@@ -82,6 +88,9 @@ the intermediate is zeroized — the DER may be a private key. The returned buff
 to protect; `save_pem` holds a key's PEM in a `SecretBuf` until it is on disk (0.8.3). Reading PEM goes through
 `rustls-pki-types`' built-in `pem` module (0.8.1 — `rustls-pemfile` is out; it was flagged
 unmaintained).
+
+The block is `-----BEGIN {label}-----`, the base64 in lines of 64 characters, the last one possibly
+shorter, and `-----END {label}-----`, each line ending in LF, the last one too.
 
 `encode` fails with `TlsError::Encode` when the DER is over krypto's size limit, or the memory for
 the base64 or the PEM text could not be reserved *(0.12.0)*. The label is 1 to 64 characters:
@@ -120,6 +129,10 @@ Where the certificate came from. **Log this.**
 
 `Files` · `Pem` · `Generated` · `Reused` · `ReusedExpired` · `Ephemeral` — `#[non_exhaustive]`
 
+`Files` and `Pem` are loaded by `CertSource::files` and `CertSource::pem`, whatever their dates.
+`Generated` is made by `self_signed`, which writes nothing, or by `auto` and saved. `Reused` is the
+pair stored in the `auto` directory, valid now by the system clock.
+
 > `Ephemeral` means `save_pem` failed, for any reason, for the identity `auto` generated. When
 > the certificate was not put in place, the next start generates another → a new fingerprint →
 > everyone who pinned you loses you. When it was, the pair is settled and reused at the next
@@ -146,7 +159,9 @@ impl SelfSignedParams {
 }
 ```
 `Default` is CN `"nettls self-signed"`, SANs `localhost` and `127.0.0.1`, 365 days; `new` also
-sets 365 days. Strings that parse as IP addresses become IP SANs, the rest DNS SANs.
+sets 365 days. Strings that parse as IP addresses become IP SANs, the rest DNS SANs. A generated
+certificate is valid from one hour before it is made, so that a clock a little behind does not find
+it not yet valid, until `valid_days` days after it is made: it lives `valid_days` days and one hour.
 
 The parameters are checked when a certificate is generated (`self_signed`, `auto` when it
 generates, `Announcer::prepare`); a stored pair that loads is reused without them being checked.
@@ -173,11 +188,16 @@ impl CertSource {
 ```
 `Debug` is redacted — it never reveals key material.
 
+`self_signed` generates in memory and writes nothing: every `load` of it makes a new key and
+certificate, so a new fingerprint. A service that restarts uses `auto`.
+
 `files` and `pem` need at least one CERTIFICATE block, the first being the leaf the key is checked
 against, and a PRIVATE KEY, RSA PRIVATE KEY or EC PRIVATE KEY block; a missing or unreadable
 block is `Pem` at `load`, and so is a key that cannot be loaded, damaged or of a kind the
 provider does not take *(0.12.0)*. A key that does not belong to the leaf is `KeyMismatch`, and a
-leaf certificate that cannot be read is `Certificate` *(0.12.0)*.
+leaf certificate that cannot be read is `Certificate` *(0.12.0)*. Every CERTIFICATE block of the
+certificate PEM, in order, is the chain the server sends. Of the key PEM, the first PRIVATE KEY,
+RSA PRIVATE KEY or EC PRIVATE KEY block is the key, and what follows it is not parsed.
 
 Each file of `files` is at most 1 MiB: a longer one is `Io` at `load`, refused before it is read,
 and so is a file that grows past 1 MiB while it is read. The certificate PEM and the key PEM given
@@ -219,7 +239,22 @@ impl TlsMaterial {
 `load` refuses a leaf certificate whose SAN extension cannot be read, or that has a control
 character in its subject or in a name in its SAN list, with `TlsError::Certificate` *(0.12.0)*.
 Only control characters are refused; the stricter rules for names nettls generates itself do not
-apply to a certificate that is loaded.
+apply to a certificate that is loaded. `load` does not compare the dates with the clock: an expired
+or not yet valid certificate loads from `files`, `pem` and `auto`; `is_valid_now` and
+`days_until_expiry` are the calls for the dates.
+
+**The facts.** `not_before` and `not_after` are the leaf's `notBefore` and `notAfter` in Unix
+seconds, always `Some` for a loaded `TlsMaterial`. `is_valid_now` and `days_until_expiry` read the
+system clock: the certificate is valid from `notBefore` through `notAfter`, both included, and
+`days_until_expiry` is the time left in whole days, rounded down. `sans` is the leaf's SAN list in
+the certificate's order, empty when it has none: a DNS name as written, an IP address as text (an
+IP SAN that is neither 4 nor 16 bytes as `<IP SAN with N bytes>`), and any other kind of name as the
+`x509-parser` crate writes it. `subject` is the subject's distinguished name as `x509-parser` writes
+it. `cert_chain` is the chain as loaded, leaf first.
+
+`certified_key` builds rustls' `CertifiedKey` from the chain and the key with `provider()`, and
+checks again that the key belongs to the leaf; a refusal is `KeyMismatch`, or `Certificate` or
+`Pem` *(0.12.0)*, as at `load`. `RotatingResolver::new` refuses as it does.
 
 **Saving the pair** *(0.12.0)*. `save_pem` writes both files to temp files beside them,
 `cert.tmp` and `key.tmp`, and syncs the directory, before either is put in place; then it renames the certificate and
@@ -242,7 +277,10 @@ is `Io` and is not read *(0.12.0)*. `save_pem` creates `dir` and any missing par
 symbolic link, or anything else that is not a regular file, where `cert.pem` or `key.pem` goes is
 `Io`, and nothing is written. A private key form it cannot write as PEM is `Pem`. A chain or a
 key whose PEM would be over 1 MiB, which the next load refuses, is `Params`, and nothing is
-written or changed on disk *(0.12.0)*.
+written or changed on disk *(0.12.0)*. `cert.pem` holds every certificate of the chain as a
+CERTIFICATE block, leaf first. `key.pem` holds the key in the form it was loaded in: PRIVATE KEY
+(PKCS#8, the form of a key nettls generates), RSA PRIVATE KEY (PKCS#1) or EC PRIVATE KEY (SEC1).
+Both are PEM as `pem::encode` writes it.
 
 **What a load repaired** *(0.12.0)*. `repaired()` lists what loading the material repaired in its
 directory, one plain sentence each with the path: what was done, and why it was the only right
@@ -387,7 +425,10 @@ was untrusted, expired or not yet valid, with the dates in Unix seconds. The ser
 check its own dates: it serves what it has, and the status report warns. The `Announcer`'s switch
 does check the certificate it is about to install, against the system clock, and refuses one that
 is not valid yet or has expired; the status report is `Alert` for a certificate that is not valid
-yet at the `now` it is given *(0.12.0)*.
+yet at the `now` it is given *(0.12.0)*. A certificate is valid from `notBefore` through
+`notAfter`, both included. Under `Expiry::Enforce`, a certificate that passes the identity check
+but whose dates cannot be read is refused with rustls' `CertificateError::BadEncoding`, which
+`classify` gives as `Other`.
 
 **Refused handshakes** *(0.12.0)*. `classify` also names a handshake that failed because the two
 ends have nothing in common, on a client or a server. `NoCommonVersion`, `NoCommonGroup` and
@@ -425,7 +466,10 @@ answers `HandshakeFailureAlert` when the alert reaches it *(0.12.0)*. The client
 ALPN off in every config builder that takes one. Every call that takes an ALPN list, each
 `_with_alpn` and `_with` builder of `TlsMaterial`, `RotatingResolver`, `Trust` and `pin`, and
 `TlsConnection.client` in Python, takes at most 16 entries of 1 to 255 bytes each; any other list is
-`Params` *(0.12.0)*.
+`Params` *(0.12.0)*. The client configs of `pin` send no client certificate and turn session
+resumption off, so the server's certificate is checked at every handshake, also on a reconnect.
+The server configs of `TlsMaterial` and `RotatingResolver` ask for no client certificate and leave
+session resumption as rustls sets it.
 
 ### `transport` — the channel's versions, groups and cipher are the consumer's choice *(new in 0.8.3; versions and groups 0.12.0)*
 
@@ -507,6 +551,12 @@ refused.
 - One choice covers **both protocol versions** when the policy allows TLS 1.2 — the TLS 1.3 suite
   and the TLS 1.2 ECDHE pair with the same AEAD — so allowing TLS 1.2 for older browsers does not
   reopen a weaker AEAD.
+- The suites: `Aes256Gcm` is `TLS13_AES_256_GCM_SHA384`, then
+  `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` and `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`;
+  `ChaCha20Poly1305` is `TLS13_CHACHA20_POLY1305_SHA256`, then
+  `TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256` and `TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256`;
+  `Aegis256` is `aegis::suite()` alone. A config lists them in the policy's cipher order, each
+  cipher's suites in that order.
 - AEGIS-256 in the transport is the third choice, built as a deliberate deviation — see
   `aegis` below. The process-global provider (`install_crypto_provider`, for *other*
   libraries in the process) is the aws-lc-rs full default and is not touched by a policy.
@@ -538,6 +588,10 @@ The AEAD is the `aegis` crate (the primitive krypto uses at rest, vector-verifie
 128-bit tag, record AAD exactly as rustls computes it. TLS 1.3 only. Nothing cryptographic is
 implemented here — the file is the seam between rustls' record layer and the primitive.
 
+The suite gives rustls a limit of 2^48 records under one key; at the limit rustls updates its
+sending key with a TLS 1.3 key update. It offers no key export: rustls'
+`dangerous_extract_secrets` (kernel TLS) fails for a connection on this suite.
+
 **The exit:** when rustls ships AEGIS suites or a 32-byte IV, `aegis.rs` is *replaced* — drop the
 padding and the private point, use `0x1306` with SHA-512 — and `TransportCipher::Aegis256` stays
 as the consumer's name. The unit test `the_deviation_still_has_its_reason` fails once rustls'
@@ -561,7 +615,8 @@ impl RotatingResolver {
 Implements `ResolvesServerCert`. **Build the config once** — it is live, and `swap` takes effect
 on it. `Clone` shares state. `swap` validates before switching: a rejected pair (`KeyMismatch`,
 or `Certificate` or `Pem` for a certificate or a key rustls cannot use *(0.12.0)*) never replaces
-one that works.
+one that works. `swap` changes the certificate for new handshakes only; connections already open
+keep the one they were made with. A poisoned lock is `LockPoisoned`, and nothing is swapped.
 
 ---
 
@@ -583,12 +638,15 @@ A `Generation` is always exactly one X.509 certificate, of any key type: `from_d
 after reading the one CERTIFICATE block, refuse anything else, bytes left over after the
 certificate included, with `TlsError::Certificate` *(0.12.0)*. `from_pem` refuses PEM that has
 not exactly one CERTIFICATE block with `Pem`, and PEM over `MAX_CERT_PEM_LEN` with `Params`, as
-`der_from_pem` does *(0.12.0)*.
+`der_from_pem` does *(0.12.0)*. A `Generation` may hold any key type, but `receive` verifies an
+announcement with the ECDSA P-256 key of `current`, and of `previous` when there is one: with a key
+of another kind there, no announcement verifies, and the signature check is `ProofInvalid`, naming
+`sig_curr` or `sig_prev` *(0.12.0)*.
 
 `Generation::from_der` fails with `TlsError::Encode` when the fingerprint cannot be encoded as hex
 *(0.12.0)*.
 
-A certificate given as DER is at most 1 MiB wherever nettls parses it *(0.12.0)*:
+A certificate given as DER is at most 1 MiB in the calls that parse it *(0.12.0)*:
 `Generation::from_der`, `p256_public_key` and `verify_p256`, and the verify call that reads a key
 from a certificate with them, `Announcement::verify` (the receiver's certificates, also through
 `Recognition::verify` and `Context`). More is `Params`, refused before it is parsed.
@@ -613,7 +671,7 @@ impl Generations {
     pub fn current(&self) -> &Generation;
     pub fn previous(&self) -> Option<&Generation>;
     pub fn next(&self) -> Option<&Generation>;
-    pub fn is_bootstrap(&self) -> bool;
+    pub fn is_bootstrap(&self) -> bool;                              // no previous yet
 }
 ```
 
@@ -621,7 +679,10 @@ The two roles do not overlap: `previous` verifies announcements but lets no one 
 handshake.
 
 `observed` promotes on the fingerprint alone, and `next` is public: call it only after the
-handshake signature has held, as `Trust` does *(0.12.0)*.
+handshake signature has held, as `Trust` does *(0.12.0)*. `observed` returns `true` when `fp` is
+`next`, and promotes the state: the old `current` becomes `previous`, `next` becomes `current`,
+there is no `next`, and the old `previous` is dropped. For `current`, or any other fingerprint, it
+returns `false` and changes nothing.
 
 `restore` checks the shape only: `previous`, `current` and `next` must be pairwise different, else
 `Params`.
@@ -635,7 +696,9 @@ handshake signature has held, as `Trust` does *(0.12.0)*.
 is an error *(0.12.0)*. The one who receives acknowledges every time. On `Stored` it sends the
 [`Receipt`](#receipt--the-gate). On `Known` it has handled this announcement before: it sends the
 `Receipt` first, unchanged, and then a [`Handled`](#handled--the-acknowledgement-once-more-0120)
-*(0.12.0)*. `Trust::receive` verifies and answers the same way.
+*(0.12.0)*. `Trust::receive` verifies and answers the same way. An announcement that verifies and
+names another certificate than the stored `next` replaces it, and `receive` returns `Stored`: the
+earlier `next` is no longer accepted in a handshake.
 
 ### `Trust` — the thread-safe wrapper, wired to TLS
 
@@ -653,9 +716,13 @@ impl Trust {
 }
 ```
 
-An expired or not yet valid certificate is refused as in `pin` *(0.11.0)*.
+An expired or not yet valid certificate is refused as in `pin` *(0.11.0)*. `receive` and `state`
+return `TlsError::LockPoisoned` when the lock around the state is poisoned.
 
 The verifier promotes `next` only after the handshake signature holds *(0.10.0)*.
+`client_config` and `client_config_with_alpn` build with `TransportPolicy::default()`. Every config
+`Trust` builds turns session resumption off, as `pin`'s do: each connection makes a full handshake,
+so the certificate is checked, and `next` promoted, at each one.
 
 ---
 
@@ -681,7 +748,13 @@ pub fn read_archive(dir: &Path) -> Result<(Vec<Announcement>, usize), TlsError>;
 `der_from_pem` refuses a PEM over `MAX_CERT_PEM_LEN` (16 KiB) with `Params`, before it is parsed
 *(0.12.0)*. Every certificate PEM nettls parses for an announcement, an identity or a `Generation`
 goes through it: `fingerprint_from_pem`, `Announcement::new` and `verify`, `Generation::from_pem`
-and the reading of an `IdentityJson`. `read_archive` refuses an archive over 64 MiB, and one that
+and the reading of an `IdentityJson`. `der_from_pem` returns the bytes of the one CERTIFICATE block
+and does not read them as an X.509 certificate; PEM it cannot read, no CERTIFICATE block, or more
+than one, is `Pem`. `fingerprint_from_pem` is the SHA-256 of those bytes, 64 lowercase hex
+characters without prefix, and fails with `Encode` when it cannot be encoded as hex *(0.12.0)*.
+`read_archive` gives the records in the order of the file, oldest first. A `dir` that is not there
+reads as an archive that is not there, `(empty, 0)`, where `archive` refuses it with `Io`.
+`read_archive` refuses an archive over 64 MiB, and one that
 grows past 64 MiB while it is read, with `Io`. `archive` refuses a record longer than the 64 KiB
 `read_archive` reads with `Params`, and writes nothing, so it never writes a line `read_archive`
 skips *(0.12.0)*. A record that would take the file past the 64 MiB `read_archive` reads is `Io`
@@ -690,7 +763,9 @@ naming the file, and nothing is written, so the consumer replaces the archive be
 explicitly; a file that exists keeps its mode. A `dir` that is not there is `Io` naming it, and
 nothing is created. Each record
 is synced; a write that is cut short, as by a limit on the file's size, is `Io` saying that part of
-the record may be in the file and the reader passes over it. When the file does not end in a line
+the record may be in the file and the reader passes over it. A record that was written but could
+not be synced is `Io` saying so, and so is a file just created whose directory could not be synced:
+the record is in the file, and a second call adds it again *(0.12.0)*. When the file does not end in a line
 break, as when a record was cut short, the next
 record is written after one, so the piece that was cut short stays a line of its own, which
 `read_archive` skips and counts. A symbolic link, or anything else that is not a regular file,
@@ -718,7 +793,7 @@ impl Announcement {
     pub fn new_fingerprint(&self) -> &str;
     pub fn new_cert_pem(&self) -> &str;
     pub fn sent_at(&self) -> i64;
-    pub fn is_bootstrap(&self) -> bool;
+    pub fn is_bootstrap(&self) -> bool;   // no prev_fingerprint: single-signed
 }
 ```
 
@@ -737,7 +812,14 @@ component name; one outside the rule is `Params`, and is not shown *(0.12.0)*.
 `verify` requires `new_cert_pem` to be an X.509 certificate with a P-256 key, right after the
 fingerprint check and before the rest is checked: it is the key the next announcement is signed
 with *(0.12.0)*. `new` refuses a `new_cert_pem` that is not such a certificate by the same check,
-with the same class and text, before anything is signed *(0.12.0)*.
+with the same class and text, before anything is signed *(0.12.0)*. A `new_cert_pem` without
+exactly one CERTIFICATE block is `Pem`, one whose block is not exactly one X.509 certificate is
+`Certificate`, and one whose key is not an EC key on the curve P-256, read as `p256_public_key`
+reads it, is `ProofInvalid`; the last two texts begin with `new_cert_pem in the announcement:`
+*(0.12.0)*. In `verify`, a `new_fingerprint` that is not the SHA-256 of `new_cert_pem` is
+`ProofInvalid`. `new` does not check that a fingerprint in `prev` or `curr` belongs to the key
+beside it: a wrong pair makes an announcement that does not verify. A signing key `sign_p256`
+refuses is `Sign`, with krypto's reason *(0.12.0)*.
 
 The order of the checks in `verify`: the expected announcer and the announcer, `new_fingerprint`
 against `new_cert_pem`, the key in `new_cert_pem`, `curr_cert_der` against `curr_fingerprint`,
@@ -825,7 +907,8 @@ receipt from another peer is refused before anything else *(0.12.0)*, and a genu
 *different* rotation is a replay and must not make you roll. Before anything is compared,
 `expected_acker` must be a component name and `expected_new_fp` 64 lowercase hex characters, by
 `require_component_name` and `require_fingerprint`; a value outside its rule is `Params`, and is
-not shown *(0.12.0)*.
+not shown *(0.12.0)*. `verify` compares the acker and the fingerprint, not the receipt's
+`announcer`, which is signed with it; `announcer()` reads it. `Handled::verify` does the same.
 
 ### `Handled` — the acknowledgement once more *(0.12.0)*
 
@@ -941,10 +1024,13 @@ pub enum Recognition { Operator(Approval), Schedule(Box<Announcement>) }
 impl Recognition {
     pub fn verify(&self, k: &Context<'_>) -> Result<(), TlsError>;   // ONE code path for gen 0 and n
     pub fn peer(&self) -> &str;         // the approval's peer or the announcement's announcer (0.12.0)
-    pub fn fingerprint(&self) -> &str;
+    pub fn fingerprint(&self) -> &str;  // the approval's fingerprint or the announcement's new_fingerprint
     pub fn is_anchor(&self) -> bool;    // operator approval = the root
 }
 ```
+
+`Recognition::verify` reads `peer` and `keys` for an approval, and `peer`, `previous_der` and
+`current_der` for an announcement; the other fields are not read *(0.12.0)*.
 
 `Approval::verify` checks the peer first, then the operator key, before the key is looked up;
 **Names** under [`canonical`](#canonical--what-actually-gets-signed) has the rule *(0.12.0)*. An
@@ -1079,6 +1165,10 @@ pub fn mode1_params(common_name: impl Into<String>, sans: impl IntoIterator<Item
 pub fn mode1_should_warn(now: i64, expires: i64) -> bool;                          // at 30 days left
 ```
 
+`ModeCheck::message` is `None` when the modes agree; on a disagreement it is
+`mode disagreement with <peer>: we stand in «<ours>», <peer> runs «<theirs>». Traffic continues, but rotation will not be attempted until both sides are set alike.`
+`can_roll` is `true` only for `Agree(Rolling)`.
+
 `ModeCheck::message` shows `peer` as `Status::message` shows a name: as it is when it is a
 free-text name of 1 to 64 characters, by its length otherwise *(0.12.0)*.
 
@@ -1099,7 +1189,7 @@ impl Schedule {
         -> Result<(), TlsError>;                 // verifies before it strikes (0.12.0)
     pub fn acked_handled(&mut self, peer: &str, handled: &Handled, pinned_pubkey: &[u8],
                          expected_new_fp: &str) -> Result<(), TlsError>;   // the same, for a Handled (0.12.0)
-    pub fn waiting_for(&self) -> Vec<&str>;      // empty = ready to roll
+    pub fn waiting_for(&self) -> Vec<&str>;      // empty = no peer is waited for
     pub fn set_roll_without_acks(&mut self, on: bool);   // switch 14 d after the announcement anyway;
                                        // off unless set, not saved (0.12.0)
     pub fn can_roll(&self, now: i64) -> bool;
@@ -1124,6 +1214,11 @@ while nothing is announced, `should_announce(now)` is true once `now` reaches it
 `draw_roll_time` from the certificate's issuance; `0` makes it due at once, and
 after each switch `rolled` draws the next time itself, from the time of the switch.
 
+`announced(now)` moves an idle schedule to announced, waiting for every peer it holds, with `now`
+as the time of the first announcement; on a schedule already announced it changes nothing.
+`Announcer::prepare(now)` does this with its `now`. `waiting_for()` is empty also while nothing is
+announced.
+
 Times are Unix seconds as `i64`, and any value is taken; none is checked for range *(0.12.0)*. Where
 a call cannot compute the time or the seconds it gives, it is `Params`, saying which time could not
 be used, and nothing changes: `draw_roll_time`, and `rolled` through it, when the drawn time does
@@ -1133,8 +1228,19 @@ the answer is yes or no (`rate_limit_ok`, `can_roll`, `alarm`, `mode1_should_war
 saturates, and the answer is right for any value. `next_retry` picks its interval from the saturated
 time since the first announcement, which is the right one.
 
+`next_retry(now)` gives `None` while nothing is announced or no peer is waited for, and otherwise
+the time to publish the announcement again: `now` plus `interval_after` of the seconds since the
+first announcement. `interval_after(elapsed_s)` is 60 seconds while `elapsed_s` is under 15 minutes,
+300 seconds while it is under an hour, and 3600 seconds after; a negative `elapsed_s` gives 60. The
+retries go on after the alarm: the alarm tells a person, it does not end the attempt. `alarm(now)`
+is true when an announcement is pending, at least one peer is still waited for, and
+`ALARM_AFTER_S` (12 hours) have passed since the first announcement; `Status::alarm` is that answer
+for the `now` given to `status`.
+
 `can_roll` says yes when an announcement is pending, everyone has acknowledged and the rate limit
-allows a switch. After `set_roll_without_acks(true)` it also says yes, with peers still waiting,
+allows a switch. `rate_limit_ok(now)` is true when the schedule holds no time of a last switch,
+none made and none restored at start, and otherwise once `MIN_BETWEEN_ROLLS_S` (24 hours) have
+passed since it. After `set_roll_without_acks(true)` it also says yes, with peers still waiting,
 once `ROLL_WITHOUT_ACKS_AFTER_S` (14 days) have passed since the pending announcement was first
 published; the rate limit still applies *(0.12.0)*. The setting is off unless set and is not saved;
 `restore_announced` and `rolled` leave it as it is, and a `Schedule` given to `Announcer::new`
@@ -1185,6 +1291,9 @@ certificate stops trusting ours then, which can be before this count ends *(0.12
 `Report::collect` copies the count into the report as it is given and decides nothing by it: the
 report's expiry level and headline come from the certificate and `now` alone *(0.12.0)*.
 
+`countdown()` shows `seconds_until_stop` as `d days hh:mm:ss`, and a count below zero as
+`0 days 00:00:00`: it stops at zero. The word is `days` for every count, `1 days` included.
+
 `previous_key_missing` *(0.12.0)* is `true` when the announcer's start found no previous-key file
 and took the certificate in its directory, another one than the anchor, as current, with no
 previous, no switch has given it a previous since, and no rotation is pending. The announcer serves
@@ -1194,6 +1303,14 @@ that certificate but cannot rotate: a new announcement needs the previous key's 
 says the previous key is missing and the node cannot rotate, and that an operator must put the
 previous-key file back, or start it over with an empty directory and a new anchor, before the
 certificate expires, followed by the countdown.
+
+When `previous_key_missing` is `false`, `message` is `None` when `waiting_for` is empty, and
+otherwise
+`Waiting: rotation of <own_name> is blocked — waiting for acknowledgement from <names>. <countdown> until internal communication stops.`,
+with `ERROR` in place of `Waiting` once `alarm` is set; the names are joined with `, `. This text,
+and the one for a missing previous key *(0.12.0)*, end with the countdown and
+`until internal communication stops.`, also once the count is 0 or below, when the countdown shows
+`0 days 00:00:00`.
 
 `message` keeps its form whatever it is given *(0.12.0)*. `own_name` and each name in
 `waiting_for` are shown as they are when they are free-text names of 1 to 64 characters, by
@@ -1214,9 +1331,11 @@ pub struct Pending {                           // Debug (redacted) — NOT Clone
     pub announcement: Announcement, pub new_cert_pem: String, pub new_pkcs8: krypto::SecretBuf }
     // new_pkcs8 is deprecated: nettls does not use it, and it will be removed (0.12.0)
 pub struct OwnTrio {                           // fingerprints only — never keys
-    pub previous_fingerprint: Option<String>,
-    pub current_fingerprint: String,
-    pub next_fingerprint: Option<String>,
+    pub previous_fingerprint: Option<String>,  // the anchor's previous until the first switch; None after a
+                                               // start that found the previous-key file missing and served
+                                               // another certificate from `dir`, until the next switch (0.12.0)
+    pub current_fingerprint: String,           // the one served
+    pub next_fingerprint: Option<String>,      // the announced successor while a rotation is pending
 }
 
 impl Announcer {
@@ -1246,8 +1365,10 @@ impl Announcer {
     pub fn remove_peer(&self, name: &str) -> Result<(), TlsError>;             // persists (0.11.0)
         // no proof: the operator's named way out (0.12.0)
     pub fn roll_if_ready(&self, now: i64) -> Result<Option<String>, TlsError>;
+        // both forms: the old fingerprint on a switch; None when no switch is due, not an error
     pub fn roll_if_ready_gated(&self, now: i64, safe_now: impl FnOnce() -> bool)
         -> Result<Option<String>, TlsError>;   // the consumer's last word; chain+serving switch together
+        // a gate that says false gives None, with nothing changed; ask again later
         // refused if what lies in `new/` is not the certificate that was announced (0.12.0)
         // refused if that certificate is not valid by the system clock, not `now` (0.12.0)
         // Params before the gate when now + 9 d - 1 s does not fit in an i64 (0.12.0)
@@ -1278,13 +1399,19 @@ peer: one still on that list at the next start is waited for again *(0.12.0)*.
 `add_peer` while a rotation is pending puts the new peer on the waiting list. Nothing is announced
 again for it: `pending` and `prepare` give the same announcement, with the same certificate and the
 same time of the first announcement, for the program to send to it. A peer already in the list is
-left as it is: one that has acknowledged stays acknowledged *(0.12.0)*.
+left as it is: one that has acknowledged stays acknowledged *(0.12.0)*. nettls keeps no register of
+its own: the program's list, which goes into `Schedule::new` at every start, must name the new peer
+too, or the next start does not wait for it.
 
 `prepare` and `acked` save the promise themselves, so a restart resumes it *(0.10.0)*. `prepare`
 saves it before it puts the announcement in memory, so `pending` and `own_trio` cannot give the
-announcement to another thread before the promise is on disk *(0.12.0)*. When the
+announcement to another thread before the promise is on disk *(0.12.0)*. Each new certificate
+`prepare` makes is self-signed from `params`. With an announcement pending, `prepare` writes the
+promise again and returns the same announcement; when that write fails, it returns the error and
+the announcement stays pending. When the
 promise cannot be written, the call returns the error and leaves memory as it was before it: a
-`prepare` then leaves nothing pending, so its announcement has not been handed out, and `acked`,
+`prepare` that makes a new announcement then leaves nothing pending, so its announcement has not
+been handed out, and `acked`,
 `acked_handled`, `add_peer` and `remove_peer` leave the schedule as it was *(0.12.0)*. When only the
 directory sync after the write of a `prepare` failed, the promise is in place, and the next start
 restores it as pending *(0.12.0)*. With nothing
@@ -1297,7 +1424,9 @@ but nothing already written is undone: the file with the previous key may be wri
 pair may be in place, or, without a password, only the new certificate, with its key left in
 `key.tmp`. A failure after the file with the previous key is written says so: it names that file,
 and says that the certificate in use is unchanged and that the next call, or the next start,
-finishes the switch *(0.12.0)*. A start finishes a switch that stopped between the two writes *(0.12.0)*: when the file
+finishes the switch *(0.12.0)*. Once the disk holds the new pair, handing it to the resolver can
+still fail, and so can a lock that is poisoned: that error is returned as it is, without a note
+that the disk is switched. A start finishes a switch that stopped between the two writes *(0.12.0)*: when the file
 with the previous key names as previous the pair in `dir`, or the anchor when no file of the
 current pair is in `dir`, and the promise announces the certificate that file names as current,
 another one than the previous, it checks `new/` as a switch does, writes the new pair and reads
@@ -1342,7 +1471,11 @@ error. The 24-hour cap is not restored then: the time of the last switch stood i
 The announcer serves that certificate. A pending rotation is restored, returned by `prepare` and
 switched as before, and the switch gives the announcer a previous again. With nothing pending at
 start the announcer cannot rotate: `Status::previous_key_missing` is `true`, and `prepare` is `Io`
-for the previous-key file, before anything is made or written.
+for the previous-key file, before anything is made or written. What cannot be told from a first
+boot says nothing: an emptied directory, and a lost previous-key file when the anchor passed is the
+pair the announcer itself wrote in `dir`, as when a program loads its anchor from those files;
+`previous_key_missing` then stays `false`. Keep the anchor apart from the announcer's directory
+*(0.12.0)*.
 
 `Announcer::new` passes an error from opening `material.locked` or `previous-key.locked` through
 as `lockbox::unlock` gives it, with the file's path added to the text, except an error about
@@ -1378,8 +1511,9 @@ longest file `lockbox::unlock` takes (header, salt and krypto's largest blob), a
 `previous-key.json` and `pending-rotation.json` against 1 MiB. A file that grows past
 its bound while it is read is refused the same way, also for the pair in `new/` read while a
 promised rotation is restored at start *(0.12.0)*.
-`pending-rotation.json` holds the announcement, its certificate, the time of the first
-announcement, the peers still waited for (`waiting_for`) and the peers counted as answered
+`pending-rotation.json` holds the announcement (`announcement`, as `AnnouncementJson`), its
+certificate (`new_cert_pem`), the time of the first announcement (`first_announced`, Unix
+seconds), the peers still waited for (`waiting_for`) and the peers counted as answered
 (`answered`, always written) *(0.12.0)*. At start, when `answered` is there, every peer the
 `Schedule` given to `Announcer::new` holds that is not in it is waited for, so a peer that came onto
 the list after the announcement is waited for too. A file without `answered` is read by its
@@ -1392,8 +1526,10 @@ file, in fixed words that do not show the content *(0.12.0)*. A `new_cert_pem` i
 over `MAX_CERT_PEM_LEN` is `Proof` *(0.12.0)*. The locked and JSON files are written through a temp file beside each (`material.tmp`,
 `previous-key.tmp`, `pending-rotation.tmp`, `new/material.tmp`), created 0600; a leftover one is
 removed before the next write. `cert.pem` and `key.pem` go through `cert.tmp` and `key.tmp`, as
-under `save_pem`. Only the announcer's first save of its material, in `prepare`, creates `dir`
-when it is not there, and `prepare` creates `new/` in it, each with mode 0700, set explicitly. Any
+under `save_pem`. Only the announcer's first save of its material, in `prepare`, creates `dir`,
+with any missing parent, when it is not there, and `prepare` creates `new/` in it, each with mode
+0700, set explicitly; a directory already there keeps its mode. `dir` is the program's, and may be
+reached through a symbolic link. Any
 other write into a directory that is not there, as when it vanished while the announcer was
 running, is `Io` naming the directory, saying it is not there, and nothing is created *(0.12.0)*.
 The material
@@ -1490,6 +1626,12 @@ impl FallToMode1 {
 }
 ```
 
+`Deviation::message` reads
+`TRUST FAILURE against <peer>: the peer <what>. Traffic to <peer> must stop, and the connection must go back to mode 1 (pinning). An operator must approve the identity anew before it can be used. This is NOT retried automatically`,
+followed by why, where `<what>` is `presented a certificate we do not know <observed>`,
+`sent an announcement that did not hold: <detail>` or
+`presented a certificate it has abandoned <observed> — a rollback, or a replay`.
+
 `Deviation::message` keeps its form whatever the deviation holds *(0.12.0)*. It shows `peer` as
 `Status::message` shows a name. An `observed` that is a fingerprint, 64 lowercase hex characters,
 is shown by its first 16 characters and `…`; anything else is shown by its length, as
@@ -1512,6 +1654,13 @@ impl ClockDrift {
 }
 ```
 Pure diagnostics — clock drift steers nothing.
+
+`observe` takes the deviation `their_sent_at - our_now` and the jump from the deviation before it
+(0 at the first): `Warning` when the deviation's size is over `DRIFT_WARNING_S` (30 s) or the jump
+is over `DRIFT_JUMP_S` (10 s); otherwise `Log` from `DRIFT_NORMAL_S` (5 s); otherwise `Normal`.
+`last()` is `None` before the first observation, and `max()` is the largest size seen, 0 before the
+first. `message` is `None` before the first observation and while the size of the last deviation is
+at most 30 seconds, so a jump alone gives `Warning` from `observe` and no message.
 
 `observe` takes any two times, and its arithmetic saturates *(0.12.0)*: a deviation beyond `i64`
 is kept as `i64::MAX` or `i64::MIN`, and its size, or a jump between two deviations, beyond `i64`
@@ -1559,9 +1708,15 @@ impl SupportStatement {
   algorithm in its own code; the signed support statement is retired, and its calls will be
   removed`. They will be removed with the module.
 - **`alg_token`, `alg_from_token` and `algsupport_v1` answer as before**; the
-  `algsupport-01-python-bridge` vector still fixes the canonical bytes.
+  `algsupport-01-python-bridge` vector still fixes the canonical bytes. `alg_token` gives
+  `aegis256`, `xchacha20` and `aes256gcm` for `Alg::Aegis256`, `Alg::XChaCha20Poly1305` and
+  `Alg::Aes256Gcm`, and `unknown` for an algorithm it has no token for; `alg_from_token` takes
+  those three tokens back, and shows another token of at most 9 bytes escaped.
 - `SupportStatement` is `Serialize` and `Deserialize`; its field names are the JSON names, and a
-  key the type does not know is refused when the JSON is read *(0.12.0)*.
+  key the type does not know is refused when the JSON is read *(0.12.0)*. Its fields:
+  `component`, the declarer's component name; `supported`, the tokens in `algsupport_v1`'s order;
+  `timestamp`, Unix seconds on the signer's clock; `signature`, the ECDSA P-256 signature over
+  `algsupport_v1`'s bytes, in hex.
 - From Python it is the same module, `nettls_py.capability` *(0.11.0)*: `SupportStatement.signed`,
   `SupportStatement.verify` and `choose` raise `NegotiationError` with the same text, and the
   docstrings of the class and of the functions say they are deprecated *(0.12.0)*.
@@ -1606,6 +1761,10 @@ impl Report {
 pub struct Summary { pub version: &'static str, pub level: Level, pub headline: String }
 ```
 
+`PeerReport::from_generations` gives `RotationPending`, with `next_fingerprint`, when `g` holds a
+next generation, and `Ok` otherwise; `current_fingerprint` is the current generation's. `version`
+in `Report` is the crate's `VERSION`, and `summary()` copies it.
+
 **The instruction to consumers — two views, two audiences:**
 
 | View | Audience | Serve it on |
@@ -1637,6 +1796,16 @@ The rest of the announcer status is numbers and flags, taken as they are; `secon
 copied into `RotationReport` and decides nothing in the report *(0.12.0)*. The report types are
 serialized as their fields stand.
 
+**The headline** is the first of these that applies *(0.12.0)*: a broken trust chain,
+`trust chain broken to <names> — operator action required`; a certificate not valid yet; expired;
+in its last day; a peer that does not answer, `no answer from <names>`; a missing previous key; a
+rotation alarm, `rotation alarm: still waiting for <names>`, naming the `waiting_for` of the
+announcer status; each of these is `Alert`. Then, as `Warn`, the expiry warning,
+`certificate expires in N days`, or `in 1 day`, with N the `days_until_expiry`; and
+`rotation pending`, when the announcer status waits for a peer or a peer is `RotationPending`.
+Otherwise `TLS ok` (`Ok`). The names are the peers' names, or those in `waiting_for`, in the order
+given, joined with `, `.
+
 **What `summary()` gives** *(0.12.0)*. The three headlines that name peers are
 `trust chain broken to <names> — operator action required`, `no answer from <names>` and
 `rotation alarm: still waiting for <names>`. `summary()` recognises them by their fixed form alone,
@@ -1650,7 +1819,9 @@ it stands, a headline the program has set itself included: that is the program's
 **A peer that does not answer** *(0.11.0)* is `PeerState::Unreachable`, set by the consumer with
 `PeerReport::unreachable` — it decides after how many failed attempts, or how long. The report is
 `Alert` with the headline `no answer from <names>`; a broken trust chain, or a certificate of our
-own that is expiring or not valid yet *(0.12.0)*, takes the headline first. Where the headline
+own that is expiring or not valid yet *(0.12.0)*, takes the headline first. Expiring means here in
+its last day or expired; a certificate only past half its lifetime (`Warn`) comes after
+`no answer`. Where the headline
 names peers (a broken trust chain, no answer, a rotation alarm), `summary()` gives it without the
 names, judged by the headline alone *(0.12.0)*. **`PeerState` is `#[non_exhaustive]` from
 0.11.0:** a `match` on it outside the crate needs a `_` arm, and how a state it does not know is
@@ -1658,7 +1829,9 @@ shown is the consumer's own choice. A state added later changes nothing for anyo
 
 **The expiry rule** *(0.11.0)* is the same for every lifetime and counts from `now`: `Warn`
 once half the certificate's lifetime has passed, `Alert` from the last day before expiry and
-after it. In mode 2, which rotates after about a week, `Warn` therefore means the rotation has
+after it. `expiry_warning` is true once the seconds left until `not_after` are at most half the
+lifetime, `(not_after - not_before) / 2` rounded down, or at most 86 400, whichever is more. In
+mode 2, which rotates after about a week, `Warn` therefore means the rotation has
 failed. `days_until_expiry` is rounded down, so it is negative from the first second after
 expiry. `Report::collect` takes any `now` *(0.12.0)*: `days_until_expiry` is exact, and the
 comparisons behind `expiry_warning` and `level` saturate, which gives the right answer.
@@ -1667,7 +1840,8 @@ The expiry level and headline come from the certificate the report is made for a
 *(0.12.0)*: the `seconds_until_stop` of the announcer status decides nothing. The certificate is
 valid up to and including its `not_after`, as everywhere in the crate *(0.12.0)*. The headline
 `certificate expires within a day — communication stops then` holds from 86 400 seconds before
-`not_after` through `not_after` itself, at which `days_until_expiry` is 0. The headline
+`not_after` through `not_after` itself, at which `days_until_expiry` is 0. At exactly 86 400
+seconds before `not_after` this headline holds, while `days_until_expiry` is still 1. The headline
 `certificate expired — communication stops` holds from the first second after `not_after`, at
 which `days_until_expiry` is -1. Only a broken trust chain and a certificate not valid yet take
 the headline before these two.
@@ -1715,11 +1889,23 @@ pub fn verify_p256(cert_der: &[u8], message: &[u8], signature: &[u8]) -> Result<
 ```
 
 `p256_public_key` refuses bytes left over after the certificate, and a key whose parameters do not
-name the curve P-256 (OID 1.2.840.10045.3.1.7) *(0.12.0)*. It needs an EC key (id-ecPublicKey)
+name the curve P-256 (OID 1.2.840.10045.3.1.7) *(0.12.0)*; a key whose parameters name another
+curve, or none, is `ProofInvalid` *(0.12.0)*. It needs an EC key (id-ecPublicKey)
 with an uncompressed point of 65 bytes: another key kind is `ProofInvalid`, and bytes that are not
 exactly one certificate are `Certificate`. A point of that form that does not lie on the curve
 P-256 is `ProofInvalid` *(0.12.0)*. More than 1 MiB of DER is `Params`, refused before it
 is parsed *(0.12.0)*. `verify_p256` reads the key the same way.
+
+`from_hex` refuses with `Proof`, also a value the program gives: an empty text, a text
+`krypto::hex::decode` refuses (an odd length, a character outside `[0-9a-f]`, more than twice
+`krypto::MAX_DATA_BYTES` characters), and one it cannot decode for want of memory. `verify_p256`
+gives `ProofInvalid` for a signature that does not hold, and with the same text for everything
+else krypto refuses once the key is read: a signature that is not ASN.1 DER or is over 72 bytes,
+and a message over `krypto::MAX_DATA_BYTES`. `sign_p256` takes a P-256 private key in PKCS#8 DER
+and gives the ASN.1 DER signature over SHA-256, deterministic (RFC 6979), the form `verify_p256`
+takes. Every refusal is `Sign` with krypto's reason *(0.12.0)*: a message over
+`krypto::MAX_DATA_BYTES`, a key over krypto's 512 bytes for a P-256 PKCS#8 key, or one krypto
+cannot read as a P-256 key.
 
 `SignatureKind` *(0.12.0)* names the kind of a key the caller holds for the approval, the receipt,
 the handled message and the key change. `MlDsa65Ed25519`, krypto's hybrid, is the newest and the
@@ -1772,6 +1958,10 @@ pub fn require_component_name(v: &str, field: &str) -> Result<(), TlsError>;   /
 pub fn require_name(v: &str, field: &str, max: usize) -> Result<(), TlsError>; // free text: the rule in the table below
 ```
 
+Each form is its separator as the first line, then the arguments in the order the function takes
+them, one per line, and the time last as a decimal integer, a negative one with a leading `-`;
+`rotate_v2` writes `-` for a `prev_fp` of `None`.
+
 > Use these if you verify outside the crate. Building the string yourself is a fine way to get a
 > signature that looks right and is not.
 
@@ -1792,9 +1982,14 @@ than the Latin are not taken. A refusal says which part of the rule was broken a
 the name or the character.
 
 `rotate_v2` also refuses `prev_fp`, `curr_fp` and `new_fp` that are not all different, and
-`algsupport_v1` an empty token list. `keychange_v1` refuses an `owner_kind` that is not `component`
+`algsupport_v1` an empty token list. `algsupport_v1` takes `algs` as tokens joined by commas, each
+of `aegis256`, `xchacha20` and `aes256gcm` at most once and in that order, and also refuses with
+`Params` an unknown token, shown escaped when it is at most 9 bytes, a token twice and a token out
+of that order.
+`keychange_v1` refuses an `owner_kind` that is not `component`
 or `key-id` (one over 16 bytes by its length, a shorter one escaped), and an `old_key_sha256` equal
-to `new_key_sha256` *(0.12.0)*.
+to `new_key_sha256` *(0.12.0)*. `pairsecret_v1` does not sort `a` and `b`: the bytes follow the
+order the caller gives, so both parties must give the names in the same order.
 
 `from_json` of `Announcement`, `Receipt`, `Handled` and `Approval` checks the fields by these rules
 (`Proof`, with the rule's text *(0.12.0)*), and `new_cert_pem` against `MAX_CERT_PEM_LEN` (`Proof`
@@ -1811,12 +2006,15 @@ with Ed25519 signature, or in the earlier form 128, the 64 bytes of an Ed25519 s
 another `v` is refused naming both *(0.12.0)*.
 `Announcement::from_json` does not check that the fingerprints differ, that `new_cert_pem` is a
 certificate, or that `new_fingerprint` is its hash; `verify` does, and gives `Proof` for an announcement that names one
-certificate twice *(0.12.0)*.
+certificate twice *(0.12.0)*. `Announcement::canonical` on such an announcement is `Params`; only
+`verify` gives it as `Proof` *(0.12.0)*.
 
 **Time.** nettls does not judge the age of a message. `timestamp` and `sent_at` are the sender's own
 clock, signed with the message, and are there for logs and for the caller. No `verify` compares them
 with a clock, so a signed approval does not grow too old by itself. A caller
-that wants a rule about freshness reads the field and applies its own.
+that wants a rule about freshness reads the field and applies its own. The approval's `timestamp`,
+and the `sent_at` of an announcement and *(0.12.0)* of a key change, are Unix seconds, UTC; nettls
+signs any `i64` it is given there and checks none.
 
 An announcement and a receipt are bound to state instead: the announcement must fit the certificates
 the receiver holds, and the receipt must name the fingerprint that was announced. A handled message
@@ -1899,6 +2097,9 @@ cannot open.
   `from_bytes_with` check that the private and the public key belong together, by computing the
   public key from the private key and comparing it with the one given *(0.12.0)*; `public()`
   gives the public key back.
+- The four constructors that take a private key take it by value *(0.12.0)*: on success it lives
+  on inside the `RecipientKey`, and when one of them refuses, the key is dropped, which wipes it,
+  so a program that may try again, with another KEM for instance, keeps a copy of its own.
 - Sizes: for X-Wing a 32-byte private key, a 1216-byte public key and an envelope 1147 bytes
   longer than the plaintext (the 11-byte header, the 1120-byte `enc` and the 16-byte tag); for
   X25519 32, 32 and 59 bytes.
@@ -1949,7 +2150,11 @@ pub fn check_plaintext(plaintext: &[u8]) -> Result<(), TlsError>;   // (0.12.0)
 pub fn check_locked_file(file: &[u8]) -> Result<(), TlsError>;      // (0.12.0)
 ```
 
-argon2id + FAFN. No verification hash is stored — a wrong password is an AEAD authentication
+argon2id + FAFN. A locked file is the 8 bytes `NETTLS\x01\x00`, a 32-byte salt drawn fresh at every
+lock, and the FAFN blob. Its key is argon2id over the password and the salt with krypto's
+`Preset::Interactive` (64 MiB of memory, 3 passes, 2 lanes, as krypto's code gives them), from
+which krypto's HKDF derives the blob's key under `nettls/local-state/v1` with the salt. No
+verification hash is stored — a wrong password is an AEAD authentication
 failure, and an unknown format is reported as **wrong format**, not a wrong password.
 Lock failures are `TlsError::Envelope` (too short: under 40 bytes, the header and the salt; wrong
 format; derivation or sealing), except: a wrong password, or sealed content that was altered, is
@@ -2019,6 +2224,19 @@ pub enum TlsError {
 | `Random` | random numbers could not be obtained; the message says why *(0.11.0)* |
 | `LockPoisoned` | a thread panicked while holding one of the crate's locks — a bug, not an input error *(0.11.0)* |
 | `Encode` | a value could not be encoded as hex, base64 or PEM: it is over krypto's size limit, or the memory for the text could not be reserved *(0.12.0)*; also the previous key a switch cannot serialize as JSON, and the pending rotation or an archive record that cannot be serialized as JSON *(0.12.0)* |
+
+`Display` gives a variant as a fixed text, `: ` and the message: `Io` `could not use <path>`, or
+`could not use a file` without a path *(0.12.0)*; `Pem` `the PEM could not be parsed`;
+`KeyMismatch` `key and certificate do not belong together`; `Certificate`
+`the certificate could not be parsed`; `Generate` `could not generate self-signed certificate`;
+`Rustls` `rustls rejected the configuration`; `Params` `invalid parameters`; `Fingerprint`
+`invalid SHA-256 fingerprint`; `Proof` `a value could not be parsed` *(0.12.0)*; `ProofInvalid`
+`a signature or sealed value does not hold`; `Sign` `could not sign`; `Envelope`
+`sealing or opening failed`; `Random` `random numbers could not be obtained` *(0.12.0)*. `Encode`
+reads `could not encode <message>` *(0.12.0)*, `LockedMemory`
+`could not hold <message> in locked memory (mlock — check RLIMIT_MEMLOCK)` and `LockPoisoned`
+`<message> is poisoned: a thread panicked while holding it, so the state it guards may be half-updated`;
+`Chain`, and *(0.12.0)* `Negotiation`, are the message alone.
 
 The `Proof` / `ProofInvalid` split is worth noting: the first is a shape error, the second is a
 signature that does not hold. Only the second is a security finding. `#[non_exhaustive]` — new
@@ -2131,23 +2349,24 @@ How the Rust forms read in Python:
 | `&[u8]`, `Vec<u8>` | `bytes`. Where Rust takes `&[u8]` or a key (`SecretBuf`), and in `Stream.write`, `TlsConnection.receive` and `TlsConnection.write`, only `bytes` is taken. A `Vec<u8>` or `impl Into<Vec<u8>>` argument, an item of an ALPN list, `Announcement.verify`'s `prev_cert_der`, `Context`'s `previous_der` and `current_der`, and a key inside a tuple (`Announcement.new`, `OwnMaterial(…)`) also take a `bytearray` or a sequence of ints from 0 to 255 |
 | `Vec<T>`, `&[T]`; tuples | `list` (`cert_chain()` is a `list` of `bytes`). A list argument takes any sequence except a `str`; a `str`, a set or a generator is a `TypeError`. Tuples are `tuple`s: `RecipientKey.generate()` gives `(RecipientKey, bytes)`, `read_archive` `(list, int)` |
 | `i64`, `u32`, `usize`, … | `int`; one outside the Rust type's range is an `OverflowError` |
+| `bool` | `bool` (PyO3 also takes NumPy's); any other value, an `int` included, is a `TypeError` |
 | `&str`, `String` | `str` |
 | `impl Into<PathBuf>`, `&Path` | `str` or a path object |
 | `Option<T>` | `T` or `None` |
 | `Result<T, TlsError>` | `T`, or an exception |
 | `TlsError::Pem`, `TlsError::Params`, … | `PemError`, `ParamsError`, …, all subclasses of `TlsError`, also in `nettls_py.error`. `IoError` has no `path` or `detail` attribute; its message carries them. `TlsError` derives from `Exception`, so `IoError` is not an `OSError`. `RustlsError` is also raised when rustls refuses to start a connection (`Stream`, `TlsConnection`), and `ParamsError` when nettls returns an enum value the binding does not know |
 | `Mode::Rolling`, `ChainState::Idle { attempt_at }`, … | `Mode.Rolling`, `ChainState.Idle(attempt_at=…)`, … — enums with data too |
-| A plain enum: `Alg`, `BrowserSupport` *(0.12.0)*, `CertOrigin`, `Drift`, `Expiry`, `Kem` *(0.12.0)*, `KeyOwner` *(0.12.0)*, `Level`, `Mode`, `PeerState`, `Received`, `SignatureKind` *(0.12.0)*, `TransportCipher`, `TransportGroup`, `TransportVersion` | `int()` is the variant's position from 0, and the variant equals that `int`; hashable; `repr()` is `Class.Variant`; `str(Mode.Rolling)` is `"rolling"` |
+| A plain enum: `Alg`, `BrowserSupport` *(0.12.0)*, `CertOrigin`, `Drift`, `Expiry`, `Kem` *(0.12.0)*, `KeyOwner` *(0.12.0)*, `Level`, `Mode`, `PeerState`, `Received`, `SignatureKind` *(0.12.0)*, `TransportCipher`, `TransportGroup`, `TransportVersion` | `int()` is the variant's position from 0, and the variant equals that `int`; hashable; `repr()` is `Class.Variant`; `str(Mode.Rolling)` is `"rolling"`. As an argument only a variant of the class is taken: an `int`, even one equal to a variant, is a `TypeError` |
 | An enum variant with data | Read-only attributes: a named field by its name, a tuple field as `._0` or `[0]` (`ModeCheck.Agree`, `Deviation.InvalidSignature`, `Recognition.Operator`, `Recognition.Schedule`) |
 | A set (`ChainState::Announced`'s `waiting_for`) | A sorted `list`. `==` compares the list as it stands: a `ChainState.Announced` a program builds itself with the names in another order, or with a name twice, is not equal to the one nettls gives |
 | A struct's `pub` fields | Attributes. `SelfSignedParams::valid_days` is both a field and a builder in Rust; in Python it is the field. Read-only: `OwnMaterial.previous` and `.current` (`current` is `(fingerprint, bytes)`, the key a copy, and `previous` the same or `None`; both raise `ValueError` once the `OwnMaterial` has been given to an `Announcer`), `Report.version`, `Summary.version`. Reading an attribute that holds a list or an object gives a copy (`Context.keys`, a function, is given as it is): changing the copy changes nothing; assign the attribute |
-| `X::new(…)` | `X.new(…)`. `X(…)` too for `AnnouncementJson`, `ReceiptJson`, `HandledJson` *(0.12.0)*, `ApprovalJson`, `KeyChangeJson` *(0.12.0)*, `Context`, `SupportStatement` (deprecated *(0.12.0)*), `Status`, `OwnMaterial`, `Schedule`, `Announcer`, `ClockDrift` and `RotatingResolver`; `SelfSignedParams()` and `TransportPolicy()` give the `Default` |
+| `X::new(…)` | `X.new(…)`. `X(…)` too for `AnnouncementJson`, `ReceiptJson`, `HandledJson` *(0.12.0)*, `ApprovalJson`, `KeyChangeJson` *(0.12.0)*, `Context`, `SupportStatement` (deprecated *(0.12.0)*), `Status`, `OwnMaterial`, `Schedule`, `Announcer`, `ClockDrift` and `RotatingResolver`; `SelfSignedParams()` and `TransportPolicy()` give the `Default`. `Status(waiting_for, alarm, seconds_until_stop, previous_key_missing=False)`: the last argument is optional *(0.12.0)* |
 | `&krypto::SecretBuf`, `krypto::SecretString` taken in | `bytes`, `str`, copied straight into locked memory |
 | `krypto::SecretBuf` handed out (`unlock`, `open`, `anchor_pkcs8`) | `bytes` |
 | `krypto::Alg` | `nettls_py.Alg`: `Aegis256`, `XChaCha20Poly1305`, `Aes256Gcm` |
 | `krypto::hpke::Kem` | `nettls_py.Kem`: `XWing`, `X25519` *(0.12.0)* |
 | A closure (`roll_if_ready_gated`, an approval's key lookup) | A function. An exception it raises fails the call closed, and is raised afterwards. The gate must return a `bool` (PyO3 also takes NumPy's), and a key lookup `None` or what a `Vec<u8>` argument takes; anything else fails the call closed the same way, with the `TypeError` (or `OverflowError`) the conversion gives: nothing is switched, and the key counts as unknown |
-| A value taken by value (`OwnMaterial` into `Announcer::new`) | The `OwnMaterial` is taken; using it afterwards is a `ValueError`. It is taken before `Announcer::new` runs, so a constructor that then fails leaves it used up. A `Schedule` given to `Announcer.new` and `Generations` given to `Trust.from_state` are copied and stay usable, and every other object a call takes by value is copied in |
+| A value taken by value (`OwnMaterial` into `Announcer::new`) | The `OwnMaterial` is taken; using it afterwards is a `ValueError`. It is taken before `Announcer::new` runs, so a constructor that then fails leaves it used up. A password the binding refuses (over `krypto::password::MAX_PASSWORD_BYTES`, `ParamsError`; memory that cannot be locked for it, `LockedMemoryError`) and a `Schedule` whose lock is poisoned are refused before the `OwnMaterial` is taken, so it stays usable *(0.12.0)*. A `Schedule` given to `Announcer.new` and `Generations` given to `Trust.from_state` are copied and stay usable. The `RotatingResolver` given to `Announcer.new` is shared, not copied, as the `Arc` is in Rust: the certificate the announcer restores or switches to is what that object, its `fingerprint_sha256()` and every server config made from it give. Every other object a call takes by value is copied in |
 | `serde_json` on the JSON types and the status report | `x.dumps()`, and `X.loads(s)` where Rust can read it back. What serde refuses in `loads`, the fingerprint check of `IdentityJson` included, is `ValueError("invalid JSON: …")`. A text over 1 MiB is a `ValueError` too, refused before it is parsed *(0.12.0)* |
 | `Debug` | `repr()`: the Rust `Debug` text, keys `[REDACTED]` as in Rust (`TlsMaterial`, `CertSource`, `RecipientKey`). `ClientConfig`, `ServerConfig` and `Stream` give a short name of their own, a plain enum `Class.Variant`. `OwnMaterial`, `Announcer`, `TlsConnection`, `Context` and the enums with data (`ChainState`, `ModeCheck`, `Deviation`, `Recognition`) have Python's default |
 | `PartialEq` | `==` by value for `Announcement`, `Receipt`, `Handled`, `Approval`, `KeyChange` *(0.12.0)*, `Recognition`, `Generation`, `Generations`, `TransportPolicy`, `Status`, `ChainState`, `ModeCheck`, `Deviation`, `FallToMode1` and `OwnTrio`, which are therefore not hashable. Other classes, the plain enums aside, compare by identity |
@@ -2196,7 +2415,12 @@ defines is called *(0.12.0)*. `read`, `write`, `flush`,
 `close` and the handshake wait without the GIL; `peer_fingerprint`, `peer_certificate`,
 `alpn_protocol` and `repr()` give what the handshake settled and do not wait, also while another
 thread waits in `read` *(0.12.0)*. A non-blocking socket (timeout 0) is refused
-with `ValueError` and left to the caller; a closed socket is `ValueError` too. A failed handshake
+with `ValueError` and left to the caller; a closed socket is `ValueError` too. Every refusal before
+the descriptor is taken over leaves the socket with the caller, open: the `TypeError` for its type,
+an invalid or too long `server_name` (`ParamsError`), a config rustls will not start a connection
+with (`RustlsError`), a non-blocking socket, and a timeout a `Duration` cannot hold (`ValueError`).
+Once the descriptor is taken over, a failure
+closes it. A failed handshake
 closes the descriptor the stream took over. `close` takes a broken pipe, a reset or a socket that
 is not connected as closed, and raises any other error after closing.
 The stream does one thing at a time: a read that waits holds it, so `write`, `flush` and `close`
@@ -2234,8 +2458,11 @@ conn.take_outgoing() -> bytes       # ciphertext to send; after a failure, the a
 conn.read(n=65536) -> bytes | None  # b"" while nothing has arrived; None after close_notify;
                                     # n above MAX_READ is ValueError
 conn.write(data) -> int             # how much rustls took
-conn.send_close_notify()
-conn.is_handshaking() -> bool;  conn.peer_closed() -> bool
+conn.send_close_notify()            # does nothing once close_notify or a fatal alert is
+                                    # queued (0.12.0)
+conn.is_handshaking() -> bool
+conn.peer_closed() -> bool          # True once the peer's close_notify has arrived and been
+                                    # processed (0.12.0)
 conn.pending() -> int               # plaintext held, plus ciphertext waiting for room;
                                     # can raise the connection's failure
 conn.alpn_protocol() -> bytes | None;  conn.peer_certificate() -> bytes | None
@@ -2250,7 +2477,11 @@ replaces the config's protocols for that connection, and an empty list offers no
 *(0.12.0)*. While rustls holds plaintext, ciphertext that arrives
 waits in the connection until `read` has taken that plaintext, and `pending()` counts it; that
 queue holds at most 16 MiB *(0.12.0)*: a `receive` that would make more wait is `ValueError`,
-saying how much waits, how much was given and the bound, and none of it is taken. `write` can take less than it is given: take the output, then write the rest. A transport that ended
+saying how much waits, how much was given and the bound, and none of it is taken. `write` can take less than it is given: take the output, then write the rest. Before the handshake lets it send,
+rustls holds at most 64 KiB of plaintext, its default limit, which `take_outgoing` gets only once
+the handshake completes; after that, `write` takes only as much as keeps the ciphertext
+`take_outgoing` has not taken out within 64 KiB, counted in plaintext bytes, so record overhead can
+take that queue a little past it *(0.12.0)*. A transport that ended
 without `close_notify` is `ConnectionResetError` once the plaintext that arrived has been read.
 Other failures are the stream's exceptions, a refused certificate included. A handshake or
 certificate failure is raised by `receive` or `receive_eof`; a failure that arrives behind
@@ -2291,9 +2522,11 @@ holds what it is given, up to 64 KiB, to send once the handshake has completed, 
 how much it took, and raises `ssl.SSLWantReadError` only when it can take nothing. During the
 handshake `write` first passes what has arrived in `incoming` to the connection, as `read` does:
 it can move the handshake on, and it raises the handshake's failure or the transport's end before
-it takes any bytes; after the handshake it leaves `incoming` alone *(0.12.0)*. In both forms `server_hostname` may be `bytes`,
+it takes any bytes; after the handshake it leaves `incoming` alone *(0.12.0)*. The object is not an
+`ssl.SSLObject`: `isinstance(obj, ssl.SSLObject)` is `False` *(0.12.0)*. In both forms `server_hostname` may be `bytes`,
 decoded as ASCII. `shared_ciphers`, `compression`, `selected_npn_protocol` and
-`get_channel_binding` give `None`, `session` is
+`get_channel_binding(cb_type="tls-unique")` give `None`, and `get_channel_binding` with a `cb_type`
+that is not in `ssl.CHANNEL_BINDING_TYPES` is `ValueError` *(0.12.0)*; `session` is
 `None`, and `get_verified_chain`, `get_unverified_chain` and `verify_client_post_handshake` are
 absent. Its `pending()` counts plaintext plus queued ciphertext, where Python's own counts
 plaintext only, and its `unwrap()` drops application data that arrives while it waits for the
@@ -2361,13 +2594,21 @@ before it takes anything *(0.12.0)*.
   before it uses `sock` *(0.12.0)*. On the socket form, socket errors pass through
   unchanged: a timeout is `TimeoutError`, a reset `ConnectionResetError`. The wrong side
   (`server_side=True` on a client context, or the reverse) is `ssl.SSLError`; a client without
-  `server_hostname`, and any `session`, are `ValueError`. When `TlsConnection.receive` refuses
+  `server_hostname`, and any `session`, are `ValueError`. An invalid `server_hostname`, or one over
+  253 bytes, is the `ParamsError` of `TlsConnection.client`, and a config rustls will not start a
+  connection with is the `RustlsError` of `TlsConnection.client` or `TlsConnection.server`: both
+  are raised as they are, not as `ssl` exceptions. A `bytes` name that is not ASCII is
+  `UnicodeDecodeError` *(0.12.0)*. When `TlsConnection.receive` refuses
   ciphertext for its 16 MiB bound, its `ValueError` passes through on both forms *(0.12.0)*; the
   bytes already read from `incoming` or from the socket are not put back, and the `wrap_bio`
   object raises that `ValueError` again from then on, as above *(0.12.0)*.
 - **The socket form.** `wrap_socket` takes a `socket.socket`, and anything else is a `TypeError`
   *(0.12.0)*; the socket `wrap_socket` returns is not one, so it cannot be wrapped again. It refuses
-  a non-blocking socket with `ValueError` and leaves it to the caller. With
+  a non-blocking socket with `ValueError` and leaves it to the caller. Every refusal before the
+  handshake leaves `sock` with the caller, open: the `TypeError` for `suppress_ragged_eofs` or for
+  `sock`, a non-blocking socket, the wrong side, a missing `server_hostname` or any `session`, the
+  errors of an invalid `server_hostname`, and a config rustls will not start a connection with
+  (`RustlsError`) *(0.12.0)*. With
   `do_handshake_on_connect=True` it does the handshake itself and closes `sock` when that
   handshake fails. With `do_handshake_on_connect=False` the handshake is done by `do_handshake` or
   by the first `recv` or `send`, and one that fails there leaves the socket to the caller, as

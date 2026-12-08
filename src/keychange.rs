@@ -308,7 +308,7 @@ impl KeyChange {
     /// kind's rule, a hash that is not 64 lowercase hex characters, two equal
     /// hashes, a `new_key` that is not exactly 3968 lowercase hex characters, a
     /// `sig_old` that is not exactly 128 or 6746, and a `sig_new` that is not
-    /// exactly 6746, are [`TlsError::Proof`], the lengths before anything is
+    /// exactly 6746, are [`TlsError::Proof`], each length before its field is
     /// decoded. The length of `sig_old` gives the old key's kind.
     pub fn from_json(j: &KeyChangeJson) -> Result<Self, TlsError> {
         canonical::require_version(&j.v, canonical::KEYCHANGE_V1)?;
