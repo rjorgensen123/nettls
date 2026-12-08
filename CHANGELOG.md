@@ -725,6 +725,12 @@ unread tickets made a client's `close` reset the connection. A policy from
 `TransportPolicy::browsers` keeps resumption, and no longer compares equal to a policy
 with the same lists made another way.
 
+### Changed — the threat model names the reader of the announcer's directory *(2026-12-09)*
+
+`spec/THREAT-MODEL.md` says that whoever can read the announcer's directory holds the
+previous, the current and the next key at once, and that the two-signature rule does
+not guard against that.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

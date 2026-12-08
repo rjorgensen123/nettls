@@ -1,6 +1,6 @@
 # THREAT-MODEL (nettls) — post-quantum focus
 
-**Spec version:** 0.10 (2026-12-06) · **Applies from:** nettls 0.12.0
+**Spec version:** 0.11 (2026-12-09) · **Applies from:** nettls 0.12.0
 **Status:** the beginning of nettls' own specification, written with the post-quantum question
 as the focus. Everything else the full specification will cover is left for later, deliberately.
 Changes in 0.2: the post-quantum hybrid key exchange is adopted (§4) — the aws-lc-rs provider
@@ -23,6 +23,8 @@ Changes in 0.9: the ready-made policies for a server that browsers reach are the
 choice, like any other policy (§5).
 Changes in 0.10: the signed support statement is retired, so of the messages only the announcement
 is signed with the certificates' keys (§4).
+Changes in 0.11: a reader of the announcer's directory holds the keys of three generations at
+once, and the two-signature rule does not guard against that (§3, §5).
 
 This document says what nettls is meant to withstand, so the design can be judged and not only
 the code. It stands on nettls alone and on public sources (References).
@@ -59,6 +61,7 @@ the caller hands in.
 | N4 | Holder of a stolen serving key | impersonate until the next certificate has taken over or the stolen one expires (where the client checks dates, the default); move the identity forward with that one key only where the receiver holds no previous certificate (the first rotation, or a receiver that holds only an anchor), otherwise two consecutive keys are needed |
 | N5 | Writer of nettls' state files | change, remove or put back older versions of the announcer's files and of the stored peer state |
 | N6 | Reader of the source | read all of nettls and of krypto, both public |
+| N7 | Reader of the announcer's directory | hold the keys of the previous, the current and, while a rotation is pending, the next certificate at once: they lie in that one directory, under one password where one is set. The two-signature rule guards against one stolen key (N4), not against this reader; keeping others out of the directory is the caller's (§5) |
 
 ## 4. What nettls promises — and what it does not, against quantum
 
@@ -135,7 +138,7 @@ the caller hands in.
   is TLS 1.3 with X25519MLKEM768 alone. The envelope's key encapsulation is the caller's choice
   in the same way: X-Wing unless the caller names X25519 (§4).
 - Acting on alarms, operator approval (the anchor), calling the rotation when the crate says
-  it is time, protecting the directory nettls keeps its keys in, and storing the peer state.
+  it is time, protecting the directory nettls keeps its keys in (N7), and storing the peer state.
 
 ## References
 
