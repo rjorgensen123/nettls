@@ -689,6 +689,18 @@ stops at zero; the format of a locked file; the order of the lines in the signed
 strings; that a generated certificate lives the days asked for and one hour; and that
 the resolver given to `Announcer.new` in Python is shared, not copied.
 
+### Fixed — Python: a panic in rustls while it reads the peer's bytes is an ordinary error *(2026-12-08)*
+
+rustls 0.23.46 stops on an internal check when bytes it cannot open or read as a record
+arrive after the connection's own close_notify. The check is in rustls, exists only in
+builds with debug assertions, and was not fixed in any released rustls on this date; a
+release build, such as the published wheel, does not have it. nettls-py now catches a
+panic in the calls where rustls takes in and opens the peer's bytes: `TlsConnection`,
+the `sslcontext` objects and `Stream` raise an ordinary error (`OSError`,
+`ssl.SSLError`), the connection is dead after it, and its lock is not poisoned. Before,
+a program in such a build met `PanicException`, and `LockPoisonedError` from every
+later call.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

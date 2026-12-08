@@ -11,7 +11,11 @@ version → capabilities lives in `CHANGELOG.md`. Every public name must appear 
 (enforced by a doc-guard test).
 
 Everything returns `Result<_, TlsError>` where something can fail. The crate does not panic on
-input.
+input. rustls, which runs the connections made with the crate's configs, can: in a build with
+debug assertions it panics when the connection is given bytes it cannot open or read as a record
+after its own `close_notify`. In Python, `stream` catches a panic from rustls where it takes in or
+opens the peer's bytes and raises a plain `OSError`; the connection is dead after it and sends
+nothing more (below, under `stream`) *(0.12.0)*.
 
 Some signatures name types from the `krypto` crate: `krypto::SecretBuf`, `krypto::SecretString`,
 `krypto::Alg` and *(0.12.0)* `krypto::hpke::Kem`. They are the types of krypto 0.10 *(0.12.0)*, so a caller that names them
@@ -2442,7 +2446,14 @@ such as
 fatal alert the peer sends is a plain `OSError` whose message is rustls' text alone
 (`received fatal alert: …`), on either end and whatever TLS stack the peer runs. That includes the
 end whose certificate the peer refused, such as a nettls server whose certificate a nettls client
-does not trust. `peer_fingerprint`
+does not trust. A panic from rustls in the handshake, `read`, `write` or `flush`, the calls where
+the stream opens the peer's records, is caught and raised as a plain `OSError` with the message
+`the TLS library stopped on an internal check while it read a record; the connection is closed`
+*(0.12.0)*. Rust still writes the panic message to the process's standard error (file descriptor
+2), once per caught panic; nettls sets no panic hook *(0.12.0)*. The stream is dead after it:
+`read`, `write` and `flush` raise that `OSError` again without going to rustls, nothing more is
+sent, and `close` drops the connection without a TLS close message, which releases the socket,
+and raises nothing *(0.12.0)*. `peer_fingerprint`
 raises `EncodeError` when the fingerprint cannot be encoded as hex *(0.12.0)*. For asyncio and
 other event loops there is `TlsConnection`, and `nettls_py.sslcontext` on top of it (below).
 
@@ -2490,7 +2501,18 @@ handshake has finished is raised by `receive_eof` as `ConnectionResetError`, say
 during the TLS handshake, on either side *(0.12.0)*. After a failed handshake, and after such an
 end, `receive_eof`, `read`, `write` and `pending` raise the same failure again, and so does
 `receive` once its 16 MiB bound is checked; `take_outgoing` still gives what is queued, after a
-failure its alert.
+failure its alert. A panic from rustls where it takes in or opens the peer's bytes is caught and
+raised by `receive`, `receive_eof`, `read` or `pending` as the plain `OSError` `Stream` gives for
+it; a `read` that gives out plaintext before it leaves it to the next call *(0.12.0)*. rustls
+panics there in a build with debug assertions when the connection is given bytes it cannot open
+or read as a record after its own `close_notify`; a build without debug assertions has no such
+check in rustls, so there the same bytes give rustls' own error, such as `cannot decrypt peer's
+message`, rustls queues an alert, and the message above does not come *(0.12.0)*. After the panic the
+connection is not asked to take in, open, write or send anything again: `receive`,
+`receive_eof`, `read`, `write`, `pending`, `take_outgoing` and `send_close_notify` raise that
+`OSError` again, plaintext it still holds is not given out, and nothing more is sent, no alert
+either; `is_handshaking`, `peer_closed`, `alpn_protocol`, `peer_certificate`,
+`protocol_version` and `cipher_suite` still answer from what it holds *(0.12.0)*.
 
 #### `nettls_py.sslcontext.SSLContext` — for libraries that take an `ssl.SSLContext` *(0.12.0)*
 
@@ -2576,7 +2598,14 @@ before it takes anything *(0.12.0)*.
   `read` or `unwrap` has raised `ssl.SSLEOFError` for an end without `close_notify` after the
   handshake, `write`, `do_handshake` and `unwrap` raise it too, without looking at `incoming`;
   `read` raises it again by itself, and `pending` gives 0 *(0.12.0)*. After such an end or a
-  remembered failure, `unwrap` puts nothing into `outgoing`. During a handshake that has not
+  remembered failure, `unwrap` puts nothing into `outgoing`. A panic from rustls where the
+  connection takes in or opens the peer's bytes, such as for bytes it cannot open or read as a
+  record after `unwrap` has sent `close_notify`, is `ssl.SSLError` on both forms, with the
+  message `stream` gives *(0.12.0)*. The `wrap_bio` object remembers it as above, except that
+  `read` and `pending` raise it at once, since the plaintext rustls still holds is not given out,
+  and nothing more goes into `outgoing`; on the socket form `recv`, `send`, `sendall` and
+  `do_handshake` raise it, and `close` still closes the socket *(0.12.0)*.
+  During a handshake that has not
   failed, `unwrap` raises `ssl.SSLError`, as Python's own does, and sends nothing; the handshake
   can go on *(0.12.0)*. Once `unwrap()` has been called after the handshake, `write` raises
   `ssl.SSLError` and takes none of the bytes, but a failure, or a reported end, wins over that
@@ -2637,7 +2666,7 @@ before it takes anything *(0.12.0)*.
 | `fork` | The child's copies of locked pages are not locked | The same |
 | TLS | rustls, with the configs above | The same rustls, through `stream` and `sslcontext`; OpenSSL never carries a connection |
 | Long calls | — | These release the GIL: `TlsMaterial.load` and `save_pem`; `lockbox.lock`, `lock_with` and `unlock`; `announcement.archive` and `read_archive`; the `Announcer`'s constructor, `prepare`, `acked`, `acked_handled` *(0.12.0)*, `add_peer`, `remove_peer`, `roll_if_ready`, `roll_if_ready_gated`, which takes the GIL only while its gate runs *(0.12.0)*, and `save_pending`; and `Stream`'s handshake, `read`, `write`, `flush` and `close`. Every other call holds it, `RecipientKey.generate()` included |
-| A panic inside nettls | Unwinds to the caller | Becomes `pyo3_runtime.PanicException`. An object whose lock was held when the panic came then raises `LockPoisonedError` from every call that reads or changes its state, but for a handshake with a client config from a `Trust` whose lock is poisoned: that raises a plain `OSError` whose message carries `the trust lock is poisoned`, an `ssl.SSLError` through `sslcontext` *(0.12.0)*; `close` on a `Stream` and on the socket from `wrap_socket` releases the socket first, and `repr()` does not raise *(0.12.0)*. The binding's own locks are in `Schedule`, `ClockDrift`, `Generations`, `OwnMaterial`, `Stream` and `TlsConnection`; `repr()` of `Schedule`, `ClockDrift`, `Generations` and `Stream` then shows `Schedule(<poisoned lock>)` and so on |
+| A panic inside nettls | Unwinds to the caller | A panic in a call where `Stream` or `TlsConnection` lets rustls take in or open the peer's bytes is caught: the catch covers everything that runs inside that call, rustls and the nettls code rustls calls there (the AEGIS record layer, the certificate verifiers, the resolver), and such a panic is the plain `OSError` of `stream`, with no lock poisoned *(0.12.0)*. A panic anywhere else in the binding becomes `pyo3_runtime.PanicException`. An object whose lock was held when the panic came then raises `LockPoisonedError` from every call that reads or changes its state, but for a handshake with a client config from a `Trust` whose lock is poisoned: that raises a plain `OSError` whose message carries `the trust lock is poisoned`, an `ssl.SSLError` through `sslcontext` *(0.12.0)*; `close` on a `Stream` and on the socket from `wrap_socket` releases the socket first, and `repr()` does not raise *(0.12.0)*. The binding's own locks are in `Schedule`, `ClockDrift`, `Generations`, `OwnMaterial`, `Stream` and `TlsConnection`; `repr()` of `Schedule`, `ClockDrift`, `Generations` and `Stream` then shows `Schedule(<poisoned lock>)` and so on |
 | `unsafe` | None in `nettls` (`forbid(unsafe_code)`) | Denied in the binding (`deny(unsafe_code)`) *(0.12.0)*, with one marked exception: taking over the socket's descriptor |
 
 ---

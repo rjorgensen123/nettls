@@ -34,11 +34,16 @@
 //! event loop: the caller moves the ciphertext (`receive`, `take_outgoing`).
 //! It never waits and never calls back into Python. `nettls_py.sslcontext`
 //! builds an `ssl.SSLContext` on it.
+//!
+//! A panic from rustls in a call that opens the peer's records, on either
+//! object, is caught and raised as a plain `OSError`: the connection is failed
+//! for good, and rustls is not asked to send anything more (0.12.0).
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -345,6 +350,18 @@ fn closed() -> PyErr {
     PyValueError::new_err("the stream is closed")
 }
 
+/// The text of the failure for a panic caught from rustls in a call that
+/// opens the peer's records (0.12.0).
+const RUSTLS_STOPPED: &str =
+    "the TLS library stopped on an internal check while it read a record; the connection is closed";
+
+/// The failure for a panic caught from rustls, with the kind rustls' own
+/// errors get here, so that `io_err` makes it the `OSError` a record that
+/// cannot be opened gives (0.12.0).
+fn rustls_stopped() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, RUSTLS_STOPPED)
+}
+
 /// The longest `server_name` a client takes, in bytes: the most a DNS name
 /// has (0.12.0).
 const MAX_SERVER_NAME_LEN: usize = 253;
@@ -380,6 +397,9 @@ pub(crate) struct Stream {
     /// Set by `close` once it has taken the connection out of `inner`
     /// (0.12.0).
     closed: AtomicBool,
+    /// Set when a panic from rustls was caught in a call on the connection;
+    /// rustls is not used again (0.12.0).
+    stopped: AtomicBool,
 }
 
 /// What a finished handshake settled about the connection; it does not
@@ -392,8 +412,14 @@ struct Settled {
 }
 
 impl Stream {
+    /// A panic from rustls in the handshake is caught as in `Inner::caught`,
+    /// where the note on it is, and fails the handshake (0.12.0).
     fn start(py: Python<'_>, mut conn: Conn) -> PyResult<Self> {
-        py.detach(|| conn.handshake()).map_err(io_err)?;
+        py.detach(|| {
+            panic::catch_unwind(AssertUnwindSafe(|| conn.handshake()))
+                .unwrap_or_else(|_| Err(rustls_stopped()))
+        })
+        .map_err(io_err)?;
         let settled = Settled {
             is_client: matches!(conn, Conn::Client(_)),
             peer_certificate: conn.peer_certificate(),
@@ -403,6 +429,21 @@ impl Stream {
             inner: Mutex::new(Some(conn)),
             settled,
             closed: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+        })
+    }
+
+    /// Runs `call`, a call on the connection made under its lock, with a panic
+    /// from rustls caught as in `Inner::caught`, where the note on it is. A
+    /// caught panic fails the stream for good: this call and every later one
+    /// give `RUSTLS_STOPPED` without going to rustls (0.12.0).
+    fn on_conn<T>(&self, call: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(rustls_stopped());
+        }
+        panic::catch_unwind(AssertUnwindSafe(call)).unwrap_or_else(|_| {
+            self.stopped.store(true, Ordering::Release);
+            Err(rustls_stopped())
         })
     }
 
@@ -461,7 +502,7 @@ impl Stream {
             let mut guard = lock(&self.inner)?;
             let conn = guard.as_mut().ok_or_else(closed)?;
             let mut buf = vec![0u8; n];
-            let got = conn.read(&mut buf).map_err(io_err)?;
+            let got = self.on_conn(|| conn.read(&mut buf)).map_err(io_err)?;
             buf.truncate(got);
             Ok(bytes(buf))
         })
@@ -472,7 +513,7 @@ impl Stream {
         py.detach(|| {
             let mut guard = lock(&self.inner)?;
             let conn = guard.as_mut().ok_or_else(closed)?;
-            conn.write_all(data).map_err(io_err)?;
+            self.on_conn(|| conn.write_all(data)).map_err(io_err)?;
             Ok(data.len())
         })
     }
@@ -481,17 +522,24 @@ impl Stream {
         py.detach(|| {
             let mut guard = lock(&self.inner)?;
             let conn = guard.as_mut().ok_or_else(closed)?;
-            conn.flush().map_err(io_err)
+            self.on_conn(|| conn.flush()).map_err(io_err)
         })
     }
 
     /// Ends the connection. Closing a closed stream does nothing. With a
     /// poisoned lock every `close` raises `LockPoisonedError`; the first one
     /// drops the connection without a TLS close message, since its state is
-    /// unknown, and that releases the socket (0.12.0).
+    /// unknown, and that releases the socket (0.12.0). After a panic from
+    /// rustls `close` drops the connection the same way and raises nothing
+    /// (0.12.0).
     fn close(&self, py: Python<'_>) -> PyResult<()> {
         py.detach(|| match lock(&self.inner) {
             Ok(mut guard) => match guard.take() {
+                Some(conn) if self.stopped.load(Ordering::Acquire) => {
+                    self.closed.store(true, Ordering::Release);
+                    drop(conn);
+                    Ok(())
+                }
                 Some(mut conn) => {
                     self.closed.store(true, Ordering::Release);
                     conn.close().map_err(io_err)
@@ -574,6 +622,9 @@ struct Inner {
     peer_closed: bool,
     /// The transport ended before the handshake finished (0.12.0).
     ended_in_handshake: bool,
+    /// A panic from rustls was caught by `caught`; rustls is not asked to
+    /// take in, open, give out, write or send anything again (0.12.0).
+    stopped: bool,
 }
 
 /// The text of the `ConnectionResetError` for a transport that ended before
@@ -591,12 +642,44 @@ impl Inner {
         Ok(())
     }
 
+    /// After a panic from rustls, the calls that would go to rustls raise
+    /// `RUSTLS_STOPPED` instead (0.12.0).
+    fn refuse_after_stop(&self) -> PyResult<()> {
+        if self.stopped {
+            return Err(io_err(rustls_stopped()));
+        }
+        Ok(())
+    }
+
+    /// Runs `call`, a call in which rustls takes in or opens the peer's bytes
+    /// (`read_tls`, `process_new_packets`), with a panic caught. A caught
+    /// panic sets `stopped` and is `RUSTLS_STOPPED`, and so is every call once
+    /// `stopped` is set (0.12.0).
+    fn caught<T>(stopped: &mut bool, call: impl FnOnce() -> T) -> io::Result<T> {
+        if *stopped {
+            return Err(rustls_stopped());
+        }
+        // rustls 0.23.46 begins `send_fatal_alert` with
+        // `debug_assert!(!self.sent_fatal_alert)`, and `send_close_notify` sets
+        // that flag. Once this end has sent its own close_notify, bytes from the
+        // peer that rustls cannot open or read as a record therefore make it
+        // panic. Only a build with debug assertions has the check. Seen on
+        // 2026-12-08, when no released rustls had changed it: 0.23.47 and
+        // 0.23.48 carry the same code. The catch is put around every call in
+        // which rustls takes in or opens the peer's bytes and holds for any
+        // panic in it; the panic's payload is dropped unread.
+        panic::catch_unwind(AssertUnwindSafe(call)).map_err(|_| {
+            *stopped = true;
+            rustls_stopped()
+        })
+    }
+
     /// The rustls error goes inside an `io::Error`, as `complete_io` puts it,
-    /// where `io_err` and `nettls::pin::classify` look for it.
+    /// where `io_err` and `nettls::pin::classify` look for it. A panic from
+    /// rustls is `RUSTLS_STOPPED` (see `caught`), and the connection is failed
+    /// for good (0.12.0).
     fn process(&mut self) -> io::Result<IoState> {
-        let state = self
-            .conn
-            .process_new_packets()
+        let state = Self::caught(&mut self.stopped, || self.conn.process_new_packets())?
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         if state.peer_has_closed() {
             self.peer_closed = true;
@@ -612,7 +695,8 @@ impl Inner {
     /// from a real failure. Feeding only into an empty buffer never reaches the
     /// limit, so every `read_tls` error here is real. Ciphertext not fed stays
     /// in `queue` until `read` has taken the plaintext and feeds again;
-    /// `pending` counts it meanwhile.
+    /// `pending` counts it meanwhile. A panic from rustls in `read_tls` is
+    /// caught as in `process` (0.12.0).
     fn feed(&mut self) -> io::Result<()> {
         loop {
             if self.process()?.plaintext_bytes_to_read() > 0 {
@@ -621,12 +705,14 @@ impl Inner {
             if !self.queue.is_empty() {
                 // `Ok(0)` here means `close_notify` has arrived; nothing after
                 // it counts.
-                if self.conn.read_tls(&mut self.queue)? == 0 {
+                let taken =
+                    Self::caught(&mut self.stopped, || self.conn.read_tls(&mut self.queue))??;
+                if taken == 0 {
                     self.queue.clear();
                 }
             } else if self.ended && !self.end_given {
                 // An empty read tells rustls the transport has ended.
-                self.conn.read_tls(&mut io::empty())?;
+                Self::caught(&mut self.stopped, || self.conn.read_tls(&mut io::empty()))??;
                 self.end_given = true;
             } else {
                 return Ok(());
@@ -635,10 +721,12 @@ impl Inner {
     }
 
     /// `feed`, except that a failure behind plaintext that arrived first is not
-    /// raised yet: `read` raises it once that plaintext has been taken.
+    /// raised yet: `read` raises it once that plaintext has been taken. A
+    /// panic from rustls is raised at once, without asking rustls for
+    /// plaintext (0.12.0).
     fn feed_behind_plaintext(&mut self) -> io::Result<()> {
         match self.feed() {
-            Err(_) if self.plaintext_waiting() > 0 => Ok(()),
+            Err(_) if !self.stopped && self.plaintext_waiting() > 0 => Ok(()),
             result => result,
         }
     }
@@ -651,6 +739,13 @@ impl Inner {
 
 /// A rustls connection with no socket (0.12.0): ciphertext goes in with
 /// `receive` and out with `take_outgoing`.
+///
+/// A panic from rustls while it takes in or opens the peer's bytes is caught
+/// (see `Inner::caught`) and raised as an `OSError` with `RUSTLS_STOPPED`.
+/// From then on `receive`, `receive_eof`, `read`, `write`, `pending`,
+/// `take_outgoing` and `send_close_notify` raise it again without going to
+/// rustls, so nothing more is sent; the getters still answer from what the
+/// connection holds (0.12.0).
 #[pyclass(frozen, module = "nettls_py.stream", name = "TlsConnection")]
 pub(crate) struct TlsConnection {
     inner: Mutex<Inner>,
@@ -666,6 +761,7 @@ impl TlsConnection {
                 end_given: false,
                 peer_closed: false,
                 ended_in_handshake: false,
+                stopped: false,
             }),
         }
     }
@@ -707,6 +803,7 @@ impl TlsConnection {
     /// `ValueError`, and none of it is taken (0.12.0).
     fn receive(&self, data: &[u8]) -> PyResult<()> {
         let mut inner = lock(&self.inner)?;
+        inner.refuse_after_stop()?;
         let waiting = inner.queue.len();
         if waiting.saturating_add(data.len()) > MAX_QUEUED {
             return Err(PyValueError::new_err(format!(
@@ -726,6 +823,7 @@ impl TlsConnection {
     /// `write` and `pending`, as after a failed handshake (0.12.0).
     fn receive_eof(&self) -> PyResult<()> {
         let mut inner = lock(&self.inner)?;
+        inner.refuse_after_stop()?;
         inner.refuse_after_end_in_handshake()?;
         inner.ended = true;
         inner.feed_behind_plaintext().map_err(io_err)?;
@@ -747,6 +845,7 @@ impl TlsConnection {
             )));
         }
         let mut inner = lock(&self.inner)?;
+        inner.refuse_after_stop()?;
         inner.refuse_after_end_in_handshake()?;
         let mut buf = vec![0u8; n];
         match inner.conn.reader().read(&mut buf) {
@@ -777,13 +876,16 @@ impl TlsConnection {
     /// 64 KiB (its default) not yet taken out with `take_outgoing`.
     fn write(&self, data: &[u8]) -> PyResult<usize> {
         let mut inner = lock(&self.inner)?;
+        inner.refuse_after_stop()?;
         inner.refuse_after_end_in_handshake()?;
         inner.conn.writer().write(data).map_err(io_err)
     }
 
-    /// All ciphertext to send, including the alert after a failure.
+    /// All ciphertext to send, including the alert after a failure. After a
+    /// panic from rustls it raises that failure and gives nothing (0.12.0).
     fn take_outgoing(&self) -> PyResult<Bytes> {
         let mut inner = lock(&self.inner)?;
+        inner.refuse_after_stop()?;
         let mut out = Vec::new();
         while inner.conn.wants_write() {
             inner.conn.write_tls(&mut out).map_err(io_err)?;
@@ -791,9 +893,12 @@ impl TlsConnection {
         Ok(bytes(out))
     }
 
-    /// Does nothing after `close_notify` or a fatal alert was queued.
+    /// Does nothing after `close_notify` or a fatal alert was queued. After a
+    /// panic from rustls it raises that failure (0.12.0).
     fn send_close_notify(&self) -> PyResult<()> {
-        lock(&self.inner)?.conn.send_close_notify();
+        let mut inner = lock(&self.inner)?;
+        inner.refuse_after_stop()?;
+        inner.conn.send_close_notify();
         Ok(())
     }
 
@@ -810,9 +915,12 @@ impl TlsConnection {
     /// is not zero.
     fn pending(&self) -> PyResult<usize> {
         let mut inner = lock(&self.inner)?;
+        inner.refuse_after_stop()?;
         inner.refuse_after_end_in_handshake()?;
         let plaintext = match inner.process() {
             Ok(state) => state.plaintext_bytes_to_read(),
+            // rustls is not asked for plaintext after a panic (0.12.0).
+            Err(e) if inner.stopped => return Err(io_err(e)),
             // After a failure rustls gives no total, but plaintext from before
             // it is still to be read; `read` raises the failure afterwards.
             Err(e) => match inner.plaintext_waiting() {

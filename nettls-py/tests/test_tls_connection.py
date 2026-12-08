@@ -290,3 +290,45 @@ def test_plaintext_that_arrived_before_a_bad_record_is_read_first(server_identit
             got += chunk
     assert got == good
     assert client.take_outgoing(), "the alert for the bad record"
+
+
+def garbage_record() -> bytes:
+    """A record that cannot be opened: a well-formed header for 32 bytes of application data,
+    and 32 random bytes."""
+    return b"\x17\x03\x03\x00\x20" + os.urandom(32)
+
+
+STOPPED = "the TLS library stopped on an internal check while it read a record"
+
+
+def test_a_record_that_cannot_be_opened_after_own_close_notify_ends_the_connection(
+    server_identity,
+):
+    # 0.12.0: rustls panics there in a build with debug assertions and the binding catches it;
+    # without debug assertions rustls gives its own error and queues an alert.
+    _, before = pair(server_identity)
+    with pytest.raises(OSError) as without_close_notify:
+        before.receive(garbage_record())
+    _, server = pair(server_identity)
+    server.send_close_notify()
+    assert server.take_outgoing()
+    with pytest.raises(OSError) as first:
+        server.receive(garbage_record())
+    assert type(first.value) is type(without_close_notify.value)
+    # The same failure from every later call, not a LockPoisonedError.
+    later = [
+        lambda: server.receive(b"x"),
+        server.receive_eof,
+        server.read,
+        lambda: server.write(b"x"),
+        server.pending,
+    ]
+    if STOPPED in str(first.value):
+        # Nothing more is put out.
+        later += [server.take_outgoing, server.send_close_notify]
+    for call in later:
+        with pytest.raises(OSError) as again:
+            call()
+        assert type(again.value) is type(first.value)
+        assert str(again.value) == str(first.value)
+    assert not server.is_handshaking() and server.alpn_protocol() == b"nettls/1"

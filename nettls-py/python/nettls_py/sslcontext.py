@@ -174,7 +174,13 @@ class _SSLObject(_Connected):
         self._shut_down = False
 
     def _flush(self) -> None:
-        data = self._conn.take_outgoing()
+        try:
+            data = self._conn.take_outgoing()
+        except OSError as exc:
+            # After a panic from rustls the connection has nothing to send and raises that
+            # failure instead; it is remembered here, and the calls raise it (0.12.0).
+            self._remember(exc)
+            return
         if data:
             self._outgoing.write(data)
 
@@ -388,7 +394,14 @@ class _SSLSocket(_Connected):
     def _send_queued(self) -> None:
         # The caller holds `_send_lock`. Ciphertext taken out of rustls and not
         # sent is lost, so after a failed send the TLS stream is broken.
-        while data := self._conn.take_outgoing():
+        while True:
+            try:
+                data = self._conn.take_outgoing()
+            except OSError as exc:
+                # After a panic from rustls the connection raises that failure (0.12.0).
+                raise _ssl_error(exc) from exc
+            if not data:
+                return
             try:
                 self._sock.sendall(data)
             except BaseException:

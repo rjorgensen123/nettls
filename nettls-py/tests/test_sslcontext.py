@@ -33,7 +33,7 @@ from nettls_py.stream import (
     UntrustedPeerError,
 )
 from test_stream import EXPIRED, NOT_YET_VALID, resigned
-from test_tls_connection import showing
+from test_tls_connection import STOPPED, garbage_record, showing
 
 
 def identity(name: str) -> nettls.TlsMaterial:
@@ -191,6 +191,50 @@ def test_asyncio_reports_a_refused_certificate_as_both_ssl_and_nettls_errors():
             assert error.not_after == expired.not_after() < error.now
         if nettls_class is CertificateNotYetValidError:
             assert error.now < error.not_before == not_yet_valid.not_before()
+
+
+def test_asyncio_a_record_that_cannot_be_opened_after_the_servers_close_notify_is_no_panic():
+    # 0.12.0: the peer answers the server's close_notify with one record that cannot be opened.
+    config = nettls.pinned_client_config(PIN)
+    reported = []
+
+    async def main():
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _loop, context: reported.append(context.get("exception")))
+        closed = loop.create_future()
+
+        async def handle(reader, writer):
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except BaseException as exc:
+                closed.set_result(exc)
+            else:
+                closed.set_result(None)
+
+        server, port = await start_server(handle)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        conn = TlsConnection.client(config, "localhost")
+        while True:
+            writer.write(conn.take_outgoing())
+            data = await asyncio.wait_for(reader.read(65536), 5)
+            assert data, "the server ended the connection before its close_notify"
+            conn.receive(data)
+            if conn.read() is None:  # The server's close_notify.
+                break
+        writer.write(garbage_record())
+        outcome = await asyncio.wait_for(closed, 5)
+        after = await asyncio.wait_for(reader.read(), 5)
+        writer.close()
+        server.close()
+        await server.wait_closed()
+        return outcome, after
+
+    outcome, after = asyncio.run(main())
+    assert outcome is None or isinstance(outcome, Exception), repr(outcome)
+    assert all(exc is None or isinstance(exc, Exception) for exc in reported), reported
+    if STOPPED in str(outcome):
+        assert after == b"", "nothing is put out"
 
 
 def test_a_certificate_shown_without_its_key_is_both_ssl_and_nettls_errors():
@@ -583,6 +627,25 @@ def test_a_wrapped_bio_unwrap_on_a_dead_connection_raises_and_sends_nothing():
             client.unwrap()
         assert type(e.value) is type(error) and str(e.value) == str(error)
         assert outgoing.pending == waiting
+
+
+def test_a_wrapped_bio_raises_a_record_that_cannot_be_opened_after_unwrap_as_its_failure():
+    # 0.12.0: rustls panics there in a build with debug assertions and the binding catches it;
+    # without debug assertions rustls gives its own error and queues an alert.
+    client, incoming, outgoing, server = connected_bio()
+    with pytest.raises(ssl.SSLWantReadError):
+        client.unwrap()
+    outgoing.read()  # The close_notify.
+    incoming.write(garbage_record())
+    with pytest.raises(ssl.SSLError) as first:
+        client.unwrap()
+    assert type(first.value) is ssl.SSLError and first.value.errno == ssl.SSL_ERROR_SSL
+    for call in (client.unwrap, client.read, client.pending, lambda: client.write(b"x")):
+        with pytest.raises(ssl.SSLError) as again:
+            call()
+        assert type(again.value) is ssl.SSLError and str(again.value) == str(first.value)
+    if STOPPED in str(first.value):
+        assert outgoing.pending == 0, "nothing is put out"
 
 
 def test_a_wrapped_bio_unwrap_during_the_handshake_raises_and_the_handshake_goes_on():

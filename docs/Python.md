@@ -46,8 +46,10 @@ own event loop uses its
 [`TlsConnection`](API.md#tlsconnection--the-same-connection-without-a-socket-0120), which has no
 socket; a transport that ends during its handshake is a `ConnectionResetError` from
 `receive_eof`, and from then on `receive`, `receive_eof`, `read`, `write` and `pending` raise it
-again *(0.12.0)*. `Stream` takes a socket Python has accepted or connected, and runs TLS over it
-with the config nettls gives:
+again *(0.12.0)*. A panic from rustls where it opens the peer's records, on `TlsConnection` and on
+`Stream`, is a plain `OSError` after which the connection is dead: it sends nothing more, and the
+calls that read or write raise the same error again *(0.12.0)*. `Stream` takes a socket Python has
+accepted or connected, and runs TLS over it with the config nettls gives:
 
 ```python
 import socket
