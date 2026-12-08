@@ -701,6 +701,11 @@ the `sslcontext` objects and `Stream` raise an ordinary error (`OSError`,
 a program in such a build met `PanicException`, and `LockPoisonedError` from every
 later call.
 
+### Fixed — small texts say what the code does *(2026-12-08)*
+
+A hidden name of one byte reads `1 byte`. Four code comments and one docstring are
+corrected.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

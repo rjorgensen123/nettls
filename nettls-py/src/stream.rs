@@ -872,8 +872,10 @@ impl TlsConnection {
         }
     }
 
-    /// Plaintext to send; returns how much rustls took. It holds at most
-    /// 64 KiB (its default) not yet taken out with `take_outgoing`.
+    /// Plaintext to send; returns how much rustls took. Before the handshake
+    /// lets it send, rustls holds at most 64 KiB of plaintext (its default);
+    /// after that it takes only as much as keeps the ciphertext not yet taken
+    /// out with `take_outgoing` within 64 KiB, counted in plaintext bytes.
     fn write(&self, data: &[u8]) -> PyResult<usize> {
         let mut inner = lock(&self.inner)?;
         inner.refuse_after_stop()?;

@@ -142,7 +142,8 @@ pub struct IdentityReport {
     pub fingerprint_sha256: String,
     /// Where the certificate came from (self-signed, loaded, …).
     pub origin: String,
-    /// Unix seconds when the certificate expires (`None` = unparsable).
+    /// Unix seconds when the certificate expires. `Report::collect` always
+    /// gives a value; `None` is only in a report a program builds itself.
     pub not_after: Option<i64>,
     /// Whole days until expiry, counted from `now` and rounded down: negative
     /// from the first second after expiry *(0.11.0)*. Exact for any `now`

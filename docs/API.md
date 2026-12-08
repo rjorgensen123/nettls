@@ -1319,8 +1319,8 @@ and the one for a missing previous key *(0.12.0)*, end with the countdown and
 `message` keeps its form whatever it is given *(0.12.0)*. `own_name` and each name in
 `waiting_for` are shown as they are when they are free-text names of 1 to 64 characters, by
 `require_name`, the rule `Report::collect` holds a peer's name to; any other name, the empty one
-included, is shown by its length, as `(a name of N bytes, not shown)`, so a long or malformed name
-is not repeated. A `waiting_for` of more than 1024 names is shown by its count, as
+included, is shown by its length, as `(a name of N bytes, not shown)`, `1 byte` for one, so a long
+or malformed name is not repeated. A `waiting_for` of more than 1024 names is shown by its count, as
 `N peers, more than the 1024 a schedule holds, not named`. `ModeCheck::message`,
 `ClockDrift::message` and `Deviation::message` show their `peer` the same way.
 

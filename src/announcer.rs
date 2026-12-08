@@ -1826,7 +1826,8 @@ fn shown_name(name: &str) -> String {
     if crate::canonical::require_name(name, "name", 64).is_ok() {
         name.to_string()
     } else {
-        format!("(a name of {} bytes, not shown)", name.len())
+        let unit = if name.len() == 1 { "byte" } else { "bytes" };
+        format!("(a name of {} {unit}, not shown)", name.len())
     }
 }
 
@@ -2343,9 +2344,10 @@ use crate::{CertSource, SelfSignedParams};
 /// [`TlsMaterial::anchor_pkcs8`](crate::material::TlsMaterial::anchor_pkcs8),
 /// which returns exactly this type.
 pub struct OwnMaterial {
-    /// The previous generation. `None` until the first rotation, and after a
-    /// start that found the previous-key file missing, until the next switch
-    /// *(0.12.0)*. [`Announcer::new`] checks the form of its fingerprint as it
+    /// The previous generation, kept until the first switch. `None` when the
+    /// service has none, and after a start that found the previous-key file
+    /// missing and served another certificate from `dir`, until the next
+    /// switch *(0.12.0)*. [`Announcer::new`] checks the form of its fingerprint as it
     /// checks `current`'s, and the fingerprint and the key in the
     /// previous-key file it restores; [`Announcer::prepare`] checks the key
     /// before it signs with it *(0.12.0)*.
@@ -4203,6 +4205,7 @@ mod restart_and_deviation_tests {
                 "(a name of 8 bytes, not shown)".to_string(),
             ),
             (String::new(), "(a name of 0 bytes, not shown)".to_string()),
+            (" ".to_string(), "(a name of 1 byte, not shown)".to_string()),
         ] {
             let m = disagreement.message(&peer).unwrap();
             assert!(
@@ -4277,9 +4280,10 @@ mod restart_and_deviation_tests {
 /// display); it never needs — and never gets — the private keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnTrio {
-    /// The retired generation still used for signing. `None` before the first
-    /// rotation, and after a start that found the previous-key file missing,
-    /// until the next switch *(0.12.0)*.
+    /// The retired generation still used for signing: the anchor's previous
+    /// until the first switch. `None` when the anchor has none, and after a
+    /// start that found the previous-key file missing and served another
+    /// certificate from `dir`, until the next switch *(0.12.0)*.
     pub previous_fingerprint: Option<String>,
     /// What we serve right now.
     pub current_fingerprint: String,

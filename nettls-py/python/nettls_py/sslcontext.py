@@ -517,8 +517,8 @@ class _SSLSocket(_Connected):
         """Sends close_notify unless another thread is sending, then shuts the
         socket down and closes it, which wakes a thread blocked on it. Closing
         twice does nothing, and a peer that is already gone is not an error.
-        Any other error from the TLS side is raised after the socket is closed
-        (0.12.0)."""
+        An `OSError` from the TLS side while closing is passed over; any other
+        error is raised after the socket is closed (0.12.0)."""
         if self._closed:
             return
         self._closed = True
