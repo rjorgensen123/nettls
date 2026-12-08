@@ -348,6 +348,17 @@ mod tests {
     }
 
     #[test]
+    fn from_pem_refuses_a_certificate_pem_with_another_block() {
+        // 0.12.0
+        let c0 = new_gen("c0");
+        let key = crate::pem::encode("PRIVATE KEY", b"key").unwrap();
+        let cert = crate::pem::encode("CERTIFICATE", c0.g.der()).unwrap();
+        let pem = String::from_utf8([key, cert].concat()).unwrap();
+        let err = Generation::from_pem(&pem).unwrap_err();
+        assert!(matches!(err, TlsError::Pem(_)), "{err:?}");
+    }
+
+    #[test]
     fn a_certificate_der_over_1_mib_is_refused_before_it_is_parsed() {
         // 0.12.0: without the bound these bytes would be refused as a
         // certificate that cannot be parsed.

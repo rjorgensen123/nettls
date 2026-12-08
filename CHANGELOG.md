@@ -706,6 +706,12 @@ later call.
 A hidden name of one byte reads `1 byte`. Four code comments and one docstring are
 corrected.
 
+### ⚠ Changed — a certificate text in a message is one certificate block and nothing else *(2026-12-08)*
+
+An announcement and an identity refuse, with `Pem`, a certificate text that holds another
+PEM block or text outside the block, when the message is made and when it is read.
+`der_from_pem`, `fingerprint_from_pem` and `Generation::from_pem` follow the same rule.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

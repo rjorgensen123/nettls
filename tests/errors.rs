@@ -23,10 +23,12 @@
 //! ## Two levels, and the difference is not pedantry
 //!
 //! - **`parse`** — `from_json` must reject. Everything that goes into the
-//!   canonical string: names, fingerprints, hex, version.
+//!   canonical string: names, fingerprints, hex, version; and a
+//!   `new_cert_pem` that is not exactly one CERTIFICATE block (0.12.0).
 //! - **`verify`** — `from_json` may accept, but `verify` **must** reject.
 //!   `new_cert_pem` is not part of the signed string — only the fingerprint
-//!   is — so a broken PEM is caught where the fingerprint is recomputed.
+//!   is — so a block that is not the certificate is caught where the
+//!   fingerprint is recomputed.
 //!
 //! A `parse` entry that is first stopped in `verify` would mean an invalid
 //! value got to live as an object inside our program.

@@ -50,6 +50,12 @@ pub fn fingerprint_from_pem(pem: &str) -> Result<String, TlsError> {
 
 /// PEM → DER. Fail-closed on anything that is not exactly one CERTIFICATE block.
 ///
+/// The PEM must be exactly one PEM block labelled `CERTIFICATE` and nothing
+/// else: no other PEM block, and nothing outside the block but ASCII white
+/// space (space, tab, CR, LF). Anything else is [`TlsError::Pem`], with a text
+/// that repeats no part of the PEM *(0.12.0)*. The bytes of the block are not
+/// read as an X.509 certificate.
+///
 /// A PEM over [`MAX_CERT_PEM_LEN`] bytes is [`TlsError::Params`], refused
 /// before it is parsed *(0.12.0)*. Every certificate PEM nettls parses for an
 /// announcement, an identity or a [`Generation`](crate::generations::Generation)
@@ -69,7 +75,34 @@ pub fn der_from_pem(pem: &str) -> Result<Vec<u8>, TlsError> {
         }
         found = Some(cert.as_ref().to_vec());
     }
-    found.ok_or_else(|| TlsError::Pem("found no CERTIFICATE block in the PEM".into()))
+    let der = found.ok_or_else(|| TlsError::Pem("found no CERTIFICATE block in the PEM".into()))?;
+    require_only_the_certificate_block(pem)?;
+    Ok(der)
+}
+
+/// The first line of the one block a certificate PEM holds.
+const CERT_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+/// The last line of the one block a certificate PEM holds.
+const CERT_END: &str = "-----END CERTIFICATE-----";
+
+/// Requires `pem`, in which the reader found exactly one CERTIFICATE block, to
+/// hold nothing else: with the space, tab, CR and LF around it taken away, it
+/// begins with [`CERT_BEGIN`], ends with [`CERT_END`], and holds no other
+/// `-----` between them. Anything else is [`TlsError::Pem`], in fixed words
+/// that repeat no part of `pem`: it may hold a key *(0.12.0)*.
+fn require_only_the_certificate_block(pem: &str) -> Result<(), TlsError> {
+    let block = pem.trim_matches([' ', '\t', '\r', '\n']);
+    let only_the_block = block
+        .strip_prefix(CERT_BEGIN)
+        .and_then(|rest| rest.strip_suffix(CERT_END))
+        .is_some_and(|inside| !inside.contains("-----"));
+    if only_the_block {
+        return Ok(());
+    }
+    Err(TlsError::Pem(
+        "the PEM is not exactly one CERTIFICATE block with only white space before and after it"
+            .into(),
+    ))
 }
 
 /// Refuses a certificate PEM (`what`) over [`MAX_CERT_PEM_LEN`] bytes with
@@ -332,6 +365,11 @@ impl Announcement {
     /// A field outside its rule in [`canonical`] and a `new_cert_pem` over
     /// [`MAX_CERT_PEM_LEN`] bytes are each [`TlsError::Proof`] with the text
     /// the check gives: the value was read, not given by the program *(0.12.0)*.
+    ///
+    /// A `new_cert_pem` that is not exactly one CERTIFICATE block, by the rule
+    /// of [`der_from_pem`], is [`TlsError::Pem`], as [`Announcement::verify`]
+    /// refuses it; the block is not read as an X.509 certificate here
+    /// *(0.12.0)*.
     pub fn from_json(j: &AnnouncementJson) -> Result<Self, TlsError> {
         canonical::require_version(&j.v, canonical::ROTATE_V2)?;
         // The fields are validated here, not at use: a value that cannot be part
@@ -348,6 +386,7 @@ impl Announcement {
                 j.new_cert_pem.len()
             )));
         }
+        der_from_pem(&j.new_cert_pem)?;
         canonical::require_fingerprint(&j.curr_fingerprint, "curr_fingerprint")
             .map_err(TlsError::params_as_proof)?;
         canonical::require_fingerprint(&j.new_fingerprint, "new_fingerprint")
@@ -834,6 +873,79 @@ mod tests {
         let err = serde_json::from_value::<IdentityJson>(read).unwrap_err();
         assert!(err.to_string().contains(text), "{err}");
         assert!(!err.to_string().contains("invalid parameters"), "{err}");
+    }
+
+    /// A PRIVATE KEY block whose bytes are `marker key`.
+    pub(super) fn key_block() -> String {
+        String::from_utf8(crate::pem::encode("PRIVATE KEY", b"marker key").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_certificate_pem_is_one_certificate_block_and_white_space_only() {
+        // 0.12.0
+        let c = generation("c");
+        for taken in [
+            c.pem.clone(),
+            c.pem.replace('\n', "\r\n"),
+            format!("\n \t\r\n{}\n\r\n", c.pem),
+        ] {
+            assert_eq!(der_from_pem(&taken).unwrap(), c.der, "{taken:?}");
+        }
+
+        let text = "the PEM is not exactly one CERTIFICATE block with only white space before and \
+                    after it";
+        let first_line = c.pem.lines().nth(1).unwrap();
+        let key_base64 = key_block().lines().nth(1).unwrap().to_string();
+        for refused in [
+            format!("{}{}", key_block(), c.pem),
+            format!("{}{}", c.pem, key_block()),
+            format!("marker\n{}", c.pem),
+            format!("{}marker\n", c.pem),
+        ] {
+            let err = der_from_pem(&refused).unwrap_err();
+            assert!(matches!(err, TlsError::Pem(_)), "{err:?}");
+            let shown = err.to_string();
+            assert!(shown.contains(text), "{shown}");
+            for part in [
+                "marker",
+                key_base64.as_str(),
+                first_line,
+                CERT_BEGIN,
+                CERT_END,
+            ] {
+                assert!(!shown.contains(part), "{shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn fingerprint_from_pem_refuses_a_certificate_pem_with_another_block() {
+        // 0.12.0
+        let c = generation("c");
+        let err = fingerprint_from_pem(&format!("{}{}", key_block(), c.pem)).unwrap_err();
+        assert!(matches!(err, TlsError::Pem(_)), "{err:?}");
+    }
+
+    #[test]
+    fn announcement_new_refuses_a_certificate_pem_with_another_block() {
+        // 0.12.0
+        let c0 = generation("c0");
+        let c1 = generation("c1");
+        let pem = format!("{}{}", key_block(), c1.pem);
+        let err = Announcement::new("gateway", None, (&c0.fp, &c0.pkcs8), &pem, 100).unwrap_err();
+        assert!(matches!(err, TlsError::Pem(_)), "{err:?}");
+    }
+
+    #[test]
+    fn announcement_from_json_refuses_a_certificate_pem_with_another_block() {
+        // 0.12.0: when the message is read, with the class `verify` gives.
+        let c0 = generation("c0");
+        let c1 = generation("c1");
+        let k = Announcement::new("gateway", None, (&c0.fp, &c0.pkcs8), &c1.pem, 100).unwrap();
+        let mut j = k.to_json().unwrap();
+        j.new_cert_pem = format!("{}{}", key_block(), c1.pem);
+        let err = Announcement::from_json(&j).unwrap_err();
+        assert!(matches!(err, TlsError::Pem(_)), "{err:?}");
     }
 
     #[test]
@@ -2488,8 +2600,9 @@ mod archive_tests {
 
     #[test]
     fn a_record_over_the_line_bound_is_not_archived_and_the_file_is_not_created() {
-        // 0.12.0: control characters after the certificate block keep the PEM
-        // under its own bound, and JSON writes each as six bytes.
+        // 0.12.0: vertical tabs inside the certificate block, which the PEM
+        // reader passes over as white space, keep the PEM under its own bound,
+        // and JSON writes each as six bytes.
         let m =
             TlsMaterial::load(&CertSource::self_signed(SelfSignedParams::new("a", ["a"]))).unwrap();
         let der = m.cert_chain()[0].as_ref().to_vec();
@@ -2500,11 +2613,17 @@ mod archive_tests {
             ["fresh"],
         )))
         .unwrap();
-        let mut pem = String::from_utf8(
+        let pem = String::from_utf8(
             crate::pem::encode("CERTIFICATE", fresh.cert_chain()[0].as_ref()).unwrap(),
         )
         .unwrap();
-        pem.push_str(&"\u{1}".repeat(MAX_CERT_PEM_LEN - pem.len()));
+        let tabs = "\u{b}".repeat(MAX_CERT_PEM_LEN - pem.len());
+        let pem = pem.replacen(
+            &format!("{CERT_BEGIN}\n"),
+            &format!("{CERT_BEGIN}\n{tabs}"),
+            1,
+        );
+        assert_eq!(pem.len(), MAX_CERT_PEM_LEN);
         let k = Announcement::new("gateway", None, (&fp, &pkcs8), &pem, 1).unwrap();
 
         let d = tmpdir("record-over-bound");
@@ -2623,7 +2742,11 @@ impl IdentityJson {
     ///
     /// Fails with [`TlsError::Encode`] when the announcement's signatures
     /// cannot be encoded as hex *(0.12.0)*. A `cert_pem` over
-    /// [`MAX_CERT_PEM_LEN`] bytes is [`TlsError::Params`] *(0.12.0)*.
+    /// [`MAX_CERT_PEM_LEN`] bytes is [`TlsError::Params`] *(0.12.0)*. A
+    /// `cert_pem` that is not exactly one CERTIFICATE block, by the rule of
+    /// [`der_from_pem`], is [`TlsError::Pem`], as [`Announcement::new`]
+    /// refuses such a text; the block is not read as an X.509 certificate
+    /// here *(0.12.0)*.
     ///
     /// `fingerprint` must have the form a reader takes: an optional `sha256:`
     /// and then 64 lowercase hex characters, the test
@@ -2658,6 +2781,7 @@ impl IdentityJson {
         })?;
         let cert_pem = cert_pem.into();
         check_cert_pem_len("cert_pem", &cert_pem)?;
+        der_from_pem(&cert_pem)?;
         check_not_after(not_after.as_deref())?;
         Ok(Self {
             fingerprint,
@@ -2787,7 +2911,7 @@ fn require_served_fingerprint(fingerprint: &str, cert_pem: &str) -> Result<(), S
 
 #[cfg(test)]
 mod identity_tests {
-    use super::tests::generation;
+    use super::tests::{generation, key_block};
     use super::*;
     use crate::announcer::Mode;
 
@@ -2873,6 +2997,33 @@ mod identity_tests {
         assert!(
             err.to_string()
                 .contains("cert_pem is not exactly one X.509 certificate"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn identity_new_refuses_a_certificate_pem_with_another_block() {
+        // 0.12.0: with the class `Announcement::new` gives for the same text.
+        let c = generation("gateway");
+        let pem = format!("{}{}", key_block(), c.pem);
+        let err = IdentityJson::new(c.fp.clone(), pem, None, Mode::Rolling, 5, None).unwrap_err();
+        assert!(matches!(err, TlsError::Pem(_)), "{err:?}");
+    }
+
+    #[test]
+    fn reading_an_identity_refuses_a_certificate_pem_with_another_block() {
+        // 0.12.0
+        let c = generation("gateway");
+        let made = IdentityJson::new(c.fp.clone(), c.pem.clone(), None, Mode::Rolling, 5, None);
+        let mut wire = serde_json::to_value(made.unwrap()).unwrap();
+        wire["cert_pem"] = format!("{}{}", key_block(), c.pem).into();
+        let err = serde_json::from_value::<IdentityJson>(wire).unwrap_err();
+        assert!(
+            err.to_string().contains(
+                "cert_pem is not exactly one X.509 certificate: the PEM could not be parsed: the \
+                 PEM is not exactly one CERTIFICATE block with only white space before and after \
+                 it"
+            ),
             "{err}"
         );
     }

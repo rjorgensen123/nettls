@@ -274,6 +274,19 @@ def test_json_roundtrip_preserves_everything():
     assert json.loads(text)["new_fingerprint"] == k.new_fingerprint()
 
 
+def test_a_certificate_text_with_text_outside_its_block_is_a_pem_error():
+    # 0.12.0: exactly one CERTIFICATE block, with only white space around it.
+    cert, _, fp, _ = material("gateway")
+    Mode = nettls.announcer.Mode
+    IdentityJson = nettls.announcement.IdentityJson
+    with pytest.raises(
+        nettls.PemError,
+        match="is not exactly one CERTIFICATE block with only white space before and after it",
+    ) as e:
+        IdentityJson.new(f"sha256:{fp}", "marker\n" + cert, None, Mode.Rolling, 5, None)
+    assert "marker" not in str(e.value)
+
+
 def test_half_announcement_is_rejected():
     _, k0, fp0, _ = material("c0")
     _, k1, fp1, _ = material("c1")

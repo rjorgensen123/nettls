@@ -377,7 +377,7 @@
       "name": "two_certificates_in_pem",
       "field": "new_cert_pem",
       "why": "two certificates in the PEM — an announcement carries exactly one, otherwise it is unclear which one gets pinned",
-      "level": "verify",
+      "level": "parse",
       "json": {
         "v": "nettls-rotate/v2",
         "announcer": "gateway",
@@ -394,7 +394,7 @@
       "name": "empty_pem",
       "field": "new_cert_pem",
       "why": "empty PEM",
-      "level": "verify",
+      "level": "parse",
       "json": {
         "v": "nettls-rotate/v2",
         "announcer": "gateway",

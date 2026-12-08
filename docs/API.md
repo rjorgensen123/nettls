@@ -641,7 +641,8 @@ pub enum Received { Stored, Known }   // Known = idempotent re-receipt, not an e
 A `Generation` is always exactly one X.509 certificate, of any key type: `from_der`, and `from_pem`
 after reading the one CERTIFICATE block, refuse anything else, bytes left over after the
 certificate included, with `TlsError::Certificate` *(0.12.0)*. `from_pem` refuses PEM that has
-not exactly one CERTIFICATE block with `Pem`, and PEM over `MAX_CERT_PEM_LEN` with `Params`, as
+not exactly one CERTIFICATE block with `Pem`, PEM with another PEM block or with text outside the
+CERTIFICATE block with `Pem` too *(0.12.0)*, and PEM over `MAX_CERT_PEM_LEN` with `Params`, as
 `der_from_pem` does *(0.12.0)*. A `Generation` may hold any key type, but `receive` verifies an
 announcement with the ECDSA P-256 key of `current`, and of `previous` when there is one: with a key
 of another kind there, no announcement verifies, and the signature check is `ProofInvalid`, naming
@@ -752,9 +753,17 @@ pub fn read_archive(dir: &Path) -> Result<(Vec<Announcement>, usize), TlsError>;
 `der_from_pem` refuses a PEM over `MAX_CERT_PEM_LEN` (16 KiB) with `Params`, before it is parsed
 *(0.12.0)*. Every certificate PEM nettls parses for an announcement, an identity or a `Generation`
 goes through it: `fingerprint_from_pem`, `Announcement::new` and `verify`, `Generation::from_pem`
-and the reading of an `IdentityJson`. `der_from_pem` returns the bytes of the one CERTIFICATE block
-and does not read them as an X.509 certificate; PEM it cannot read, no CERTIFICATE block, or more
-than one, is `Pem`. `fingerprint_from_pem` is the SHA-256 of those bytes, 64 lowercase hex
+and the reading of an `IdentityJson`, and *(0.12.0)* `Announcement::from_json` and
+`IdentityJson::new`. A certificate PEM is exactly one PEM block labelled `CERTIFICATE` and nothing
+else: no other PEM block, and nothing outside the block but ASCII white space (space, tab, CR, LF);
+blank lines before or after the block, and CRLF line ends, are taken; the BEGIN and END lines begin
+their line, and only spaces may follow the BEGIN marker on its line *(0.12.0)*. Inside, the block
+holds base64 and white space only (space and U+0009 to U+000D); a header line, such as
+`Proc-Type:`, is `Pem` *(0.12.0)*. `der_from_pem`
+returns the bytes of the one CERTIFICATE block and does not read them as an X.509 certificate; PEM
+it cannot read, no CERTIFICATE block, or more than one, is `Pem`, and so is *(0.12.0)* a PEM with
+another PEM block or with text outside the CERTIFICATE block, in a text that repeats no part of
+the PEM. `fingerprint_from_pem` is the SHA-256 of those bytes, 64 lowercase hex
 characters without prefix, and fails with `Encode` when it cannot be encoded as hex *(0.12.0)*.
 `read_archive` gives the records in the order of the file, oldest first. A `dir` that is not there
 reads as an archive that is not there, `(empty, 0)`, where `archive` refuses it with `Io`.
@@ -817,11 +826,12 @@ component name; one outside the rule is `Params`, and is not shown *(0.12.0)*.
 fingerprint check and before the rest is checked: it is the key the next announcement is signed
 with *(0.12.0)*. `new` refuses a `new_cert_pem` that is not such a certificate by the same check,
 with the same class and text, before anything is signed *(0.12.0)*. A `new_cert_pem` without
-exactly one CERTIFICATE block is `Pem`, one whose block is not exactly one X.509 certificate is
-`Certificate`, and one whose key is not an EC key on the curve P-256, read as `p256_public_key`
-reads it, is `ProofInvalid`; the last two texts begin with `new_cert_pem in the announcement:`
-*(0.12.0)*. In `verify`, a `new_fingerprint` that is not the SHA-256 of `new_cert_pem` is
-`ProofInvalid`. `new` does not check that a fingerprint in `prev` or `curr` belongs to the key
+exactly one CERTIFICATE block is `Pem`, and so is one with another PEM block or with text outside
+the CERTIFICATE block, by the rule of `der_from_pem` *(0.12.0)*; one whose block is not exactly
+one X.509 certificate is `Certificate`, and one whose key is not an EC key on the curve P-256,
+read as `p256_public_key` reads it, is `ProofInvalid`; the last two texts begin with
+`new_cert_pem in the announcement:` *(0.12.0)*. In `verify`, a `new_fingerprint` that is not the
+SHA-256 of `new_cert_pem` is `ProofInvalid`. `new` does not check that a fingerprint in `prev` or `curr` belongs to the key
 beside it: a wrong pair makes an announcement that does not verify. A signing key `sign_p256`
 refuses is `Sign`, with krypto's reason *(0.12.0)*.
 
@@ -977,16 +987,20 @@ impl IdentityJson {
 Read `fingerprint`/`cert_pem` **from what is actually served** (the resolver), never from a
 cached startup value. `new` fails with `TlsError::Encode` when the announcement's signatures cannot
 be encoded as hex *(0.12.0)*, and with `Params` for a `cert_pem` over `MAX_CERT_PEM_LEN`
-*(0.12.0)*. It also fails with `Params`, before anything is stored, for a `fingerprint` that is not
-64 lowercase hex characters after an optional `sha256:` prefix (the test `require_fingerprint`
-makes), and for a `not_after` that is empty, longer than 64 characters, or holds a control
-character; the value is not shown *(0.12.0)*. An empty `not_after` is refused: leave it out with
-`None` instead. `new` does not compare `fingerprint` with `cert_pem`.
+*(0.12.0)*. A `cert_pem` that is not exactly one CERTIFICATE block, by the rule of `der_from_pem`,
+is `Pem`, as `Announcement::new` refuses it; `new` does not read the block as an X.509
+certificate *(0.12.0)*. It also fails with `Params`, before anything is stored, for a
+`fingerprint` that is not 64 lowercase hex characters after an optional `sha256:` prefix (the test
+`require_fingerprint` makes), and for a `not_after` that is empty, longer than 64 characters, or
+holds a control character; the value is not shown *(0.12.0)*. An empty `not_after` is refused:
+leave it out with `None` instead. `new` does not compare `fingerprint` with `cert_pem`.
 
 Reading an `IdentityJson` (serde, and `loads` in Python) requires `fingerprint`, written as
 lowercase hex with or without its `sha256:` prefix, to be the SHA-256 of the one certificate in
 `cert_pem`. A mismatch, or a `cert_pem` that is not exactly one X.509 certificate, fails the read
-*(0.12.0)*, and so does a `cert_pem` over `MAX_CERT_PEM_LEN`, before it is parsed *(0.12.0)*. A
+*(0.12.0)*, and so does a `cert_pem` with another PEM block or with text outside the CERTIFICATE
+block, by the rule of `der_from_pem` *(0.12.0)*, and a `cert_pem` over `MAX_CERT_PEM_LEN`, before
+it is parsed *(0.12.0)*. A
 `fingerprint` over 71 bytes (`sha256:` and 64 hex characters) fails the read before `cert_pem` is
 parsed, and is not shown; a shorter one that is not the certificate's is shown with its control
 characters escaped. A `not_after` fails the read by the rule `new` holds it to *(0.12.0)*. The
@@ -2008,7 +2022,9 @@ exactly the length of its form's signature: 6746 hex characters, the 3373 bytes 
 with Ed25519 signature, or in the earlier form 128, the 64 bytes of an Ed25519 signature
 *(0.12.0)*. For those three, `v` is the newest version or the earlier one, and decides the form;
 another `v` is refused naming both *(0.12.0)*.
-`Announcement::from_json` does not check that the fingerprints differ, that `new_cert_pem` is a
+`Announcement::from_json` requires `new_cert_pem` to be exactly one CERTIFICATE block, by the rule
+of `der_from_pem`, and refuses one that is not with `Pem`, the class `verify` gives for it
+*(0.12.0)*. It does not check that the fingerprints differ, that the block is an X.509
 certificate, or that `new_fingerprint` is its hash; `verify` does, and gives `Proof` for an announcement that names one
 certificate twice *(0.12.0)*. `Announcement::canonical` on such an announcement is `Params`; only
 `verify` gives it as `Proof` *(0.12.0)*.
@@ -2211,14 +2227,14 @@ pub enum TlsError {
 | Variant | When |
 |---|---|
 | `Io` | file/directory, the message reading "could not use {path}: …" *(0.12.0)*; also a file over its bound, refused before it is read *(0.12.0)*; also a file or directory of nettls' own that is a symbolic link or anything else it should not be, a file the caller points at that leads to something other than a regular file, that was replaced between being looked at and being opened, or that is missing where it must be there, a directory a write goes into that is not there (only `save_pem`, the announcer's first save, and `Announcer::prepare` for `new/`, create one), memory that could not be reserved to read a file or to build what is written to it, naming the file and the size, a path nettls cannot tell is there or not, a `key.tmp` an interrupted save cannot explain, left untouched, an archive record that would take the archive past 64 MiB, and a removal that fails, saying what is still there *(0.12.0)*; also `Announcer::prepare` while the previous key is missing and nothing is pending, for the previous-key file *(0.12.0)*; also `Announcer::new` for the previous-key file when the previous key in it has the fingerprint of the material in `dir`, or the file names another certificate than that material as current, and for a previous-key file in the other form than the password setup *(0.12.0)*; also, at a switch or at a start that finishes one, for `new/` when the certificate there is not the one that was announced, or is not valid yet or has expired by the system clock, and for `dir` when what was written does not read back as written: another certificate or previous key, or no previous-key file (a read-back that fails to load gives that load's own error) *(0.12.0)* |
-| `Pem` | the PEM could not be read; also a private key that cannot be loaded, damaged or of a kind the provider does not take *(0.12.0)* |
+| `Pem` | the PEM could not be read; also a private key that cannot be loaded, damaged or of a kind the provider does not take *(0.12.0)*; also a certificate PEM that is not exactly one CERTIFICATE block by the rule of `der_from_pem`, a `new_cert_pem` read with `Announcement::from_json` included *(0.12.0)* |
 | `KeyMismatch` | the key does not belong to the certificate, and only that *(0.12.0)*; the message gives the certificate's SHA-256 fingerprint, and both file names when the pair was read from files *(0.12.0)* |
 | `Certificate` | the certificate could not be parsed; also a leaf certificate rustls cannot read when it checks the key against it *(0.12.0)*; also, at a switch or at a start that finishes one, a certificate in `new/` whose validity dates cannot be read *(0.12.0)* |
 | `Generate` | generation failed |
 | `Rustls` | rustls rejected the config |
 | `Params` | invalid parameters the program gives in; the same check on a value read with `from_json` or `verify` is `Proof` *(0.12.0)*; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; also an announcement to verify without a current generation *(0.12.0)*; also a public key given to `Receipt::verify`, `Handled::verify` (and so to `acked` and `acked_handled`) or by an approval's key lookup of neither 1984 bytes (ML-DSA-65 with Ed25519) nor 32 bytes (Ed25519), or one krypto refuses *(0.12.0)*; also a held key given to `KeyChange::verify` of neither length, or one krypto refuses *(0.12.0)* |
 | `Fingerprint` | the fingerprint has the wrong shape |
-| `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json`, an announcement `verify` finds naming one certificate twice, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a `pending-rotation.json` that cannot be parsed, not UTF-8 included, with the file's path in the text, in fixed words *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both, or whose `fingerprint`, `current` or `pkcs8` cannot be used, with the file's path in the text *(0.12.0)* |
+| `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json` (a `new_cert_pem` that is not exactly one CERTIFICATE block is `Pem`), an announcement `verify` finds naming one certificate twice, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a `pending-rotation.json` that cannot be parsed, not UTF-8 included, with the file's path in the text, in fixed words *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both, or whose `fingerprint`, `current` or `pkcs8` cannot be used, with the file's path in the text *(0.12.0)* |
 | `ProofInvalid` | read but does not hold; also a message whose form does not fit the kind of the key held for its sender, and a key change not from the key held or whose new key or signatures do not hold *(0.12.0)*; also a sealed value, the blob in a locked file or *(0.12.0)* the envelope, that starts with krypto's magic but was cut short, or altered so that it no longer authenticates; an envelope that names another KEM than the key's, or is longer than krypto allows, is `Envelope` |
 | `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous), or an approval signed with a key not in the registry |
 | `Sign` | signing failed, with krypto's reason; also a hybrid private key given to `Receipt::new`, `Handled::new` or `Approval::new` that is not 64 bytes, with krypto's text, which gives both lengths *(0.12.0)*; also a private key given to a `new_with` or to `KeyChange::new` that is not of the length its kind takes, with krypto's text *(0.12.0)*; also `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is not a usable ECDSA P-256 key *(0.12.0)* |

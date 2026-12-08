@@ -107,11 +107,14 @@ def _m(base: dict, field: str, value, why: str, name: str, level: str = "parse")
     `level` says **where** the entry must be stopped, and the two differ:
 
     - ``parse``  — `from_json` must reject. Covers everything that goes into
-                   the canonical string: names, fingerprints, hex, version.
+                   the canonical string: names, fingerprints, hex, version;
+                   and a `new_cert_pem` that is not exactly one CERTIFICATE
+                   block (0.12.0).
     - ``verify`` — `from_json` may accept, but verification **must** reject.
-                      Covers `new_cert_pem`, which is not part of the signed
-                      string: only the fingerprint is. A broken PEM is caught
-                   where the fingerprint is recomputed and does not match.
+                      Covers the rest of `new_cert_pem`, which is not part of
+                      the signed string: only the fingerprint is. A block that
+                   is not the certificate is caught where the fingerprint is
+                   recomputed and does not match.
 
     The distinction is not pedantry. Demanding rejection at the wrong level
     would either force validation where it does not belong, or — worse — let
@@ -219,13 +222,8 @@ def announcement_errors(base: dict) -> list[dict]:
             "the other way",
             "half_announcement_missing_prev_fp",
         ),
-        # --- level `verify` -------------------------------------------------- #
-        # `new_cert_pem` is NOT part of the signed string — only the
-        # fingerprint is. That is why these get through `from_json` in
-        # both test suites, and must be stopped where the fingerprint is
-        # recomputed from the PEM. That is the right place: a receiver that
-        # stored a broken PEM would be left without a usable `next` at the
-        # rotation.
+        # `from_json` requires `new_cert_pem` to be exactly one CERTIFICATE
+        # block (0.12.0).
         _m(
             base,
             "new_cert_pem",
@@ -233,9 +231,15 @@ def announcement_errors(base: dict) -> list[dict]:
             "two certificates in the PEM — an announcement carries exactly one, "
             "otherwise it is unclear which one gets pinned",
             "two_certificates_in_pem",
-            level="verify",
         ),
-        _m(base, "new_cert_pem", "", "empty PEM", "empty_pem", level="verify"),
+        _m(base, "new_cert_pem", "", "empty PEM", "empty_pem"),
+        # --- level `verify` -------------------------------------------------- #
+        # `new_cert_pem` is NOT part of the signed string — only the
+        # fingerprint is. That is why these get through `from_json` in
+        # both test suites, and must be stopped where the fingerprint is
+        # recomputed from the PEM. That is the right place: a receiver that
+        # stored a broken PEM would be left without a usable `next` at the
+        # rotation.
         _m(
             base,
             "new_cert_pem",

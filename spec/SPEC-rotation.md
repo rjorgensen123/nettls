@@ -166,7 +166,7 @@ carries nothing either way.
 |---|---|
 | An announcement from another announcer than expected, with a fingerprint that does not match its certificate, with a signature that does not hold, or with one signature where the receiver holds a previous certificate | refused as a proof that does not hold |
 | An announcement made for another current certificate than the one the receiver holds, or, where the receiver holds a previous certificate, for another previous one | refused as a break in the chain |
-| A new certificate whose key is not ECDSA P-256 | refused as a proof that does not hold; a new certificate that cannot be read as one certificate is refused for that, as an encoding or a certificate fault. The one who rotates refuses the same certificate in the same words before it signs the announcement |
+| A new certificate whose key is not ECDSA P-256 | refused as a proof that does not hold; a new certificate whose text is not exactly one certificate block, with nothing but white space around it, or that cannot be read as one certificate, is refused for that, as an encoding or a certificate fault. The one who rotates refuses the same certificate in the same words before it signs the announcement |
 | A message in a version nettls does not know, or a signature or a key whose length fits no kind | refused before any signature is verified |
 | A message whose form does not fit the kind of key held for its sender: the earlier form against a hybrid key, or the newest against an Ed25519 key | refused as a proof that does not hold, before any signature is verified |
 | A switch to anything but what was announced | refused; nothing is moved |
