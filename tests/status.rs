@@ -413,7 +413,7 @@ fn the_report_takes_1024_names_waited_for_and_refuses_1025() {
 }
 
 #[test]
-fn a_peer_name_is_1_to_64_characters_without_control_characters() {
+fn a_peer_name_follows_the_free_text_rule() {
     // 0.12.0: the free-text rule, not the component-name rule; a name outside
     // it is not repeated.
     let peer = |name: &str| vec![PeerReport::unreachable(name, "aa".repeat(32))];
@@ -426,7 +426,8 @@ fn a_peer_name_is_1_to_64_characters_without_control_characters() {
         ("ø".repeat(65), "peer 0: name: too long (max 64 characters)"),
         (
             "gate\nway".to_string(),
-            "peer 0: name: contains a control character (U+000A)",
+            "peer 0: name: holds a character that is not a Latin letter, an ASCII digit, the \
+             space or printable ASCII punctuation",
         ),
     ] {
         refused(None, peer(name.as_str()), text, Some(name.as_str()));

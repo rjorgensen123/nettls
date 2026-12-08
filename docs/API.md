@@ -1079,8 +1079,8 @@ pub fn mode1_params(common_name: impl Into<String>, sans: impl IntoIterator<Item
 pub fn mode1_should_warn(now: i64, expires: i64) -> bool;                          // at 30 days left
 ```
 
-`ModeCheck::message` shows `peer` as `Status::message` shows a name: as it is when it is 1 to 64
-characters without control characters, by its length otherwise *(0.12.0)*.
+`ModeCheck::message` shows `peer` as `Status::message` shows a name: as it is when it is a
+free-text name of 1 to 64 characters, by its length otherwise *(0.12.0)*.
 
 ### `Schedule` — the state machine (pure logic, no I/O)
 
@@ -1196,10 +1196,10 @@ previous-key file back, or start it over with an empty directory and a new ancho
 certificate expires, followed by the countdown.
 
 `message` keeps its form whatever it is given *(0.12.0)*. `own_name` and each name in
-`waiting_for` are shown as they are when they are 1 to 64 characters without control characters,
-the rule `Report::collect` holds a peer's name to; any other name, the empty one included, is shown
-by its length, as `(a name of N bytes, not shown)`, so a long or malformed name is not repeated. A
-`waiting_for` of more than 1024 names is shown by its count, as
+`waiting_for` are shown as they are when they are free-text names of 1 to 64 characters, by
+`require_name`, the rule `Report::collect` holds a peer's name to; any other name, the empty one
+included, is shown by its length, as `(a name of N bytes, not shown)`, so a long or malformed name
+is not repeated. A `waiting_for` of more than 1024 names is shown by its count, as
 `N peers, more than the 1024 a schedule holds, not named`. `ModeCheck::message`,
 `ClockDrift::message` and `Deviation::message` show their `peer` the same way.
 
@@ -1620,9 +1620,9 @@ so the check is where they are used: the `PeerReport` constructors store what th
 `collect` refuses with `Params`:
 
 - more than 1024 peers, or more than 1024 names in the `waiting_for` of `announcer_status`;
-- a peer's `name` that is empty, over 64 characters or holds a control character, by
-  `require_name`. It is the program's own label for a peer, so the component-name rule does not
-  apply: a peer that is only pinned may be named otherwise;
+- a peer's `name` that is not a free-text name of 1 to 64 characters, by `require_name`. It is
+  the program's own label for a peer, so the component-name rule does not apply: a peer that is
+  only pinned may be named otherwise;
 - a `current_fingerprint`, or a `next_fingerprint` that is there, that is not 64 lowercase hex
   characters, by `require_fingerprint`;
 - a name in `waiting_for` that is not a component name, by `require_component_name`.
@@ -1763,7 +1763,7 @@ pub fn keychange_v1(owner_kind: &str, owner: &str, old_key_sha256: &str, new_key
 
 pub fn require_fingerprint(v: &str, field: &str) -> Result<(), TlsError>;
 pub fn require_component_name(v: &str, field: &str) -> Result<(), TlsError>;   // strict: [a-z0-9-]{1,32}
-pub fn require_name(v: &str, field: &str, max: usize) -> Result<(), TlsError>; // usernames: looser, no control chars
+pub fn require_name(v: &str, field: &str, max: usize) -> Result<(), TlsError>; // free text: the rule in the table below
 ```
 
 > Use these if you verify outside the crate. Building the string yourself is a fine way to get a
@@ -1773,7 +1773,17 @@ pub fn require_name(v: &str, field: &str, max: usize) -> Result<(), TlsError>; /
 |---|---|
 | component name, `require_component_name`: `[a-z0-9-]{1,32}` | `peer` (`approve_v2`, `approve_v1`), `announcer`, `acker`, `a`, `b`, `component` (`algsupport_v1`), `owner` of a key change whose `owner_kind` is `component` *(0.12.0)* |
 | fingerprint, `require_fingerprint`: exactly 64 lowercase hex characters, no prefix | `fingerprint`, `prev_fp` (when given), `curr_fp`, `new_fp`, `sealed_a_sha256`, `sealed_b_sha256`, `old_key_sha256`, `new_key_sha256` *(0.12.0)* |
-| name, `require_name`: not empty, at most `max` characters (characters, not bytes), no control characters; more than `4 * max` bytes is refused as too long before the characters are counted, with the same text *(0.12.0)* | `approved_by` and an approval's `key_id`, both with `max` 64; `owner` of a key change whose `owner_kind` is `key-id`, with `max` 64 *(0.12.0)* |
+| free-text name, `require_name`: 1 to `max` characters (characters, not bytes); each character is a Latin letter with case (`A`–`Z`, `a`–`z`, U+00C0 to U+024F and U+1E00 to U+1EFF, which leaves out the signs U+00D7 and U+00F7 and the five letters without case, U+01BB and U+01C0 to U+01C3), an ASCII digit, the space U+0020 or printable ASCII punctuation (U+0021 to U+007E); no space first or last *(0.12.0)*; more than `4 * max` bytes is refused as too long before the characters are counted, with the same text *(0.12.0)* | `approved_by` and an approval's `key_id`, both with `max` 64; `owner` of a key change whose `owner_kind` is `key-id`, with `max` 64 *(0.12.0)* |
+
+The free-text rule lists what is allowed as ranges of code points, so it is the same with every
+toolchain. Everything else is refused: letters and digits of other scripts, combining marks,
+control characters, characters that turn the writing direction, zero-width characters, the line
+and paragraph separators, every other space, and private-use and unassigned code points
+*(0.12.0)*. A user meets it in three cases: typographic quotation marks and dashes are not taken,
+as they are not ASCII; a letter written as a base letter followed by a separate accent mark is not
+taken, while the same letter as one character is (`é` as U+00E9); and letters of other scripts
+than the Latin are not taken. A refusal says which part of the rule was broken and does not repeat
+the name or the character.
 
 `rotate_v2` also refuses `prev_fp`, `curr_fp` and `new_fp` that are not all different, and
 `algsupport_v1` an empty token list. `keychange_v1` refuses an `owner_kind` that is not `component`

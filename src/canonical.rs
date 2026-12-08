@@ -113,10 +113,22 @@ pub fn require_component_name(v: &str, field: &str) -> Result<(), TlsError> {
     Ok(())
 }
 
-/// A name field that goes into a signed string.
+/// A free-text name: an approval's `approved_by` and `key_id`, a key change's
+/// `owner` of the kind `key-id`, and a peer's name in a status report and in
+/// the operator messages.
 ///
-/// Refuses empty, too long, and anything that could break the line structure
-/// — `\n`, `\r` and other control characters.
+/// The rule lists what is allowed, as ranges of code points, so a character
+/// nobody thought of is refused *(0.12.0)*: 1 to `max` characters, counted
+/// as characters, not bytes; each character is a Latin letter with case
+/// (`A`–`Z`, `a`–`z`, U+00C0 to U+024F and U+1E00 to U+1EFF, which leaves out
+/// the signs U+00D7 and U+00F7 and the five letters without case, U+01BB and
+/// U+01C0 to U+01C3), an ASCII digit, the space U+0020 or printable ASCII
+/// punctuation (U+0021 to U+007E); no space first or last. Everything else
+/// is refused: letters and digits of other scripts, combining marks, control
+/// characters, characters that turn the writing direction, zero-width
+/// characters, the line and paragraph separators and every other space. A
+/// refusal is [`TlsError::Params`], and its text says which part of the rule
+/// was broken without repeating the name or the character.
 ///
 /// More than `4 * max` bytes cannot be `max` characters, so such a value is
 /// refused as too long before its characters are counted *(0.12.0)*.
@@ -134,13 +146,40 @@ pub fn require_name(v: &str, field: &str, max: usize) -> Result<(), TlsError> {
             "{field}: too long (max {max} characters)"
         )));
     }
-    if let Some(c) = v.chars().find(|c| c.is_control()) {
+    if !v.chars().all(is_name_char) {
         return Err(TlsError::Params(format!(
-            "{field}: contains a control character (U+{:04X}) that would break the line structure",
-            c as u32
+            "{field}: holds a character that is not a Latin letter, an ASCII digit, the space or \
+             printable ASCII punctuation"
         )));
     }
+    if v.starts_with(' ') {
+        return Err(TlsError::Params(format!("{field}: begins with a space")));
+    }
+    if v.ends_with(' ') {
+        return Err(TlsError::Params(format!("{field}: ends with a space")));
+    }
     Ok(())
+}
+
+/// A character [`require_name`] takes *(0.12.0)*. The ranges are written out,
+/// so the rule does not follow the Unicode tables of the toolchain.
+fn is_name_char(c: char) -> bool {
+    matches!(
+        c,
+        // The space, then printable ASCII: punctuation, symbols, the ASCII
+        // digits and the ASCII letters.
+        ' ' | '!'..='~'
+        // The Latin-1 letters, without the signs U+00D7 and U+00F7, then
+        // Latin Extended-A and Latin Extended-B, without the five letters
+        // without case, U+01BB and U+01C0 to U+01C3.
+        | '\u{C0}'..='\u{D6}'
+        | '\u{D8}'..='\u{F6}'
+        | '\u{F8}'..='\u{1BA}'
+        | '\u{1BC}'..='\u{1BF}'
+        | '\u{1C4}'..='\u{24F}'
+        // Latin Extended Additional.
+        | '\u{1E00}'..='\u{1EFF}'
+    )
 }
 
 /// The longest version field `v` a message read from JSON may carry, in bytes
@@ -651,6 +690,113 @@ mod tests {
     fn empty_name_is_rejected() {
         assert!(approve_v2("", FP_A, "operator", 1).is_err());
         assert!(approve_v2("gateway", FP_A, "", 1).is_err());
+    }
+
+    #[test]
+    fn a_free_text_name_holds_only_what_the_rule_lists() {
+        let punctuation: Vec<String> = ('!'..='~')
+            .filter(|c| !c.is_ascii_alphanumeric())
+            .map(|c| format!("a{c}b"))
+            .collect();
+        assert_eq!(punctuation.len(), 32);
+        let at_bound = "ø".repeat(64);
+        let taken = [
+            "Ola Nordmann",
+            "\u{e6}\u{f8}\u{e5}\u{c6}\u{d8}\u{c5}",
+            "Jos\u{e9}",
+            "Pe\u{f1}a",
+            "M\u{fc}ller",
+            "Stra\u{df}e",
+            "\u{141}ukasz",
+            "Erd\u{151}s",
+            "\u{218}tefan",
+            "Nguy\u{1ec5}n",
+            "operator 0123456789",
+            at_bound.as_str(),
+            "\u{c0}",
+            "\u{d6}",
+            "\u{d8}",
+            "\u{f6}",
+            "\u{f8}",
+            "\u{1ba}",
+            "\u{1bc}",
+            "\u{1bf}",
+            "\u{1c4}",
+            "\u{24f}",
+            "\u{1e00}",
+            "\u{1eff}",
+            "!",
+            "~",
+        ];
+        for name in taken
+            .iter()
+            .copied()
+            .chain(punctuation.iter().map(String::as_str))
+        {
+            require_name(name, "approved_by", 64)
+                .unwrap_or_else(|e| panic!("{name:?} should be taken: {e}"));
+        }
+
+        let character = "approved_by: holds a character that is not a Latin letter, an ASCII digit, \
+                         the space or printable ASCII punctuation";
+        let too_long = "ø".repeat(65);
+        let refused = [
+            ("\u{395}\u{3bb}\u{3ad}\u{3bd}\u{3b7}", character),
+            ("\u{418}\u{432}\u{430}\u{43d}", character),
+            ("\u{645}", character),
+            ("\u{5d0}", character),
+            ("\u{674e}", character),
+            ("\u{d55c}", character),
+            ("\u{930}", character),
+            ("op\u{3164}erator", character),
+            ("op\u{115f}erator", character),
+            ("operator \u{1d7ce}", character),
+            ("operator \u{663}", character),
+            ("2\u{d7}3", character),
+            ("6\u{f7}3", character),
+            ("\u{1bb}", character),
+            ("a\u{1c0}b", character),
+            ("a\u{1c1}b", character),
+            ("a\u{1c2}b", character),
+            ("operator\u{1c3}", character),
+            ("\u{1f}", character),
+            ("\u{7f}", character),
+            ("\u{bf}", character),
+            ("\u{250}", character),
+            ("\u{1dff}", character),
+            ("\u{1f00}", character),
+            ("a\u{345}", character),
+            ("op\u{202e}erator", character),
+            ("op\u{200b}erator", character),
+            ("op\u{2028}erator", character),
+            ("op\u{2029}erator", character),
+            ("Ola\u{a0}Nordmann", character),
+            ("Ola\tNordmann", character),
+            ("Jose\u{301}", character),
+            ("op\u{e000}erator", character),
+            (" operator", "approved_by: begins with a space"),
+            ("operator ", "approved_by: ends with a space"),
+            ("   ", "approved_by: begins with a space"),
+            (
+                too_long.as_str(),
+                "approved_by: too long (max 64 characters)",
+            ),
+            ("", "approved_by: cannot be empty"),
+        ];
+        for (name, text) in refused {
+            let e = require_name(name, "approved_by", 64).unwrap_err();
+            assert!(matches!(e, TlsError::Params(_)), "{name:?}: {e:?}");
+            let shown = e.to_string();
+            assert!(shown.contains(text), "{name:?}: {shown}");
+            assert!(
+                shown.chars().all(|c| c == ' ' || c.is_ascii_graphic()),
+                "{name:?}: {shown}"
+            );
+            assert!(
+                name.is_empty() || !shown.contains(name),
+                "{name:?}: {shown}"
+            );
+        }
     }
 
     #[test]

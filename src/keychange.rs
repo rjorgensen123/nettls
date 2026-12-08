@@ -455,6 +455,29 @@ mod tests {
     }
 
     #[test]
+    fn a_key_change_by_key_id_read_with_an_owner_outside_the_free_text_rule_is_proof() {
+        let k = KeyChange::new(
+            KeyOwner::KeyId,
+            "op:alice",
+            100,
+            &hybrid_key(4),
+            SignatureKind::MlDsa65Ed25519,
+            &hybrid_key(5),
+        )
+        .unwrap();
+        let mut j = k.to_json().unwrap();
+        j.owner = "op:al\u{202e}ice".into();
+        let err = KeyChange::from_json(&j).unwrap_err();
+        assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
+        let text = err.to_string();
+        assert!(
+            text.contains("owner: holds a character that is not a Latin letter"),
+            "{text}"
+        );
+        assert!(!text.contains("op:al"), "{text}");
+    }
+
+    #[test]
     fn a_key_change_not_from_the_held_key_is_refused() {
         let other = ed25519_public(&SecretBuf::from_vec(vec![9u8; 32]).unwrap()).unwrap();
         let k = change(&ed25519_seed(), SignatureKind::Ed25519, &hybrid_key(5));

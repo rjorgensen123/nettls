@@ -86,9 +86,13 @@ ever read.
 
 **A call that only makes a message keeps its form** *(0.12.0)*: the `message` calls of `Status`,
 `ModeCheck`, `ClockDrift` and `Deviation` show a value outside its rule by its length instead of
-repeating it (a name by the rule `Report::collect` holds a peer's name to, 1 to 64 characters
-without control characters), a waiting list over 1024 names by its count, and a detail of
-`InvalidSignature` over 1024 characters cut, saying so; an empty detail reads `(no detail)`.
+repeating it, a waiting list over 1024 names by its count, and a detail of `InvalidSignature` over
+1024 characters cut, saying so; an empty detail reads `(no detail)`. A name is shown when it
+follows the free-text rule `Report::collect` holds a peer's name to: 1 to 64 characters, each a
+Latin letter with case (`A`–`Z`, `a`–`z`, U+00C0 to U+024F and U+1E00 to U+1EFF, which leaves out
+the signs U+00D7 and U+00F7 and the five letters without case, U+01BB and U+01C0 to U+01C3), an
+ASCII digit, the space U+0020 or printable ASCII punctuation (U+0021 to U+007E), with no space
+first or last.
 
 Not every existing input has a bound. Among those without one: the list
 `Schedule::restore_announced` takes, which is walked without a bound but keeps only names that are

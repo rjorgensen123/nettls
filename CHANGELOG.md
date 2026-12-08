@@ -661,6 +661,17 @@ count: after the transport ended in the handshake, after a reported end without
 connection and is refused during a handshake. After the handshake `write` still
 does not read the incoming data.
 
+### ⚠ Changed — a free-text name holds Latin letters, ASCII digits, spaces and ASCII punctuation *(2026-12-08)*
+
+`approved_by` and `key_id` in an approval, the owner of a key change given by key id,
+and a peer's name in the status report hold 1 to 64 characters: Latin letters with
+case (`A`–`Z`, `a`–`z`, U+00C0–U+024F and U+1E00–U+1EFF, which leaves out the signs
+U+00D7 and U+00F7 and the five letters without case, U+01BB and U+01C0–U+01C3), ASCII
+digits, the space (not first or last) and printable ASCII punctuation. Everything else
+is refused, among it characters that turn the writing direction, characters without
+width and letters of other scripts. An approval or a key change already signed with
+such a name is refused when it is read.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

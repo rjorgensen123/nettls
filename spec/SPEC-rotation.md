@@ -56,11 +56,15 @@ fails, it is started again: a new generation 0 with a new approval.
 
 Every signed message has a canonical form: UTF-8 lines with a line feed between them and none
 after the last, the first line being the message's version. The names of peers, announcers and
-ackers are lowercase letters, digits and hyphens, 1 to 32 characters; the approver's name in an
-approval is free text of 1 to 64 characters without control characters. A fingerprint is the
-SHA-256 of the certificate, 64 lowercase hex characters. A time field is carried and signed.
-Nothing is accepted or refused on it: nettls holds a peer's time against the program's clock
-only to warn about drift.
+ackers are lowercase letters, digits and hyphens, 1 to 32 characters. The approver's name and
+the key id of an approval, and the owner of a key change given by key id, are free text: 1 to 64
+characters; each character is a Latin letter with case (`A`–`Z`, `a`–`z`, U+00C0 to U+024F and
+U+1E00 to U+1EFF, which leaves out the signs U+00D7 and U+00F7 and the five letters without
+case, U+01BB and U+01C0 to U+01C3), an ASCII digit, the space U+0020 or printable ASCII
+punctuation (U+0021 to U+007E); no space first or last. Anything else is refused, when such a
+message is made and when it is read. A fingerprint is the SHA-256 of the certificate, 64
+lowercase hex characters. A time field is carried and signed. Nothing is accepted or refused on
+it: nettls holds a peer's time against the program's clock only to warn about drift.
 
 | Message | First line | Signed lines after it | Signed with | What a verification that holds proves |
 |---|---|---|---|---|

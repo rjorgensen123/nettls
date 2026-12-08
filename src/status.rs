@@ -82,8 +82,9 @@ pub enum PeerState {
 /// One peer's row in the detailed view (admin).
 #[derive(Debug, Clone, Serialize)]
 pub struct PeerReport {
-    /// The consumer's name for the peer: 1 to 64 characters without control
-    /// characters, as [`Report::collect`] requires *(0.12.0)*.
+    /// The consumer's name for the peer: a free-text name of 1 to 64
+    /// characters, by [`canonical::require_name`](crate::canonical::require_name),
+    /// as [`Report::collect`] requires *(0.12.0)*.
     pub name: String,
     /// Derived or consumer-set state.
     pub state: PeerState,
@@ -315,8 +316,8 @@ impl Report {
     ///
     /// Before anything is built, what the report is made from is checked
     /// *(0.12.0)*: at most 1024 peers and at most 1024 names in the
-    /// `waiting_for` of `announcer_status`; each peer's `name` 1 to 64
-    /// characters without control characters, by
+    /// `waiting_for` of `announcer_status`; each peer's `name` a free-text
+    /// name of 1 to 64 characters, by
     /// [`canonical::require_name`](crate::canonical::require_name); each
     /// `current_fingerprint`, and each `next_fingerprint` that is there, 64
     /// lowercase hex characters, by

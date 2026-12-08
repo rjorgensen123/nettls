@@ -225,6 +225,9 @@ if approval.fingerprint() != generation.fingerprint():
 trust = Trust.from_approval(generation)
 ```
 
+`approved_by` and `key_id` follow the free-text rule given under
+[The status report](#the-status-report) *(0.12.0)*.
+
 ## Mode 2: rotation — [Usage: step 5](Usage.md#step-5--if-you-chose-mode-2)
 
 **The side that trusts** keeps a `Trust` per peer. Its client config accepts `current` and `next`,
@@ -449,10 +452,15 @@ so changing `report.peers` or the waiting list afterwards cannot put a name into
 headline comes through as it stands *(0.12.0)*.
 
 `Report.collect` raises `ParamsError` for more than 1024 peers or names waited for, a peer's name
-that is empty, over 64 characters or holds a control character, a fingerprint that is not 64
-lowercase hex characters, or a name waited for that is not a component name *(0.12.0)*. A
-`PeerReport` attribute you set yourself is checked there too, as in Rust; the error does not repeat
-the value.
+outside the free-text rule below, a fingerprint that is not 64 lowercase hex characters, or a name
+waited for that is not a component name *(0.12.0)*. A `PeerReport` attribute you set yourself is
+checked there too, as in Rust; the error does not repeat the value.
+
+The free-text rule holds for a peer's name in the report and for an approval's `approved_by` and
+`key_id` *(0.12.0)*: 1 to 64 characters; each character is a Latin letter with case (`A`–`Z`,
+`a`–`z`, U+00C0 to U+024F and U+1E00 to U+1EFF, which leaves out the signs U+00D7 and U+00F7 and
+the five letters without case, U+01BB and U+01C0 to U+01C3), an ASCII digit, the space U+0020 or
+printable ASCII punctuation (U+0021 to U+007E); no space first or last.
 
 With an announcer, give `announcer.status(now, expires)` in place of `None`, where `expires` is the
 `not_after` of the running certificate, `material.not_after()`. Its `seconds_until_stop` comes into

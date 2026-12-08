@@ -1785,8 +1785,9 @@ impl Status {
     /// *(0.12.0)*.
     ///
     /// `own_name` and the names in `waiting_for` are shown as they are when
-    /// they are 1 to 64 characters without control characters; any other is
-    /// shown by its length, as `(a name of N bytes, not shown)`. A
+    /// they are free-text names of 1 to 64 characters, by
+    /// [`canonical::require_name`](crate::canonical::require_name); any other
+    /// is shown by its length, as `(a name of N bytes, not shown)`. A
     /// `waiting_for` of more than 1024 names is shown by its count and names
     /// no one *(0.12.0)*.
     pub fn message(&self, own_name: &str) -> Option<String> {
@@ -1814,8 +1815,8 @@ impl Status {
     }
 }
 
-/// A name as an operator message shows it: as it is when it is 1 to 64
-/// characters without control characters, by
+/// A name as an operator message shows it: as it is when it is a free-text
+/// name of 1 to 64 characters, by
 /// [`canonical::require_name`](crate::canonical::require_name), the rule
 /// [`Report::collect`](crate::status::Report::collect) holds a peer's name
 /// to; by its length otherwise, so a long or malformed name is not repeated
@@ -2182,9 +2183,10 @@ pub fn check_mode(ours: Mode, theirs: Mode) -> ModeCheck {
 impl ModeCheck {
     /// The message the operator gets on disagreement. Names **both** sides.
     ///
-    /// `peer` is shown as it is when it is 1 to 64 characters without control
-    /// characters, and by its length otherwise, as
-    /// `(a name of N bytes, not shown)` *(0.12.0)*.
+    /// `peer` is shown as it is when it is a free-text name of 1 to 64
+    /// characters, by [`canonical::require_name`](crate::canonical::require_name),
+    /// and by its length otherwise, as `(a name of N bytes, not shown)`
+    /// *(0.12.0)*.
     pub fn message(&self, peer: &str) -> Option<String> {
         match self {
             ModeCheck::Agree(_) => None,
@@ -3413,9 +3415,10 @@ impl ClockDrift {
     /// `i64::MAX` and "seconds or less" after `i64::MIN`, which is true whether
     /// the value is exact or not.
     ///
-    /// `peer` is shown as it is when it is 1 to 64 characters without control
-    /// characters, and by its length otherwise, as
-    /// `(a name of N bytes, not shown)` *(0.12.0)*.
+    /// `peer` is shown as it is when it is a free-text name of 1 to 64
+    /// characters, by [`canonical::require_name`](crate::canonical::require_name),
+    /// and by its length otherwise, as `(a name of N bytes, not shown)`
+    /// *(0.12.0)*.
     pub fn message(&self, peer: &str) -> Option<String> {
         let s = self.last?;
         if s.saturating_abs() <= DRIFT_WARNING_S {
@@ -4008,7 +4011,8 @@ impl Deviation {
     /// that is a fingerprint, 64 lowercase hex characters, is shown by its
     /// first 16 characters and `…`; anything else by its length, as
     /// `(a value of N bytes, not a fingerprint)` *(0.12.0)*. `peer` is shown as
-    /// it is when it is 1 to 64 characters without control characters, and as
+    /// it is when it is a free-text name of 1 to 64 characters, by
+    /// [`canonical::require_name`](crate::canonical::require_name), and as
     /// `(a name of N bytes, not shown)` otherwise *(0.12.0)*.
     ///
     /// The detail of `InvalidSignature` is shown up to 1024 characters. A

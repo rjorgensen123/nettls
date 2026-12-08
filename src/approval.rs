@@ -433,6 +433,63 @@ mod tests {
     }
 
     #[test]
+    fn an_approval_signed_with_a_name_outside_the_rule_is_refused_when_read() {
+        // The signature covers the refused name, and reading refuses it all
+        // the same.
+        let refused = "op\u{202e}erator";
+        let mut j = Approval::new("gateway", FP, "operator", 100, "portal", &signing_key())
+            .unwrap()
+            .to_json()
+            .unwrap();
+        let message = [canonical::APPROVE_V2, "gateway", FP, refused, "100"]
+            .join("\n")
+            .into_bytes();
+        let sig = sign_with(
+            SignatureKind::MlDsa65Ed25519,
+            &signing_key(),
+            canonical::APPROVE_V2,
+            &message,
+        )
+        .unwrap();
+        j.approved_by = refused.into();
+        j.sig = to_hex("the signature", &sig).unwrap();
+        let public = krypto::sign::mldsa65_ed25519_public(&signing_key()).unwrap();
+        let carried = crate::signature::from_hex(&j.sig).unwrap();
+        krypto::sign::mldsa65_ed25519_verify(
+            &public,
+            canonical::APPROVE_V2.as_bytes(),
+            &message,
+            &carried,
+        )
+        .expect("the signature the document carries holds over the refused name");
+        let err = Approval::from_json(&j).unwrap_err();
+        assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
+        let text = err.to_string();
+        assert!(
+            text.contains("approved_by: holds a character that is not a Latin letter"),
+            "{text}"
+        );
+        assert!(!text.contains(refused), "{text}");
+    }
+
+    #[test]
+    fn an_approval_read_with_a_key_id_outside_the_rule_is_proof() {
+        let mut j = Approval::new("gateway", FP, "operator", 100, "portal", &signing_key())
+            .unwrap()
+            .to_json()
+            .unwrap();
+        j.key_id = "op:b\u{f7}b".into();
+        let err = Approval::from_json(&j).unwrap_err();
+        assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
+        let text = err.to_string();
+        assert!(
+            text.contains("key_id: holds a character that is not a Latin letter"),
+            "{text}"
+        );
+        assert!(!text.contains("op:b"), "{text}");
+    }
+
+    #[test]
     fn changed_fingerprint_breaks_signature() {
         let g = Approval::new("gateway", FP, "operator", 100, "portal", &signing_key()).unwrap();
         let mut j = g.to_json().unwrap();
