@@ -9,10 +9,12 @@ failures into the `ssl` exceptions those libraries handle.
 
 from __future__ import annotations
 
+import operator
 import socket
 import ssl
 import threading
 
+from . import LockPoisonedError
 from .aegis import CODEPOINT as _AEGIS_CODEPOINT
 from .stream import (
     MAX_READ,
@@ -80,6 +82,16 @@ def _ssl_error(exc: OSError) -> ssl.SSLError:
     return ssl.SSLError(ssl.SSL_ERROR_SSL, message)
 
 
+def _bare(exc: Exception) -> Exception:
+    """A new exception with the class, arguments and times of `exc`, and no traceback,
+    cause or context, so that keeping it keeps no frame alive (0.12.0)."""
+    bare = type(exc)(*exc.args)
+    for name in ("now", "not_after", "not_before"):
+        if hasattr(exc, name):
+            setattr(bare, name, getattr(exc, name))
+    return bare
+
+
 def _want_read(message: str) -> ssl.SSLWantReadError:
     return ssl.SSLWantReadError(ssl.SSL_ERROR_WANT_READ, message)
 
@@ -134,8 +146,11 @@ class _Connected:
 
 class _SSLObject(_Connected):
     """What `wrap_bio` returns: the `ssl.SSLObject` methods asyncio and anyio
-    use, over two memory BIOs. Every call writes the connection's output to
-    `outgoing`, alerts included."""
+    use, over two memory BIOs. The calls that move the connection on
+    (`do_handshake`, `read`, `unwrap`, and `write` with data or during the
+    handshake) write its output to `outgoing`, alerts included. `pending`, and
+    `write(b"")` after the handshake, write it only when they raise a failure;
+    otherwise they leave it for one of those calls."""
 
     def __init__(self, context, conn, incoming, outgoing, server_side, server_hostname):
         self.context = context
@@ -147,6 +162,16 @@ class _SSLObject(_Connected):
         self._incoming = incoming
         self._outgoing = outgoing
         self._ended = False
+        # The first failure the connection raised that is final for it, also one it does
+        # not keep itself, made bare by `_bare`; `do_handshake`, `write` and `unwrap` raise it
+        # again, and `read` and `pending` once the plaintext from before it is out (0.12.0).
+        self._failure: Exception | None = None
+        # The message for a transport that ended without close_notify after the
+        # handshake; `write`, `do_handshake` and `unwrap` raise it from then on (0.12.0).
+        self._end_without_close_notify: str | None = None
+        # `unwrap` has been called after the handshake, so `write` takes nothing more; the
+        # connection queued close_notify then, unless it had sent a fatal alert (0.12.0).
+        self._shut_down = False
 
     def _flush(self) -> None:
         data = self._conn.take_outgoing()
@@ -156,22 +181,61 @@ class _SSLObject(_Connected):
     def _call(self, method, *args):
         try:
             return method(*args)
+        except LockPoisonedError as exc:
+            self._remember(exc)
+            raise
         except OSError as exc:
+            self._remember(exc)
             self._flush()
             raise _ssl_error(exc) from exc
 
+    def _remember(self, exc: Exception) -> None:
+        # Only failures final for the connection come here. After the handshake a
+        # `ConnectionResetError` is the end without close_notify, which `read` reports
+        # again by itself and `pending` does not report.
+        if isinstance(exc, ConnectionResetError) and not self._conn.is_handshaking():
+            self._end_without_close_notify = str(exc)
+        elif self._failure is None:
+            self._failure = _bare(exc)
+
+    def _raise_remembered_failure(self) -> None:
+        if self._failure is None:
+            return
+        failure = _bare(self._failure)
+        if isinstance(failure, OSError):
+            raise _ssl_error(failure) from failure
+        raise failure
+
     def _pump(self) -> None:
         if self._incoming.pending:
-            self._call(self._conn.receive, self._incoming.read())
+            data = self._incoming.read()
+            try:
+                self._call(self._conn.receive, data)
+            except ValueError as exc:
+                # `receive`'s ValueError for its 16 MiB bound, whose bytes taken out of
+                # `incoming` are lost, so it is final; and the certificate refusals `_call` has
+                # translated (`ssl.SSLCertVerificationError` is a ValueError), which `_call` has
+                # remembered already: `_remember` keeps only the first failure.
+                self._remember(exc)
+                raise
         if self._incoming.eof and not self._ended:
             self._ended = True
             self._call(self._conn.receive_eof)
 
+    def _raise_stored_failure(self) -> None:
+        # Given nothing, `TlsConnection.write` takes nothing, but raises again the failure
+        # the connection keeps, and an end during the handshake.
+        self._call(self._conn.write, b"")
+
     def do_handshake(self) -> None:
+        self._raise_remembered_failure()
+        if self._end_without_close_notify is not None:
+            raise _eof(self._end_without_close_notify)
         self._pump()
         self._flush()
         if self._conn.is_handshaking():
             if self._ended:
+                # The only report when `receive_eof` was interrupted after `_ended` was set.
                 raise _eof("the transport ended during the TLS handshake")
             raise _want_read("the TLS handshake waits for the peer")
 
@@ -180,17 +244,27 @@ class _SSLObject(_Connected):
         return self._read(len, buffer)
 
     def _read(self, size: int, buffer):
+        # The arguments are checked before the connection is asked (0.12.0).
+        size = operator.index(size)
         view = None
         if buffer is not None:
             view = memoryview(buffer).cast("B")
+            if view.readonly:
+                raise TypeError(
+                    f"read needs a writable buffer, not a read-only {type(buffer).__name__}"
+                )
             if size <= 0 or size > view.nbytes:
                 size = view.nbytes
         elif size < 0:
             raise ValueError("size should not be negative")
         size = min(size, MAX_READ)
-        self._pump()
+        if self._failure is None:
+            self._pump()
+        # After a failure, the plaintext that arrived before it is given out first (0.12.0).
         data = self._call(self._conn.read, size)
         self._flush()
+        if self._failure is not None and not data:
+            self._raise_remembered_failure()
         if data is None:  # The peer's close_notify.
             data = b""
         elif not data and size:
@@ -202,6 +276,27 @@ class _SSLObject(_Connected):
 
     def write(self, data) -> int:
         view = memoryview(data).cast("B")
+        self._raise_remembered_failure()
+        if self._conn.is_handshaking():
+            # What has arrived in `incoming` is taken first, as `read` does, so a failure or
+            # an end is raised before anything is taken (0.12.0). After the handshake
+            # `incoming` is left alone: asyncio leaves data there while its application
+            # pauses reading, and throttles on how much waits there.
+            self._pump()
+            self._flush()
+        if self._end_without_close_notify is not None:
+            raise _eof(self._end_without_close_notify)
+        if self._shut_down:
+            # A failure, or a reported end, wins over the shut-down error.
+            self._raise_stored_failure()
+            raise ssl.SSLError(
+                ssl.SSL_ERROR_SSL, "the TLS connection is shut down: unwrap has sent close_notify"
+            )
+        if not view.nbytes:
+            # Takes nothing, but raises a failure the connection keeps. Where a non-empty
+            # write in the handshake finds no room, this one still returns 0.
+            self._raise_stored_failure()
+            return 0
         taken = 0
         while taken < view.nbytes:
             count = self._call(self._conn.write, bytes(view[taken : taken + _CHUNK]))
@@ -217,8 +312,19 @@ class _SSLObject(_Connected):
 
     def unwrap(self) -> None:
         """Sends close_notify and completes once the peer's has arrived.
-        Application data arriving meanwhile is dropped."""
+        Application data arriving meanwhile is dropped. During the handshake,
+        and after a failure or an end the object has reported, it raises and
+        sends nothing (0.12.0)."""
+        self._raise_remembered_failure()
+        if self._end_without_close_notify is not None:
+            raise _eof(self._end_without_close_notify)
+        if self._conn.is_handshaking():
+            # As Python's `ssl` does; the handshake can go on.
+            raise ssl.SSLError(
+                ssl.SSL_ERROR_SSL, "the TLS connection cannot be shut down during the handshake"
+            )
         self._conn.send_close_notify()
+        self._shut_down = True
         self._flush()
         self._pump()
         while True:
@@ -229,6 +335,12 @@ class _SSLObject(_Connected):
                 raise _want_read("waiting for the peer's close_notify")
 
     def pending(self) -> int:
+        if self._failure is not None:
+            # As `read`: the plaintext from before the failure is counted while it waits.
+            count = self._call(self._conn.pending)
+            if count:
+                return count
+            self._raise_remembered_failure()
         self._pump()
         return self._call(self._conn.pending)
 

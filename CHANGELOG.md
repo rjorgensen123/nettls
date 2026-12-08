@@ -652,6 +652,15 @@ when the transport ends before the handshake is done, and the connection refuses
 to read or write after it. The lockbox refuses an input over the bound before it
 takes the password; `lockbox::check_plaintext` and `check_locked_file` are new.
 
+### ⚠ Fixed — Python: the `wrap_bio` object says when the connection is dead or closed *(2026-12-08)*
+
+On the object from `SSLContext.wrap_bio`, `write` raises where it returned a byte
+count: after the transport ended in the handshake, after a reported end without
+`close_notify`, and after `unwrap`. A failure is raised again by `do_handshake`,
+`read`, `write`, `pending` and `unwrap`; `unwrap` sends nothing on a dead
+connection and is refused during a handshake. After the handshake `write` still
+does not read the incoming data.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

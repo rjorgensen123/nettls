@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import itertools
 import os
 import socket
@@ -407,6 +408,271 @@ def test_a_wrapped_bio_whose_transport_ends_during_the_handshake_raises_eof_from
     for call in (client.read, client.pending, lambda: client.write(b"x")):
         with pytest.raises(ssl.SSLEOFError):
             call()
+
+
+def test_a_wrapped_bio_write_first_after_an_end_in_the_handshake_raises_eof():
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    client = client_context().wrap_bio(incoming, outgoing, server_hostname="localhost")
+    with pytest.raises(ssl.SSLWantReadError):
+        client.do_handshake()
+    incoming.write_eof()
+    for data in (b"x", b""):
+        with pytest.raises(ssl.SSLEOFError, match="the transport ended during the TLS handshake"):
+            client.write(data)
+
+
+def test_a_wrapped_bio_raises_a_failed_handshake_again():
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    context = client_context(identity("other").fingerprint_sha256())
+    client = context.wrap_bio(incoming, outgoing, server_hostname="localhost")
+    server = TlsConnection.server(HTTP11)
+    with pytest.raises(ssl.SSLWantReadError):
+        client.do_handshake()
+    server.receive(outgoing.read())
+    incoming.write(server.take_outgoing())
+    # The second `do_handshake` finds nothing new in `incoming`.
+    for call in (client.do_handshake, client.do_handshake, lambda: client.write(b"")):
+        with pytest.raises(ssl.SSLCertVerificationError) as e:
+            call()
+        assert isinstance(e.value, UntrustedPeerError)
+    # An end that comes after the failure is left unread.
+    incoming.write_eof()
+    calls = (client.do_handshake, client.read, lambda: client.write(b"x"), client.pending)
+    for call in (*calls, client.unwrap):
+        with pytest.raises(UntrustedPeerError):
+            call()
+    assert not client._ended
+
+
+def connected_bio():
+    """A `wrap_bio` client whose handshake with a `TlsConnection` server has
+    completed: the client, its incoming and outgoing BIOs, and the server."""
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    client = client_context().wrap_bio(incoming, outgoing, server_hostname="localhost")
+    server = TlsConnection.server(HTTP11)
+    with pytest.raises(ssl.SSLWantReadError):
+        client.do_handshake()
+    server.receive(outgoing.read())
+    incoming.write(server.take_outgoing())
+    client.do_handshake()
+    server.receive(outgoing.read())
+    return client, incoming, outgoing, server
+
+
+def test_a_wrapped_bio_write_after_the_handshake_leaves_incoming_alone():
+    sent = os.urandom(100_000)
+    for ended in (False, True):
+        client, incoming, outgoing, server = connected_bio()
+        # Several records, over 64 KiB in all, and then an end without close_notify.
+        for start in range(0, len(sent), 20_000):
+            server.write(sent[start : start + 20_000])
+            incoming.write(server.take_outgoing())
+        if ended:
+            incoming.write_eof()
+        waiting = incoming.pending
+        assert client.write(b"x") == 1
+        assert client.write(b"") == 0
+        assert incoming.pending == waiting, "asyncio throttles on what waits in incoming"
+        received = b""
+        while len(received) < len(sent):
+            received += client.read(65536)
+        assert received == sent
+        if ended:
+            with pytest.raises(ssl.SSLEOFError):
+                client.read()
+
+
+def test_a_wrapped_bio_write_after_a_reported_end_without_close_notify_raises_eof():
+    client, incoming, outgoing, server = connected_bio()
+    incoming.write_eof()
+    with pytest.raises(ssl.SSLEOFError):
+        client.read()
+    for data in (b"x", b""):
+        with pytest.raises(ssl.SSLEOFError, match="the transport ended without close_notify"):
+            client.write(data)
+
+
+def test_a_wrapped_bio_write_after_unwrap_raises_and_sends_nothing():
+    client, incoming, outgoing, server = connected_bio()
+    with pytest.raises(ssl.SSLWantReadError):
+        client.unwrap()
+    outgoing.read()  # The close_notify.
+    for data in (b"x", b""):
+        with pytest.raises(ssl.SSLError, match="shut down"):
+            client.write(data)
+    assert outgoing.pending == 0
+    # An end reported after `unwrap` wins over the shut-down error.
+    incoming.write_eof()
+    with pytest.raises(ssl.SSLEOFError):
+        client.unwrap()
+    with pytest.raises(ssl.SSLEOFError, match="the transport ended without close_notify"):
+        client.write(b"x")
+
+
+class TakingInFails:
+    """A connection whose `receive` raises an error rustls does not keep."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def receive(self, data):
+        raise OSError("message buffer full")
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+def test_a_wrapped_bio_raises_a_failure_in_taking_in_data_again_from_every_call():
+    # The 16 MiB bound of `TlsConnection.receive`, and an error the connection does not keep.
+    for data, failing in ((bytes(16 * 1024 * 1024 + 1), False), (b"x", True)):
+        incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        client = client_context().wrap_bio(incoming, outgoing, server_hostname="localhost")
+        with pytest.raises(ssl.SSLWantReadError):
+            client.do_handshake()
+        outgoing.read()
+        if failing:
+            client._conn = TakingInFails(client._conn)
+        incoming.write(data)
+        with pytest.raises((ValueError, ssl.SSLError)) as first:
+            client.do_handshake()
+        calls = (
+            client.do_handshake,
+            client.read,
+            lambda: client.write(b"x"),
+            lambda: client.write(b""),
+            client.pending,
+            client.unwrap,
+        )
+        for call in calls:
+            with pytest.raises(type(first.value)) as again:
+                call()
+            assert type(again.value) is type(first.value)
+            assert str(again.value) == str(first.value)
+        assert outgoing.pending == 0
+
+
+def dead_bios():
+    """Two `wrap_bio` clients after the handshake whose `read` has raised: for an end
+    without close_notify, and for the peer's fatal alert. Each with its outgoing BIO
+    and the error `read` raised."""
+    ended, incoming, ended_outgoing, server = connected_bio()
+    incoming.write_eof()
+    alerted, incoming, alerted_outgoing, server = connected_bio()
+    with pytest.raises(OSError):
+        server.receive(b"\x17\x03\x03\x00\x05hello")  # A record the server cannot decrypt.
+    incoming.write(server.take_outgoing())
+    dead = []
+    for client, outgoing in ((ended, ended_outgoing), (alerted, alerted_outgoing)):
+        with pytest.raises(ssl.SSLError) as e:
+            client.read()
+        dead.append((client, outgoing, e.value))
+    return dead
+
+
+def test_a_wrapped_bio_handshake_on_a_dead_connection_raises_what_read_raised():
+    for client, _, error in dead_bios():
+        with pytest.raises(ssl.SSLError) as e:
+            client.do_handshake()
+        assert type(e.value) is type(error) and str(e.value) == str(error)
+
+
+def test_a_wrapped_bio_unwrap_on_a_dead_connection_raises_and_sends_nothing():
+    for client, outgoing, error in dead_bios():
+        waiting = outgoing.pending
+        with pytest.raises(ssl.SSLError) as e:
+            client.unwrap()
+        assert type(e.value) is type(error) and str(e.value) == str(error)
+        assert outgoing.pending == waiting
+
+
+def test_a_wrapped_bio_unwrap_during_the_handshake_raises_and_the_handshake_goes_on():
+    incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+    client = client_context().wrap_bio(incoming, outgoing, server_hostname="localhost")
+    server = TlsConnection.server(HTTP11)
+    with pytest.raises(ssl.SSLWantReadError):
+        client.do_handshake()
+    server.receive(outgoing.read())
+    incoming.write(server.take_outgoing())
+    waiting = incoming.pending
+    with pytest.raises(ssl.SSLError, match="cannot be shut down during the handshake") as e:
+        client.unwrap()
+    assert type(e.value) is ssl.SSLError
+    assert outgoing.pending == 0 and incoming.pending == waiting
+    client.do_handshake()
+    server.receive(outgoing.read())
+    assert not server.is_handshaking() and not server.peer_closed()
+
+
+# A record that does not decrypt.
+BAD_RECORD = b"\x17\x03\x03\x00\x05hello"
+
+
+def test_a_wrapped_bio_refuses_bad_read_arguments_before_it_takes_anything():
+    client, incoming, outgoing, server = connected_bio()
+    server.write(b"data")
+    incoming.write(server.take_outgoing())
+    waiting = incoming.pending
+    with pytest.raises(TypeError):
+        client.read(1.5)
+    with pytest.raises(TypeError, match="writable buffer"):
+        client.read(4, b"read")
+    assert incoming.pending == waiting, "nothing was taken in"
+    assert client.read() == b"data"
+    assert client.write(b"x") == 1
+
+
+def test_a_remembered_failure_keeps_no_frame_alive():
+    read_into, written = bytearray(100), bytearray(b"x" * 100)
+    reader, incoming, _, _ = connected_bio()
+    incoming.write(BAD_RECORD)
+    # The failure comes in behind data, so `write` is the call that meets it.
+    writer, incoming, _, server = connected_bio()
+    server.write(b"data")
+    incoming.write(server.take_outgoing() + BAD_RECORD)
+    assert writer.read() == b"data"
+    for call in (lambda: reader.read(100, read_into), lambda: writer.write(written)):
+        try:
+            call()
+        except ssl.SSLError:
+            pass
+        else:
+            pytest.fail("the bad record was not reported")
+    gc.collect()
+    # A bytearray cannot be resized while a view of it is alive.
+    read_into.extend(b"x")
+    written.extend(b"x")
+    for client in (reader, writer):
+        failure = client._failure
+        assert failure.__traceback__ is None
+        assert failure.__cause__ is None and failure.__context__ is None
+    # The bound's ValueError is raised by the connection itself, not made anew.
+    bounded, incoming, _, _ = connected_bio()
+    incoming.write(bytes(16 * 1024 * 1024 + 1))
+    with pytest.raises(ValueError):
+        bounded.pending()
+    raised = []
+    for _ in range(2):
+        with pytest.raises(ValueError) as e:
+            bounded.write(b"x")
+        raised.append(e.value)
+    assert raised[0] is not raised[1]
+    assert type(raised[0]) is type(raised[1]) and str(raised[0]) == str(raised[1])
+    assert bounded._failure.__traceback__ is None
+
+
+def test_a_wrapped_bio_gives_out_data_from_before_a_failure_first():
+    client, incoming, outgoing, server = connected_bio()
+    server.write(b"data")
+    incoming.write(server.take_outgoing() + BAD_RECORD)
+    assert client.pending() == len(b"data")
+    with pytest.raises(ssl.SSLError) as first:
+        client.write(b"")
+    assert client.pending() == len(b"data")
+    assert client.read() == b"data"
+    for call in (client.pending, client.read):
+        with pytest.raises(ssl.SSLError) as again:
+            call()
+        assert type(again.value) is type(first.value) and str(again.value) == str(first.value)
 
 
 def test_a_failed_send_leaves_the_socket_unusable():

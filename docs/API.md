@@ -2268,7 +2268,10 @@ holds no TLS logic. `SSLContext` with anything but a nettls config is `TypeError
 `server_hostname`, `session_reused` (`False`) and `read(len=1024, buffer=None)`, and raises
 `ssl.SSLWantReadError` while it waits for the peer, except in `write` during the handshake: rustls
 holds what it is given, up to 64 KiB, to send once the handshake has completed, so `write` returns
-how much it took, and raises `ssl.SSLWantReadError` only when it can take nothing. In both forms `server_hostname` may be `bytes`,
+how much it took, and raises `ssl.SSLWantReadError` only when it can take nothing. During the
+handshake `write` first passes what has arrived in `incoming` to the connection, as `read` does:
+it can move the handshake on, and it raises the handshake's failure or the transport's end before
+it takes any bytes; after the handshake it leaves `incoming` alone *(0.12.0)*. In both forms `server_hostname` may be `bytes`,
 decoded as ASCII. `shared_ciphers`, `compression`, `selected_npn_protocol` and
 `get_channel_binding` give `None`, `session` is
 `None`, and `get_verified_chain`, `get_unverified_chain` and `verify_client_post_handshake` are
@@ -2278,7 +2281,9 @@ peer's `close_notify`. `wrap_socket` gives a blocking socket with the methods ht
 client uses (`recv`, `send`, `sendall`, `settimeout`, `close`); it has no `makefile` or
 `recv_into`, so `http.client` and the libraries built on it cannot use it. `read` on the
 `wrap_bio` object and `recv` on the socket form cap the size at `MAX_READ`, and refuse a negative
-size (`read` when it is given no buffer) with `ValueError`.
+size (`read` when it is given no buffer) with `ValueError`. `read` on the `wrap_bio` object
+refuses a size that is not an integer, and a buffer it cannot write into, with `TypeError`
+before it takes anything *(0.12.0)*.
 
 - **ALPN.** In front of an HTTP/1.1 server, such as uvicorn, make the server config with
   `server_config_with_alpn([b"http/1.1"])`: the default server config offers `h2` first. A list
@@ -2303,10 +2308,28 @@ size (`read` when it is given no buffer) with `ValueError`.
 - **Other failures.** Any other TLS failure is `ssl.SSLError`; for a handshake with nothing in
   common its message is the one `stream` gives *(0.12.0)*. A transport that ended during the
   handshake or without `close_notify` is `ssl.SSLEOFError`. Once the transport has ended during
-  the handshake, `do_handshake`, `read`, `unwrap` and `pending` on the `wrap_bio` object raise
-  `ssl.SSLEOFError` each time; `write` does not look at `incoming`, so it raises it only once one
-  of those calls has seen the end, and before that takes the bytes as during the handshake
-  *(0.12.0)*. `recv` on the socket form gives `b""`
+  the handshake, `do_handshake`, `read`, `write` and `pending` on the `wrap_bio` object raise
+  `ssl.SSLEOFError` each time, and so does `unwrap` once one of them has seen the end: during
+  the handshake `unwrap` does not look at `incoming` *(0.12.0)*. The `wrap_bio` object remembers the first
+  failure the connection raised to it that is final for the connection (a TLS failure, an end
+  during the handshake, the `ValueError` of the 16 MiB bound below, a poisoned lock), also one
+  rustls does not keep, and from then on `do_handshake`, `write` (`write(b"")` too) and `unwrap`
+  raise it again, with the same class and message, without looking at `incoming`; while
+  plaintext that arrived before the failure still waits, `read` gives it out and `pending`
+  counts it, and once none is left both raise the failure, or one the connection finds in
+  ciphertext it took in before it *(0.12.0)*. So a failed handshake is
+  raised again also when nothing new has arrived, and when the transport ends after a failed
+  handshake, these calls still raise the failure and the end stays unread in `incoming`. Once
+  `read` or `unwrap` has raised `ssl.SSLEOFError` for an end without `close_notify` after the
+  handshake, `write`, `do_handshake` and `unwrap` raise it too, without looking at `incoming`;
+  `read` raises it again by itself, and `pending` gives 0 *(0.12.0)*. After such an end or a
+  remembered failure, `unwrap` puts nothing into `outgoing`. During a handshake that has not
+  failed, `unwrap` raises `ssl.SSLError`, as Python's own does, and sends nothing; the handshake
+  can go on *(0.12.0)*. Once `unwrap()` has been called after the handshake, `write` raises
+  `ssl.SSLError` and takes none of the bytes, but a failure, or a reported end, wins over that
+  error, also one that comes after `unwrap`; `do_handshake` still returns `None`, as Python's own
+  does *(0.12.0)*. `write(b"")` raises what a non-empty `write` raises on a failed, ended or
+  shut-down connection, and gives 0 otherwise *(0.12.0)*. `recv` on the socket form gives `b""`
   instead for a missing `close_notify` after the handshake when `wrap_socket` was given
   `suppress_ragged_eofs=True`, or `None` (the default) while the context's
   `suppress_ragged_eofs` was `True`; the context's is `False` until it is set, where
@@ -2320,7 +2343,8 @@ size (`read` when it is given no buffer) with `ValueError`.
   (`server_side=True` on a client context, or the reverse) is `ssl.SSLError`; a client without
   `server_hostname`, and any `session`, are `ValueError`. When `TlsConnection.receive` refuses
   ciphertext for its 16 MiB bound, its `ValueError` passes through on both forms *(0.12.0)*; the
-  bytes already read from `incoming` or from the socket are not put back.
+  bytes already read from `incoming` or from the socket are not put back, and the `wrap_bio`
+  object raises that `ValueError` again from then on, as above *(0.12.0)*.
 - **The socket form.** `wrap_socket` takes a `socket.socket`, and anything else is a `TypeError`
   *(0.12.0)*; the socket `wrap_socket` returns is not one, so it cannot be wrapped again. It refuses
   a non-blocking socket with `ValueError` and leaves it to the caller. With
