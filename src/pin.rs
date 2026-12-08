@@ -193,10 +193,10 @@ fn build(
 ///    invariant with an exception is not an invariant, it is a footnote.
 ///
 /// The price is one extra round trip on an internal network with very few new
-/// connections — and our clients keep their connections open anyway. The
-/// server side ([`crate::TlsMaterial::server_config`]) we leave alone: there,
-/// resumption is useful for the browsers, and there is no pinning there to
-/// undermine.
+/// connections — and our clients keep their connections open anyway. A
+/// server config offers resumption only under a policy from
+/// [`crate::TransportPolicy::browsers`]: there it is useful for the browsers,
+/// and there is no pinning to undermine *(0.12.0)*.
 pub(crate) fn no_resumption() -> rustls::client::Resumption {
     rustls::client::Resumption::disabled()
 }

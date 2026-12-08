@@ -37,7 +37,8 @@ use std::sync::Arc;
 
 use rustls::crypto::aws_lc_rs::cipher_suite as provider_suites;
 use rustls::crypto::{CryptoProvider, SupportedKxGroup};
-use rustls::{NamedGroup, SupportedCipherSuite, SupportedProtocolVersion};
+use rustls::server::NoServerSessionStorage;
+use rustls::{NamedGroup, ServerConfig, SupportedCipherSuite, SupportedProtocolVersion};
 
 use crate::error::TlsError;
 
@@ -235,6 +236,11 @@ impl BrowserSupport {
 /// Versions: TLS 1.3 is used whenever both ends allow it, whatever order the
 /// list is written in.
 ///
+/// A server config built from a policy offers no session resumption: it sends
+/// no TLS 1.3 session tickets and keeps no session for resuming. A policy from
+/// [`TransportPolicy::browsers`] is the exception: its server configs leave
+/// session resumption as rustls sets it *(0.12.0)*.
+///
 /// [`TlsMaterial::server_config_with`]: crate::material::TlsMaterial::server_config_with
 /// [`RotatingResolver::server_config_with`]: crate::resolver::RotatingResolver::server_config_with
 /// [`pinned_client_config_with`]: crate::pin::pinned_client_config_with
@@ -244,6 +250,9 @@ pub struct TransportPolicy {
     versions: Vec<TransportVersion>,
     groups: Vec<TransportGroup>,
     ciphers: Vec<TransportCipher>,
+    /// Whether [`TransportPolicy::browsers`] made the policy: a server config
+    /// built from it keeps rustls' session resumption *(0.12.0)*.
+    for_browsers: bool,
 }
 
 impl Default for TransportPolicy {
@@ -261,6 +270,7 @@ impl TransportPolicy {
             versions: vec![TransportVersion::Tls13],
             groups: vec![TransportGroup::X25519Mlkem768],
             ciphers: vec![cipher],
+            for_browsers: false,
         }
     }
 
@@ -276,14 +286,20 @@ impl TransportPolicy {
     }
 
     /// The ready-made policy for a server that browsers reach, by `mode`
-    /// *(0.12.0)*. Each mode is a policy [`TransportPolicy::exactly`] accepts,
-    /// and `Strict` is the same as [`TransportPolicy::default`]:
+    /// *(0.12.0)*. Each mode has lists [`TransportPolicy::exactly`] accepts,
+    /// and `Strict` has the lists of [`TransportPolicy::default`]:
     ///
     /// | Mode | Versions | Groups | Ciphers |
     /// |---|---|---|---|
     /// | `Strict` | TLS 1.3 | X25519MLKEM768 | AES-256-GCM |
     /// | `Normal` | TLS 1.3 | X25519MLKEM768, X25519, secp256r1, secp384r1 | AES-256-GCM |
     /// | `Legacy` | TLS 1.3, TLS 1.2 | X25519MLKEM768, X25519, secp256r1, secp384r1 | AES-256-GCM, ChaCha20-Poly1305 |
+    ///
+    /// A server config built from one of these policies leaves session
+    /// resumption as rustls sets it, which browsers use; a policy made any
+    /// other way gives server configs without it. So a policy from here is not
+    /// equal to one with the same lists from [`TransportPolicy::exactly`] or
+    /// [`TransportPolicy::default`].
     ///
     /// What a mode holds can change from one release of nettls to the next;
     /// a program that wants a fixed list states it with
@@ -297,16 +313,19 @@ impl TransportPolicy {
                 versions: vec![Tls13],
                 groups: vec![X25519Mlkem768],
                 ciphers: vec![Aes256Gcm],
+                for_browsers: true,
             },
             BrowserSupport::Normal => Self {
                 versions: vec![Tls13],
                 groups: vec![X25519Mlkem768, X25519, Secp256r1, Secp384r1],
                 ciphers: vec![Aes256Gcm],
+                for_browsers: true,
             },
             BrowserSupport::Legacy => Self {
                 versions: vec![Tls13, Tls12],
                 groups: vec![X25519Mlkem768, X25519, Secp256r1, Secp384r1],
                 ciphers: vec![Aes256Gcm, ChaCha20Poly1305],
+                for_browsers: true,
             },
         }
     }
@@ -385,6 +404,7 @@ impl TransportPolicy {
             versions: versions.to_vec(),
             groups: groups.to_vec(),
             ciphers: ciphers.to_vec(),
+            for_browsers: false,
         })
     }
 
@@ -434,6 +454,22 @@ impl TransportPolicy {
             kx_groups,
             ..(*base).clone()
         }))
+    }
+
+    /// Sets the session resumption of a server config built from this policy
+    /// *(0.12.0)*. A policy from [`TransportPolicy::browsers`] leaves rustls'
+    /// settings. Any other turns resumption off: no TLS 1.3 session tickets,
+    /// also not on a client's ticket request, and no session store, so no
+    /// session is kept for a TLS 1.3 ticket or a TLS 1.2 session ID. rustls'
+    /// ticketer for stateless tickets is off as the builder makes it, and is
+    /// left so.
+    pub(crate) fn set_server_resumption(&self, cfg: &mut ServerConfig) {
+        if self.for_browsers {
+            return;
+        }
+        cfg.send_tls13_tickets = 0;
+        cfg.max_tls13_tickets = 0;
+        cfg.session_storage = Arc::new(NoServerSessionStorage {});
     }
 }
 
@@ -649,16 +685,65 @@ mod tests {
             assert_eq!(policy.versions(), versions, "{mode:?}");
             assert_eq!(policy.groups(), groups, "{mode:?}");
             assert_eq!(policy.ciphers(), ciphers, "{mode:?}");
+            // The same lists; only the fact that it is for browsers differs.
             assert_eq!(
                 policy,
-                TransportPolicy::exactly(versions, groups, ciphers).unwrap(),
+                TransportPolicy {
+                    for_browsers: true,
+                    ..TransportPolicy::exactly(versions, groups, ciphers).unwrap()
+                },
                 "{mode:?}"
             );
         }
         assert_eq!(
             TransportPolicy::browsers(BrowserSupport::Strict),
-            TransportPolicy::default()
+            TransportPolicy {
+                for_browsers: true,
+                ..TransportPolicy::default()
+            }
         );
+    }
+
+    #[test]
+    fn a_server_config_offers_resumption_only_under_a_policy_for_browsers() {
+        // 0.12.0: rustls' own settings are two TLS 1.3 tickets and a session
+        // store; its ticketer for stateless tickets is off.
+        let material = crate::TlsMaterial::load(&crate::CertSource::self_signed(
+            crate::SelfSignedParams::default(),
+        ))
+        .unwrap();
+        let resolver = crate::RotatingResolver::new(&material).unwrap();
+        let resumption = |policy: &TransportPolicy| {
+            [
+                material.server_config_with(&[], policy).unwrap(),
+                resolver.server_config_with(&[], policy).unwrap(),
+            ]
+            .map(|cfg| {
+                (
+                    cfg.send_tls13_tickets,
+                    cfg.max_tls13_tickets,
+                    cfg.session_storage.can_cache(),
+                    cfg.ticketer.enabled(),
+                )
+            })
+        };
+        let exactly = TransportPolicy::exactly(
+            &[TransportVersion::Tls13, TransportVersion::Tls12],
+            &[TransportGroup::X25519],
+            &[TransportCipher::Aes256Gcm],
+        )
+        .unwrap();
+        for policy in [TransportPolicy::default(), exactly] {
+            assert_eq!(resumption(&policy), [(0, 0, false, false); 2], "{policy:?}");
+        }
+        for mode in [
+            BrowserSupport::Strict,
+            BrowserSupport::Normal,
+            BrowserSupport::Legacy,
+        ] {
+            let policy = TransportPolicy::browsers(mode);
+            assert_eq!(resumption(&policy), [(2, 0, true, false); 2], "{mode:?}");
+        }
     }
 
     #[test]

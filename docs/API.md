@@ -472,8 +472,10 @@ ALPN off in every config builder that takes one. Every call that takes an ALPN l
 `TlsConnection.client` in Python, takes at most 16 entries of 1 to 255 bytes each; any other list is
 `Params` *(0.12.0)*. The client configs of `pin` send no client certificate and turn session
 resumption off, so the server's certificate is checked at every handshake, also on a reconnect.
-The server configs of `TlsMaterial` and `RotatingResolver` ask for no client certificate and leave
-session resumption as rustls sets it.
+The server configs of `TlsMaterial` and `RotatingResolver` ask for no client certificate and offer
+no session resumption: they send no TLS 1.3 session tickets and keep no session for resuming, by a
+ticket or a TLS 1.2 session ID *(0.12.0)*. Built from a policy of `TransportPolicy::browsers`, they
+leave session resumption as rustls sets it *(0.12.0)*.
 
 ### `transport` — the channel's versions, groups and cipher are the consumer's choice *(new in 0.8.3; versions and groups 0.12.0)*
 
@@ -512,9 +514,12 @@ impl TransportPolicy {
 ```
 
 **Ready-made policies for a server that browsers reach** *(0.12.0)*. `TransportPolicy::browsers`
-gives one policy per `BrowserSupport` mode. It cannot fail; each mode is a policy `exactly`
-accepts, and `Strict` equals `TransportPolicy::default()`. What a mode holds can change from one
-release of nettls to the next; a program that wants a fixed list states it with `exactly`.
+gives one policy per `BrowserSupport` mode. It cannot fail; each mode has lists `exactly`
+accepts, and `Strict` has the lists of `TransportPolicy::default()`. A server config built from a
+policy of `browsers` leaves session resumption as rustls sets it, which browsers use; one built
+from a policy made any other way offers none *(0.12.0)*. So a policy of `browsers` is not equal to
+a policy with the same lists from `exactly` or `default()` *(0.12.0)*. What a mode holds can change
+from one release of nettls to the next; a program that wants a fixed list states it with `exactly`.
 
 | Mode | Versions | Groups | Ciphers, in order | Reaches |
 |---|---|---|---|---|
@@ -533,6 +538,10 @@ refused.
   without TLS 1.3 or without the hybrid is refused by the default: `classify` gives
   `NoCommonVersion` or `NoCommonGroup` on the end that found it and, when the alert reaches it,
   `ProtocolVersionAlert` or `HandshakeFailureAlert` on the other.
+- **No session resumption on the server side** *(0.12.0)*. A server config built from a policy
+  not made by `browsers` sends no TLS 1.3 session tickets and keeps no session for resuming, so
+  each connection to it makes a full handshake; nettls clients resume nothing either. A policy
+  made by `browsers` leaves the server's session resumption as rustls sets it, for the browsers.
 - **A policy that cannot work is refused when it is made** *(0.12.0)*, with `Params`: an empty
   list or a repeated entry in any of the three; TLS 1.2 without a classical group, or without a
   cipher that has a TLS 1.2 form (`Aes256Gcm`, `ChaCha20Poly1305`); `X25519Mlkem768` or
@@ -2389,7 +2398,7 @@ How the Rust forms read in Python:
 | A value taken by value (`OwnMaterial` into `Announcer::new`) | The `OwnMaterial` is taken; using it afterwards is a `ValueError`. It is taken before `Announcer::new` runs, so a constructor that then fails leaves it used up. A password the binding refuses (over `krypto::password::MAX_PASSWORD_BYTES`, `ParamsError`; memory that cannot be locked for it, `LockedMemoryError`) and a `Schedule` whose lock is poisoned are refused before the `OwnMaterial` is taken, so it stays usable *(0.12.0)*. A `Schedule` given to `Announcer.new` and `Generations` given to `Trust.from_state` are copied and stay usable. The `RotatingResolver` given to `Announcer.new` is shared, not copied, as the `Arc` is in Rust: the certificate the announcer restores or switches to is what that object, its `fingerprint_sha256()` and every server config made from it give. Every other object a call takes by value is copied in |
 | `serde_json` on the JSON types and the status report | `x.dumps()`, and `X.loads(s)` where Rust can read it back. What serde refuses in `loads`, the fingerprint check of `IdentityJson` included, is `ValueError("invalid JSON: …")`. A text over 1 MiB is a `ValueError` too, refused before it is parsed *(0.12.0)* |
 | `Debug` | `repr()`: the Rust `Debug` text, keys `[REDACTED]` as in Rust (`TlsMaterial`, `CertSource`, `RecipientKey`). `ClientConfig`, `ServerConfig` and `Stream` give a short name of their own, a plain enum `Class.Variant`. `OwnMaterial`, `Announcer`, `TlsConnection`, `Context` and the enums with data (`ChainState`, `ModeCheck`, `Deviation`, `Recognition`) have Python's default |
-| `PartialEq` | `==` by value for `Announcement`, `Receipt`, `Handled`, `Approval`, `KeyChange` *(0.12.0)*, `Recognition`, `Generation`, `Generations`, `TransportPolicy`, `Status`, `ChainState`, `ModeCheck`, `Deviation`, `FallToMode1` and `OwnTrio`, which are therefore not hashable. Other classes, the plain enums aside, compare by identity |
+| `PartialEq` | `==` by value for `Announcement`, `Receipt`, `Handled`, `Approval`, `KeyChange` *(0.12.0)*, `Recognition`, `Generation`, `Generations`, `TransportPolicy` (whether it was made by `browsers` counts *(0.12.0)*), `Status`, `ChainState`, `ModeCheck`, `Deviation`, `FallToMode1` and `OwnTrio`, which are therefore not hashable. Other classes, the plain enums aside, compare by identity |
 | rustls `ClientConfig`, `ServerConfig` | Objects that `nettls_py.stream` and `nettls_py.sslcontext` take |
 
 No Python form: `pub use rustls`, `provider()`, `aegis::suite()` and `TlsMaterial::certified_key`

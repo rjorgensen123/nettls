@@ -13,7 +13,9 @@
 //! - a wider policy accepts the peers it names;
 //! - each ready-made policy for browsers accepts the peers it is for and
 //!   refuses the others;
-//! - the consumer's order decides when both sides offer several.
+//! - the consumer's order decides when both sides offer several;
+//! - a server on the default sends no session tickets, so a client that
+//!   writes and closes without reading leaves nothing unread.
 
 use std::sync::Arc;
 
@@ -353,6 +355,42 @@ async fn each_browser_mode_accepts_the_peers_it_is_for_and_refuses_the_others() 
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_client_that_writes_and_closes_without_reading_leaves_nothing_unread() {
+    // 0.12.0: unread bytes at a close make the client's system answer with a
+    // TCP reset instead of a clean end.
+    install_crypto_provider();
+    let m = material();
+    let policy = TransportPolicy::default();
+    let config = m.server_config_with(&[], &policy).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut tls = TlsAcceptor::from(config).accept(tcp).await.unwrap();
+        // Without an error only at the client's close_notify followed by the
+        // end of its TCP stream. The server's stream is dropped after it.
+        let mut message = Vec::new();
+        tls.read_to_end(&mut message).await.map(|_| message)
+    });
+
+    let client =
+        pinned_client_config_with(&m.fingerprint_sha256(), &[], &policy, Expiry::Enforce).unwrap();
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let name = nettls::rustls::pki_types::ServerName::try_from("localhost").unwrap();
+    let mut tls = TlsConnector::from(client).connect(name, tcp).await.unwrap();
+    tls.write_all(GREETING).await.unwrap();
+    // close_notify, then the end of the client's sending side.
+    tls.shutdown().await.unwrap();
+
+    assert_eq!(server.await.unwrap().unwrap(), GREETING);
+    // The server has closed its side, so the socket holds what the server
+    // sent and the client did not read, and then the end of the stream.
+    let mut unread = [0u8; 1];
+    let waiting = tls.get_ref().0.peek(&mut unread).await.unwrap();
+    assert_eq!(waiting, 0, "the server sent bytes the client did not read");
 }
 
 #[test]

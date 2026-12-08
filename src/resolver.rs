@@ -126,6 +126,11 @@ impl RotatingResolver {
     ///
     /// The ALPN list holds at most 16 entries of 1 to 255 bytes each; any
     /// other list is [`TlsError::Params`] *(0.12.0)*.
+    ///
+    /// The config offers no session resumption: no TLS 1.3 session tickets,
+    /// and no session kept for resuming. Under a policy from
+    /// [`TransportPolicy::browsers`](crate::transport::TransportPolicy::browsers)
+    /// it leaves session resumption as rustls sets it *(0.12.0)*.
     pub fn server_config_with(
         &self,
         alpn: &[Vec<u8>],
@@ -141,6 +146,7 @@ impl RotatingResolver {
         // The consumer's order decides, not the peer's (SPEC-nettls §6.0b,
         // rule 3). rustls' default is to honour the CLIENT's preference.
         cfg.ignore_client_order = true;
+        transport.set_server_resumption(&mut cfg);
         Ok(Arc::new(cfg))
     }
 }

@@ -95,7 +95,7 @@ let config = material.server_config_with(&[b"h2".to_vec(), b"http/1.1".to_vec()]
 
 | Mode | Versions | Groups | Ciphers, in order | Reaches |
 |---|---|---|---|---|
-| `Strict` | TLS 1.3 | X25519MLKEM768 | AES-256-GCM | browsers that have X25519MLKEM768; the same as the default |
+| `Strict` | TLS 1.3 | X25519MLKEM768 | AES-256-GCM | browsers that have X25519MLKEM768; the lists of the default |
 | `Normal` | TLS 1.3 | X25519MLKEM768, X25519, secp256r1, secp384r1 | AES-256-GCM | browsers and tools that have TLS 1.3 with AES-256-GCM |
 | `Legacy` | TLS 1.3, TLS 1.2 | X25519MLKEM768, X25519, secp256r1, secp384r1 | AES-256-GCM, ChaCha20-Poly1305 | also peers on TLS 1.2 that have ECDHE with AES-256-GCM or ChaCha20-Poly1305: older browsers and tools |
 

@@ -235,11 +235,16 @@ def test_no_common_cipher_suite_is_named_on_both_ends(server_identity):
 def test_a_server_for_browsers_on_normal_serves_a_client_with_only_a_classical_group(
     server_identity,
 ):
-    # 0.12.0: the three ready-made policies; Strict is the default.
+    # 0.12.0: the three ready-made policies; Strict has the default's lists.
     policy, mode = nettls.TransportPolicy, nettls.BrowserSupport
     modes = [mode.Strict, mode.Normal, mode.Legacy]
     assert [m.token() for m in modes] == ["strict", "normal", "legacy"]
-    assert policy.browsers(mode.Strict) == policy()
+    strict, default = policy.browsers(mode.Strict), policy()
+    assert (strict.versions(), strict.groups(), strict.ciphers()) == (
+        default.versions(),
+        default.groups(),
+        default.ciphers(),
+    )
     v, g, c = nettls.TransportVersion, nettls.TransportGroup, nettls.TransportCipher
     classical = policy.exactly([v.Tls13], [g.X25519], [c.Aes256Gcm])
     client = TlsConnection.client(

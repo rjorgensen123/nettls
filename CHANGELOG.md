@@ -718,6 +718,13 @@ PEM block or text outside the block, when the message is made and when it is rea
 dropped. It now raises `BrokenPipeError`; the socket form raises `ssl.SSLError` for a
 send after its own `close()`.
 
+### ⚠ Changed — a server sends no session tickets unless the policy is one for browsers *(2026-12-08)*
+
+A server config offers no session resumption: nettls clients never resume, and the
+unread tickets made a client's `close` reset the connection. A policy from
+`TransportPolicy::browsers` keeps resumption, and no longer compares equal to a policy
+with the same lists made another way.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python
