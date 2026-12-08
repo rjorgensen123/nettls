@@ -712,6 +712,12 @@ An announcement and an identity refuse, with `Pem`, a certificate text that hold
 PEM block or text outside the block, when the message is made and when it is read.
 `der_from_pem`, `fingerprint_from_pem` and `Generation::from_pem` follow the same rule.
 
+### Fixed — Python: a write after the connection's own close_notify raises *(2026-12-08)*
+
+`TlsConnection.write` raised nothing and put a data record on the wire that the peer
+dropped. It now raises `BrokenPipeError`; the socket form raises `ssl.SSLError` for a
+send after its own `close()`.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

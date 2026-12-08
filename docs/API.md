@@ -2508,7 +2508,9 @@ saying how much waits, how much was given and the bound, and none of it is taken
 rustls holds at most 64 KiB of plaintext, its default limit, which `take_outgoing` gets only once
 the handshake completes; after that, `write` takes only as much as keeps the ciphertext
 `take_outgoing` has not taken out within 64 KiB, counted in plaintext bytes, so record overhead can
-take that queue a little past it *(0.12.0)*. A transport that ended
+take that queue a little past it *(0.12.0)*. Once `send_close_notify` has been called, `write`
+takes nothing, `write(b"")` included, and raises `BrokenPipeError`, saying that close_notify has
+been sent, or the failure the connection keeps, which comes first *(0.12.0)*. A transport that ended
 without `close_notify` is `ConnectionResetError` once the plaintext that arrived has been read.
 Other failures are the stream's exceptions, a refused certificate included. A handshake or
 certificate failure is raised by `receive` or `receive_eof`; a failure that arrives behind
@@ -2662,7 +2664,14 @@ before it takes anything *(0.12.0)*.
   unusable, and every later `recv`, `send` and `sendall` raises `ssl.SSLError`. `close()` sends
   `close_notify` unless another thread is sending, and shuts the socket down so a blocked thread
   wakes; closing twice does nothing. After `close()` it does not refuse calls itself: they go on
-  to the connection and the closed socket. `send` takes at most 64 KiB per call, and a `flags`
+  to the connection. When `close()` has sent `close_notify` after the handshake, the connection
+  refuses `send` and `sendall` with data, and `send(b"")`, with `ssl.SSLError` saying that
+  close_notify has been sent, and the closed socket is not reached; `sendall(b"")` returns `None`
+  *(0.12.0)*. `recv` gives what the connection already holds, `b""` once the peer's close_notify
+  has arrived, and otherwise goes on to the closed socket, which raises its `OSError`. When
+  `close()` came before the handshake, or sent no `close_notify` because another thread was
+  sending, `send` and `sendall` also go on to the connection and the closed socket. `send` takes
+  at most 64 KiB per call, and a `flags`
   other than 0 to `recv`, `send` or `sendall` is `ValueError`. It also has `gettimeout`, `fileno`,
   `getsockname`, `getpeername`, `do_handshake`, `selected_alpn_protocol` and context-manager
   support; `settimeout(0)` raises `ValueError`.

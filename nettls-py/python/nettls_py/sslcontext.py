@@ -231,7 +231,16 @@ class _SSLObject(_Connected):
     def _raise_stored_failure(self) -> None:
         # Given nothing, `TlsConnection.write` takes nothing, but raises again the failure
         # the connection keeps, and an end during the handshake.
-        self._call(self._conn.write, b"")
+        self._call(self._write_nothing)
+
+    def _write_nothing(self) -> None:
+        # After `unwrap` the connection refuses even an empty write with `BrokenPipeError`
+        # when it keeps no failure; that refusal is passed over, and `write` raises its own
+        # shut-down error (0.12.0).
+        try:
+            self._conn.write(b"")
+        except BrokenPipeError:
+            pass
 
     def do_handshake(self) -> None:
         self._raise_remembered_failure()

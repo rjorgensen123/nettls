@@ -738,6 +738,16 @@ def test_a_wrapped_bio_gives_out_data_from_before_a_failure_first():
         assert type(again.value) is type(first.value) and str(again.value) == str(first.value)
 
 
+def test_a_send_after_close_is_refused_as_shut_down_for_writing():
+    # 0.12.0: close has sent close_notify, and the connection takes nothing after it.
+    client, server = tls_pair()
+    client.close()
+    shut_down = "the TLS connection is shut down for writing: close_notify has been sent"
+    with pytest.raises(ssl.SSLError, match=shut_down):
+        client.send(b"x")
+    server.close()
+
+
 def test_a_failed_send_leaves_the_socket_unusable():
     client, server = tls_pair()
     client.settimeout(0.3)

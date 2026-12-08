@@ -49,7 +49,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use nettls::rustls;
-use pyo3::exceptions::{PyConnectionResetError, PyOSError, PyTypeError, PyValueError};
+use pyo3::exceptions::{
+    PyBrokenPipeError, PyConnectionResetError, PyOSError, PyTypeError, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::types::PyModule;
 use rustls::pki_types::ServerName;
@@ -625,11 +627,19 @@ struct Inner {
     /// A panic from rustls was caught by `caught`; rustls is not asked to
     /// take in, open, give out, write or send anything again (0.12.0).
     stopped: bool,
+    /// `send_close_notify` has been called; `write` takes nothing from then
+    /// on (0.12.0).
+    close_notify_sent: bool,
 }
 
 /// The text of the `ConnectionResetError` for a transport that ended before
 /// the handshake finished (0.12.0).
 const ENDED_IN_HANDSHAKE: &str = "the transport ended during the TLS handshake";
+
+/// The text of the `BrokenPipeError` for a `write` after the connection's own
+/// `close_notify` (0.12.0).
+const SHUT_DOWN_FOR_WRITING: &str =
+    "the TLS connection is shut down for writing: close_notify has been sent";
 
 impl Inner {
     /// Once the transport has ended during the handshake, the connection
@@ -647,6 +657,18 @@ impl Inner {
     fn refuse_after_stop(&self) -> PyResult<()> {
         if self.stopped {
             return Err(io_err(rustls_stopped()));
+        }
+        Ok(())
+    }
+
+    /// After `send_close_notify`, `write` hands rustls nothing: a failure
+    /// rustls keeps is raised first, as a write would raise it, and otherwise
+    /// `BrokenPipeError` (0.12.0).
+    fn refuse_after_close_notify(&mut self) -> PyResult<()> {
+        if self.close_notify_sent {
+            // `flush` takes no plaintext; it gives the failure rustls keeps.
+            self.conn.writer().flush().map_err(io_err)?;
+            return Err(PyBrokenPipeError::new_err(SHUT_DOWN_FOR_WRITING));
         }
         Ok(())
     }
@@ -762,6 +784,7 @@ impl TlsConnection {
                 peer_closed: false,
                 ended_in_handshake: false,
                 stopped: false,
+                close_notify_sent: false,
             }),
         }
     }
@@ -876,10 +899,14 @@ impl TlsConnection {
     /// lets it send, rustls holds at most 64 KiB of plaintext (its default);
     /// after that it takes only as much as keeps the ciphertext not yet taken
     /// out with `take_outgoing` within 64 KiB, counted in plaintext bytes.
+    /// Once `send_close_notify` has been called, it takes nothing, also when
+    /// given nothing, and raises `BrokenPipeError`, or the failure the
+    /// connection keeps (0.12.0).
     fn write(&self, data: &[u8]) -> PyResult<usize> {
         let mut inner = lock(&self.inner)?;
         inner.refuse_after_stop()?;
         inner.refuse_after_end_in_handshake()?;
+        inner.refuse_after_close_notify()?;
         inner.conn.writer().write(data).map_err(io_err)
     }
 
@@ -901,6 +928,7 @@ impl TlsConnection {
         let mut inner = lock(&self.inner)?;
         inner.refuse_after_stop()?;
         inner.conn.send_close_notify();
+        inner.close_notify_sent = true;
         Ok(())
     }
 

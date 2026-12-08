@@ -104,6 +104,19 @@ def test_close_notify_reads_as_none(server_identity):
     assert client.peer_closed()
 
 
+def test_a_write_after_own_close_notify_raises_and_reading_goes_on(server_identity):
+    # 0.12.0: the data would go after the close_notify, where the peer drops it.
+    client, server = pair(server_identity)
+    client.send_close_notify()
+    assert client.take_outgoing(), "the close_notify"
+    for data in (b"x", b""):
+        with pytest.raises(BrokenPipeError, match="shut down for writing"):
+            client.write(data)
+    assert client.take_outgoing() == b""
+    client.receive(write_all(server, b"still read"))
+    assert client.read() == b"still read"
+
+
 def test_a_transport_that_ends_without_close_notify_is_a_reset(server_identity):
     client, server = pair(server_identity)
     client.receive(write_all(server, b"cut"))
