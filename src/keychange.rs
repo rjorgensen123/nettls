@@ -127,7 +127,8 @@ impl KeyChange {
     /// An `owner` outside its kind's rule, and an old and a new key that are
     /// the same key, are [`TlsError::Params`]. A key of the wrong length, and a
     /// failure inside krypto, are [`TlsError::Sign`] with krypto's text, naming
-    /// the old or the new key. krypto's stack for signing holds here as for a
+    /// the old or the new key; a random source that does not answer is
+    /// [`TlsError::Random`]. krypto's stack for signing holds here as for a
     /// receipt.
     pub fn new(
         owner_kind: KeyOwner,

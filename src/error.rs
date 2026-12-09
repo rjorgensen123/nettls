@@ -74,8 +74,10 @@ pub enum TlsError {
     /// sender, and a key change that is not from the key held *(0.12.0)*.
     /// A sealed value, the blob in a locked file or *(0.12.0)* the envelope, that
     /// starts with krypto's magic but was cut short, or altered so that it no
-    /// longer authenticates, is this too. An envelope that names another KEM than
-    /// the key's, or is longer than krypto allows, is [`TlsError::Envelope`].
+    /// longer authenticates, is this too, and so is an envelope within
+    /// `krypto::hpke::MAX_HPKE_ENVELOPE_BYTES` but over the limit for the KEM it
+    /// names *(0.12.0)*. An envelope that names another KEM than the key's, or is
+    /// over `MAX_HPKE_ENVELOPE_BYTES`, is [`TlsError::Envelope`].
     ///
     /// The difference from [`TlsError::Proof`] is where it failed. That one could
     /// not read the value; this one read it and found it untrue, or could not
@@ -90,7 +92,8 @@ pub enum TlsError {
     /// Could not produce a signature: a key krypto cannot sign with — a
     /// certificate key that is not ECDSA P-256, or a hybrid private key that is
     /// not 64 bytes *(0.12.0)* — or a failure inside krypto, with krypto's
-    /// reason.
+    /// reason. A random source that does not answer as the hybrid signs is
+    /// [`TlsError::Random`] *(0.12.0)*.
     Sign(String),
     /// A call of the retired signed support statement *(0.12.0)*:
     /// [`SupportStatement::signed`](crate::capability::SupportStatement::signed),
@@ -104,13 +107,17 @@ pub enum TlsError {
     /// ([`crate::lockbox`]) failed: an input of the wrong format, a locked file
     /// too short for its header and salt, or a key, derivation or sealing step
     /// that did not succeed *(0.11.0)*, or an input longer than krypto allows for
-    /// a blob or an envelope *(0.12.0)*, or *(0.12.0)* an envelope that names
+    /// a blob, or an envelope over `krypto::hpke::MAX_HPKE_ENVELOPE_BYTES`
+    /// *(0.12.0)*, or *(0.12.0)* an envelope that names
     /// another KEM than the key's. The blob in a locked file, or *(0.12.0)* an envelope,
     /// that starts with krypto's magic but was cut short, or altered so that it
-    /// no longer authenticates, is [`TlsError::ProofInvalid`].
-    /// Memory that cannot be had for the key, in the password lock and as an
-    /// envelope is opened, is [`TlsError::LockedMemory`], and a nonce the
-    /// password lock cannot draw is [`TlsError::Random`] *(0.12.0)*;
+    /// no longer authenticates, and *(0.12.0)* an envelope made longer than the
+    /// limit for the KEM it names, are [`TlsError::ProofInvalid`].
+    /// Memory that cannot be had for a key or a secret, in the password lock and
+    /// as an envelope's key pair is made or an envelope sealed or opened, is
+    /// [`TlsError::LockedMemory`], and a random source that does not answer, for
+    /// the nonce of the password lock, a new key pair or a seal, is
+    /// [`TlsError::Random`] *(0.12.0)*;
     /// also content krypto refuses as too large after opening *(0.12.0)*. A
     /// wrong key or password is [`TlsError::ProofInvalid`]. A locked file on
     /// disk over the bound is [`TlsError::Io`], before it is read *(0.12.0)*.
@@ -227,11 +234,11 @@ mod tests {
     fn the_new_variants_say_what_failed() {
         let e = TlsError::not_held(
             "a private key",
-            krypto::Error::Hardening("mlock refused".into()),
+            krypto::Error::LockedMemory("mlock refused".into()),
         );
         assert_eq!(
             e.to_string(),
-            "could not hold a private key (hardening error: mlock refused) in locked memory (mlock — check RLIMIT_MEMLOCK)"
+            "could not hold a private key (locked memory error: mlock refused) in locked memory (mlock — check RLIMIT_MEMLOCK)"
         );
         let e = TlsError::Random("getrandom failed".into());
         assert!(
@@ -265,7 +272,7 @@ mod tests {
         );
         let e = TlsError::not_held(
             "the plaintext",
-            krypto::Error::Hardening("mlock failed".into()),
+            krypto::Error::LockedMemory("mlock failed".into()),
         );
         assert!(matches!(e, TlsError::LockedMemory(_)), "{e:?}");
     }

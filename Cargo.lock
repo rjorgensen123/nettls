@@ -415,9 +415,9 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der",
  "digest",
@@ -626,9 +626,9 @@ dependencies = [
 
 [[package]]
 name = "krypto"
-version = "0.10.0-rc3"
+version = "0.10.0-rc4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9f4d68e3e46af876742587ccbfdae343a63270eb2118dd01b4aa6515cff06d1"
+checksum = "b33b379a42f4a2335bb4243fad5038833945a81362f7c9223a5886c0bedee07c"
 dependencies = [
  "aegis",
  "aes-gcm",

@@ -135,7 +135,9 @@ pub fn unlock(password: &SecretString, file: &[u8]) -> Result<SecretBuf, TlsErro
     let dk = derive_lock_key(password, salt)?;
 
     krypto::open(&dk, blob).map_err(|e| match e {
-        krypto::Error::Hardening(_) => TlsError::not_held("the unlocked content", e),
+        krypto::Error::Hardening(_) | krypto::Error::LockedMemory(_) => {
+            TlsError::not_held("the unlocked content", e)
+        }
         krypto::Error::Format(_) => {
             TlsError::Envelope(format!("the locked file was not accepted: {e}"))
         }
@@ -183,9 +185,9 @@ fn seal(
     alg: Alg,
 ) -> Result<Vec<u8>, TlsError> {
     let dk = derive_lock_key(password, salt)?;
-    // krypto's `Hardening` here is a nonce that could not be drawn (0.12.0).
+    // krypto's `RandomSource` here is a nonce that could not be drawn (0.12.0).
     krypto::seal(&dk, &KEY_ID, plaintext, alg).map_err(|e| match e {
-        krypto::Error::Hardening(_) => {
+        krypto::Error::RandomSource(_) => {
             TlsError::Random(format!("the nonce to seal the local state: {e}"))
         }
         _ => TlsError::Envelope(format!("sealing failed: {e}")),
@@ -201,7 +203,9 @@ fn derive_lock_key(password: &SecretString, salt: &[u8]) -> Result<krypto::Deriv
     krypto::MasterKey::from_bytes(key)
         .and_then(|mk| mk.derive(b"nettls/local-state/v1", salt))
         .map_err(|e| match e {
-            krypto::Error::Hardening(_) => TlsError::not_held("the key for the local state", e),
+            krypto::Error::Hardening(_) | krypto::Error::LockedMemory(_) => {
+                TlsError::not_held("the key for the local state", e)
+            }
             _ => TlsError::Envelope(format!("key derivation failed: {e}")),
         })
 }
@@ -214,7 +218,7 @@ fn derive(password: &SecretString, salt: &[u8]) -> Result<SecretBuf, TlsError> {
     krypto::password::derive_key(password, salt, krypto::password::Preset::Interactive).map_err(
         |e| match e {
             krypto::Error::Format(_) => password_not_accepted(e),
-            krypto::Error::Hardening(_) => {
+            krypto::Error::Hardening(_) | krypto::Error::LockedMemory(_) => {
                 TlsError::not_held("the key derived from the password", e)
             }
             _ => TlsError::Envelope(format!("argon2 derivation failed: {e}")),
@@ -243,7 +247,7 @@ fn password_not_accepted(e: krypto::Error) -> TlsError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn pw(s: &str) -> SecretString {
@@ -394,7 +398,7 @@ mod tests {
 
     /// Whether a memlock limit binds this process. It does not with
     /// CAP_IPC_LOCK (bit 14 of `CapEff`), which root outside a container has.
-    fn memlock_limit_binds() -> bool {
+    pub(crate) fn memlock_limit_binds() -> bool {
         let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
             return true;
         };

@@ -60,24 +60,21 @@
 //!   stack afterwards.
 //! - **krypto's Ed25519 signing** *(0.12.0)*. When a message is signed with an
 //!   Ed25519 key, which is only by the caller's choice, and when a key change
-//!   is made from one, krypto does not overwrite the stack afterwards, as it
-//!   does after the hybrid's work; what the signing leaves on the stack stays
-//!   there until it is overwritten.
+//!   is made from one, the signing holds copies of the key on the stack, and
+//!   krypto overwrites the stack afterwards.
 //! - **krypto's P-256 signing.** When a message is signed with a
 //!   certificate's ECDSA P-256 key, with `krypto::sign::ecdsa_p256_sign`, and
 //!   when such a key is checked with `ecdsa_p256_public`, krypto parses the key
 //!   into the `p256` crate's signing key, which wipes its scalar when it is
-//!   dropped, and does not overwrite the stack afterwards; what the parsing and
-//!   the signing leave on the stack stays there until it is overwritten.
+//!   dropped, and overwrites the stack afterwards.
 //! - **krypto's X25519 key agreement** *(0.12.0)*. Opening an envelope in
 //!   nettls' own earlier form calls `krypto::exchange::x25519_shared` directly:
 //!   it copies the recipient's X25519 private key onto the stack and builds
-//!   the shared secret in x25519-dalek's types, and krypto does not overwrite
-//!   the stack afterwards, as it does after its HPKE operations, which call the
-//!   same key agreement inside them. For an X25519 recipient key,
-//!   `hpke_kem_public` gives the public key with krypto's `x25519_public`,
-//!   which copies the private key onto the stack into x25519-dalek's secret
-//!   type; krypto overwrites the stack afterwards.
+//!   the shared secret in x25519-dalek's types, and krypto overwrites the
+//!   stack afterwards. For an X25519 recipient key,
+//!   `hpke_kem_public` copies the private key onto the stack into
+//!   x25519-dalek's secret type to give the public key; krypto overwrites the
+//!   stack afterwards.
 //! - **serde_json's digits** *(0.12.0)*. As the previous key is written to
 //!   `previous-key.json` and read back from it, with or without a password,
 //!   serde_json formats or reads the digits of each of its bytes on its stack,

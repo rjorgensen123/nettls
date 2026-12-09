@@ -81,7 +81,7 @@ pyo3::create_exception!(
     nettls_py,
     SignError,
     TlsError,
-    "`TlsError::Sign`: signing failed, or a key could not be held in locked memory."
+    "`TlsError::Sign`: signing failed."
 );
 pyo3::create_exception!(
     nettls_py,
@@ -94,7 +94,7 @@ pyo3::create_exception!(
     nettls_py,
     EnvelopeError,
     TlsError,
-    "`TlsError::Envelope`: the sealed envelope or the password lock failed (0.11.0); also an input that is too long, and content krypto refuses as too large after opening (0.12.0)."
+    "`TlsError::Envelope`: the sealed envelope or the password lock failed (0.11.0); also an input longer than krypto's largest blob or envelope, and content krypto refuses as too large after opening (0.12.0)."
 );
 pyo3::create_exception!(
     nettls_py,

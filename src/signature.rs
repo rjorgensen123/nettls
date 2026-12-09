@@ -198,16 +198,21 @@ pub(crate) fn exact_from_hex(
 // --------------------------------------------------------------------------- //
 
 /// Signs `message` with the hybrid private key `signing_key` under `context`,
-/// the message's version tag *(0.12.0)*. Any failure is [`TlsError::Sign`]
-/// with krypto's reason: a key that is not 64 bytes, which krypto names with
-/// both lengths, or a random source or signing step that fails.
+/// the message's version tag *(0.12.0)*. A random source that does not answer
+/// is [`TlsError::Random`] with krypto's text. Any other failure is
+/// [`TlsError::Sign`] with krypto's reason: a key that is not 64 bytes, which
+/// krypto names with both lengths, or a signing step that fails.
 pub(crate) fn sign_hybrid(
     signing_key: &krypto::SecretBuf,
     context: &str,
     message: &[u8],
 ) -> Result<Vec<u8>, TlsError> {
-    krypto::sign::mldsa65_ed25519_sign(signing_key, context.as_bytes(), message)
-        .map_err(|e| TlsError::Sign(format!("ML-DSA-65 with Ed25519 signing failed: {e}")))
+    krypto::sign::mldsa65_ed25519_sign(signing_key, context.as_bytes(), message).map_err(
+        |e| match e {
+            krypto::Error::RandomSource(_) => TlsError::Random(e.to_string()),
+            _ => TlsError::Sign(format!("ML-DSA-65 with Ed25519 signing failed: {e}")),
+        },
+    )
 }
 
 /// Verifies the hybrid `signature` over `message` under `context` against
@@ -287,8 +292,10 @@ fn hybrid_refusal(e: krypto::Error) -> TlsError {
 /// Signs `message` with `signing_key`, a private key of `kind` *(0.12.0)*:
 /// the hybrid under `context`, the message's version tag, as
 /// [`sign_hybrid`] does; Ed25519 over the message alone, with no context, as
-/// the earlier form was signed. Any failure is [`TlsError::Sign`] with
-/// krypto's reason, which for a key of the wrong length gives both lengths.
+/// the earlier form was signed. A random source that does not answer as the
+/// hybrid signs is [`TlsError::Random`]; any other failure is
+/// [`TlsError::Sign`] with krypto's reason, which for a key of the wrong length
+/// gives both lengths.
 pub(crate) fn sign_with(
     kind: SignatureKind,
     signing_key: &krypto::SecretBuf,

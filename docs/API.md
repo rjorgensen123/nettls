@@ -19,7 +19,7 @@ nothing more (below, under `stream`) *(0.12.0)*.
 
 Some signatures name types from the `krypto` crate: `krypto::SecretBuf`, `krypto::SecretString`,
 `krypto::Alg` and *(0.12.0)* `krypto::hpke::Kem`. They are the types of krypto 0.10 *(0.12.0)*, so a caller that names them
-depends on `krypto = "=0.10.0-rc3"` itself for now.
+depends on `krypto = "=0.10.0-rc4"` itself for now.
 
 Two normative rules bind whoever *changes* the surface:
 
@@ -333,25 +333,25 @@ reserved once at that file's bound of 1 MiB, and is wiped *(0.12.0)*. What nettl
   but not locked, and copies it for each record into a value of the `aegis` crate that is not
   wiped.
 - What krypto's Ed25519 signing leaves on the stack, when a message is signed with an Ed25519
-  key, which is only by the caller's choice, and when a key change is made from one: krypto does
-  not overwrite the stack afterwards, as it does after the hybrid's work *(0.12.0)*.
+  key, which is only by the caller's choice, and when a key change is made from one: krypto
+  overwrites the stack afterwards *(0.12.0)*.
 - What krypto's P-256 signing leaves on the stack, when a message is signed with a certificate's
   ECDSA P-256 key, with `krypto::sign::ecdsa_p256_sign`, and when such a key is checked with
   `ecdsa_p256_public`: krypto parses the key into the `p256` crate's signing key, which wipes its
-  scalar when it is dropped, and does not overwrite the stack afterwards.
+  scalar when it is dropped, and overwrites the stack afterwards *(0.12.0)*.
 - What krypto's X25519 key agreement leaves on the stack when an envelope in nettls' own earlier
   form is opened: `krypto::exchange::x25519_shared` copies the recipient's X25519 private key onto
-  the stack and builds the shared secret in x25519-dalek's types, and krypto does not overwrite
-  the stack afterwards, as it does after its HPKE operations *(0.12.0)*.
+  the stack and builds the shared secret in x25519-dalek's types, and krypto overwrites the stack
+  afterwards *(0.12.0)*.
 - What krypto expands from a recipient's X-Wing private key each time it opens with it, at
   `envelope::open`, each time it gives its public key with `hpke_kem_public`, at
   `RecipientKey::from_private`, `from_private_with` and in the pair check of `from_bytes` and
   `from_bytes_with`, and when `generate` or `generate_with` makes an X-Wing pair *(0.12.0)*: the
   32-byte key lies on the stack, and X-Wing expands it into the ML-KEM decapsulation key and an
   X25519 secret in ordinary memory, not locked. X-Wing wipes them when they are dropped, and krypto
-  overwrites the stack afterwards. For an X25519 recipient key, `hpke_kem_public` gives the public
-  key with krypto's `x25519_public`, which copies the private key onto the stack into
-  x25519-dalek's secret type; krypto overwrites the stack afterwards here too.
+  overwrites the stack afterwards. For an X25519 recipient key, `hpke_kem_public` copies the private
+  key onto the stack into x25519-dalek's secret type to give the public key; krypto overwrites the
+  stack afterwards here too.
 
 **The honest limit:** `TlsMaterial` keeps the
 key as rustls' `PrivateKeyDer` (wrapped in `Zeroizing`, ordinary heap), and rustls holds
@@ -893,7 +893,8 @@ computer, and Ed25519 still holds against anyone without one. The private key, w
 makes with `krypto::sign::mldsa65_ed25519_keypair` and holds, is 64 bytes; the public key the peer
 pins is 1984 bytes; `sig` is 3373 bytes, exactly 6746 lowercase hex characters. `new` with a
 private key of another length is `Sign`, with krypto's text, which gives both lengths; a failure
-inside krypto is `Sign` with krypto's reason. For a receipt in this form, `verify` refuses a
+inside krypto is `Sign` with krypto's reason, and a random source that does not answer is `Random`
+*(0.12.0)*. For a receipt in this form, `verify` refuses a
 `pinned_pubkey` of neither 1984 nor 32 bytes, or a 1984-byte key whose Ed25519 half krypto refuses,
 with `Params`, after the acker and the fingerprint are checked and before the signature is; a
 32-byte key is the earlier kind, below; a signature that does not hold is `ProofInvalid`.
@@ -1151,7 +1152,7 @@ the way out.
 
 `new` refuses an `owner` outside its kind's rule, and an old and a new key that are the same key,
 with `Params`; a key of the wrong length, or a failure inside krypto, is `Sign`, naming the old or
-the new key. krypto states the same stack for signing as for a receipt.
+the new key, and a random source that does not answer is `Random` *(0.12.0)*. krypto states the same stack for signing as for a receipt.
 
 `verify` checks, in this order: `expected_owner` by its kind's rule (`Params`); the owner and its
 kind are the expected ones (`ProofInvalid`); `held_key` is 32 bytes (Ed25519) or 1984 bytes
@@ -2175,16 +2176,19 @@ the content.
 low-order, a private key of the wrong length, a private and a public key that do not belong
 together, a KEM krypto no longer makes key pairs for or nettls does not know, and a plaintext over
 `krypto::MAX_DATA_BYTES`, are `Params`. An envelope that does not start with `FAFH` or the
-earlier form's magic, one over krypto's limit (`krypto::hpke::MAX_HPKE_ENVELOPE_BYTES`, or the
-smaller limit for the KEM it names), and one that names another KEM than the key's, are
-`Envelope`, refused before the key is used. An envelope in the earlier form given to a key that is
+earlier form's magic, one over krypto's limit (`krypto::hpke::MAX_HPKE_ENVELOPE_BYTES`), and one
+that names another KEM than the key's, are `Envelope`, refused before the key is used. One within
+that limit but over the smaller limit for the KEM it names is `ProofInvalid`, refused before the
+key is used *(0.12.0)*. An envelope in the earlier form given to a key that is
 not X25519, shorter than its magic and the sender's 32-byte key, or longer than those and krypto's
 largest blob, is `Envelope`, refused before the key is used, and so is one whose blob krypto
 refuses as no blob; one whose sender's key would force a predictable shared secret, or whose blob
-is not sealed to this key or was altered, is `ProofInvalid` *(0.12.0)*. A key generation or seal
-krypto cannot carry out is `Envelope`, with krypto's text, which names what failed: krypto gives a failed random source and locked
-memory that cannot be had as one class, so nettls claims neither. A public key krypto cannot
-compute from a private key is `Envelope`, with krypto's text *(0.12.0)*. A new pair whose keys do
+is not sealed to this key or was altered, is `ProofInvalid` *(0.12.0)*. A random source that does
+not answer as a key pair is made or an envelope sealed is `Random`, a new private key or a secret
+of the sealing that cannot be held in locked memory is `LockedMemory`, and any other key
+generation or seal krypto cannot carry out is `Envelope`, each with krypto's text *(0.12.0)*. A
+public key krypto cannot compute from a private key is `Envelope`, with krypto's text *(0.12.0)*.
+A new pair whose keys do
 not have the KEM's lengths, and a public key computed from a private key that does not have the
 KEM's length *(0.12.0)*, are `Envelope` too. An envelope not sealed to the key, or altered, cut
 short or given an unknown version or algorithm past its magic, is `ProofInvalid`. A plaintext or
@@ -2267,11 +2271,11 @@ pub enum TlsError {
 | `Params` | invalid parameters the program gives in; the same check on a value read with `from_json` or `verify` is `Proof` *(0.12.0)*; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; also an announcement to verify without a current generation *(0.12.0)*; also a public key given to `Receipt::verify`, `Handled::verify` (and so to `acked` and `acked_handled`) or by an approval's key lookup of neither 1984 bytes (ML-DSA-65 with Ed25519) nor 32 bytes (Ed25519), or one krypto refuses *(0.12.0)*; also a held key given to `KeyChange::verify` of neither length, or one krypto refuses *(0.12.0)* |
 | `Fingerprint` | the fingerprint has the wrong shape |
 | `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json` (a `new_cert_pem` that is not exactly one CERTIFICATE block is `Pem`), an announcement `verify` finds naming one certificate twice, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a `pending-rotation.json` that cannot be parsed, not UTF-8 included, with the file's path in the text, in fixed words *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both, or whose `fingerprint`, `current` or `pkcs8` cannot be used, with the file's path in the text *(0.12.0)* |
-| `ProofInvalid` | read but does not hold; also a message whose form does not fit the kind of the key held for its sender, and a key change not from the key held or whose new key or signatures do not hold *(0.12.0)*; also a sealed value, the blob in a locked file or *(0.12.0)* the envelope, that starts with krypto's magic but was cut short, or altered so that it no longer authenticates; an envelope that names another KEM than the key's, or is longer than krypto allows, is `Envelope` |
+| `ProofInvalid` | read but does not hold; also a message whose form does not fit the kind of the key held for its sender, and a key change not from the key held or whose new key or signatures do not hold *(0.12.0)*; also a sealed value, the blob in a locked file or *(0.12.0)* the envelope, that starts with krypto's magic but was cut short, or altered so that it no longer authenticates, and an envelope within `krypto::hpke::MAX_HPKE_ENVELOPE_BYTES` but over the limit for the KEM it names *(0.12.0)*; an envelope that names another KEM than the key's, or is over `MAX_HPKE_ENVELOPE_BYTES`, is `Envelope` |
 | `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous), or an approval signed with a key not in the registry |
-| `Sign` | signing failed, with krypto's reason; also a hybrid private key given to `Receipt::new`, `Handled::new` or `Approval::new` that is not 64 bytes, with krypto's text, which gives both lengths *(0.12.0)*; also a private key given to a `new_with` or to `KeyChange::new` that is not of the length its kind takes, with krypto's text *(0.12.0)*; also `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is not a usable ECDSA P-256 key *(0.12.0)* |
+| `Sign` | signing failed, with krypto's reason, but for a random source that does not answer as the hybrid signs, which is `Random` *(0.12.0)*; also a hybrid private key given to `Receipt::new`, `Handled::new` or `Approval::new` that is not 64 bytes, with krypto's text, which gives both lengths *(0.12.0)*; also a private key given to a `new_with` or to `KeyChange::new` that is not of the length its kind takes, with krypto's text *(0.12.0)*; also `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is not a usable ECDSA P-256 key *(0.12.0)* |
 | `Negotiation` | a call of the retired signed support statement *(0.12.0)*: `SupportStatement::signed`, `SupportStatement::verify` and `choose` return it, with a text that says nettls does not negotiate an algorithm between its ends and that the program chooses the algorithm in its own code; nothing else in nettls gives it; the message is that text alone, without a prefix |
-| `Envelope` | the sealed envelope or the password lock failed: a locked file too short for its header and salt, wrong format, or a key, derivation or sealing step *(0.11.0)*, except memory for the key, in the password lock and as an envelope is opened, which is `LockedMemory`, and a nonce the password lock cannot draw, which is `Random` *(0.12.0)*; longer than krypto allows for a blob or an envelope *(0.12.0)*, except a locked file on disk, which is `Io` before it is read *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)*; an envelope that names another KEM than the key's *(0.12.0)*; an envelope in nettls' own earlier form given to a key that is not X25519, or shorter than its magic and the sender's key, or longer than those and krypto's largest blob *(0.12.0)*; a sealed value cut short, or altered so that it no longer authenticates, is `ProofInvalid` |
+| `Envelope` | the sealed envelope or the password lock failed: a locked file too short for its header and salt, wrong format, or a key, derivation or sealing step *(0.11.0)*, except memory for a key or a secret, in the password lock and as an envelope's key pair is made or an envelope sealed or opened, which is `LockedMemory`, and a random source that does not answer, for the nonce of the password lock, a new key pair or a seal, which is `Random` *(0.12.0)*; longer than krypto allows for a blob, or an envelope over `krypto::hpke::MAX_HPKE_ENVELOPE_BYTES` *(0.12.0)*, except a locked file on disk, which is `Io` before it is read *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)*; an envelope that names another KEM than the key's *(0.12.0)*; an envelope in nettls' own earlier form given to a key that is not X25519, or shorter than its magic and the sender's key, or longer than those and krypto's largest blob *(0.12.0)*; a sealed value cut short, or altered so that it no longer authenticates, and an envelope made longer than the limit for the KEM it names *(0.12.0)*, are `ProofInvalid` |
 | `LockedMemory` | a secret could not be held in locked memory (`mlock`, `RLIMIT_MEMLOCK`) *(0.11.0)*, also while the pair in `new/` is loaded to restore a promised rotation at start *(0.12.0)*; a secret over krypto's size limit is `Params` *(0.12.0)* |
 | `Random` | random numbers could not be obtained; the message says why *(0.11.0)* |
 | `LockPoisoned` | a thread panicked while holding one of the crate's locks — a bug, not an input error *(0.11.0)* |

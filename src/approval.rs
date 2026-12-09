@@ -85,8 +85,9 @@ impl Approval {
     /// *(0.12.0)*.
     ///
     /// A key of another length is [`TlsError::Sign`] with krypto's text,
-    /// which gives both lengths, and so is a failure inside krypto. krypto
-    /// states that signing runs on a thread with a stack of 320 KiB in an
+    /// which gives both lengths, and so is a failure inside krypto; a random
+    /// source that does not answer is [`TlsError::Random`]. krypto states that
+    /// signing runs on a thread with a stack of 320 KiB in an
     /// optimised build and 576 KiB in a debug build, as it measured them on
     /// x86-64 Linux; a thread with less may overflow its stack, which ends the
     /// process.

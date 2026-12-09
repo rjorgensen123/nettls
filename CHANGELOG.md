@@ -10,6 +10,25 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ## [0.12.0] — not yet released
 
+### ⚠ Changed — nettls builds on krypto 0.10.0-rc4 *(2026-12-10)*
+
+The requirement is exact (`=0.10.0-rc4`), so a program that names krypto's
+types must depend on the same version. An envelope within krypto's largest
+envelope size but over the limit for the KEM it names is `ProofInvalid`, as
+krypto answers it; it was `Envelope`.
+
+### ⚠ Changed — locked memory and the random source are named where an envelope is sealed and a message signed *(2026-12-10)*
+
+krypto tells the two apart, and so does nettls. Memory that cannot be locked
+as an envelope's key pair is made or an envelope is sealed is `LockedMemory`,
+and a random source that does not answer there is `Random`; both were
+`Envelope`. A random source that does not answer as a receipt, a handled
+message, an approval or a key change is signed is `Random`; it was `Sign`.
+
+### Changed — the lockfile takes ecdsa 0.17.1 *(2026-12-10)*
+
+`ecdsa` 0.17.0 was yanked from crates.io.
+
 ## [0.12.0-rc2] — 2026-12-09
 
 *A second pre-release, made to test today's code as a whole, end to end, before

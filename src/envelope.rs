@@ -225,17 +225,19 @@ impl RecipientKey {
 
     /// Draws a new pair for the named KEM *(0.12.0)*. Returns `(key, public
     /// part)`. A KEM krypto no longer makes key pairs for is
-    /// [`TlsError::Params`]; a key generation krypto cannot carry out is
-    /// [`TlsError::Envelope`], with krypto's text, which names what failed:
-    /// krypto gives a failed random source and locked memory that cannot be had
-    /// as one class, so nettls claims neither. A pair whose keys do not have the
-    /// KEM's lengths is [`TlsError::Envelope`] too.
+    /// [`TlsError::Params`]; a random source that does not answer is
+    /// [`TlsError::Random`], a private key that cannot be held in locked memory
+    /// [`TlsError::LockedMemory`], and any other key generation krypto cannot
+    /// carry out [`TlsError::Envelope`], each with krypto's text. A pair whose
+    /// keys do not have the KEM's lengths is [`TlsError::Envelope`] too.
     pub fn generate_with(kem: Kem) -> Result<(Self, Vec<u8>), TlsError> {
         let (private_len, public_len) = key_lens(kem)?;
         let (private, public) = hpke::hpke_kem_keypair_with(kem).map_err(|e| match e {
             krypto::Error::Format(_) => {
                 TlsError::Params(format!("no key pair is made for this KEM: {e}"))
             }
+            krypto::Error::LockedMemory(_) => TlsError::not_held("the new private key", e),
+            krypto::Error::RandomSource(_) => TlsError::Random(e.to_string()),
             _ => TlsError::Envelope(format!("key generation failed: {e}")),
         })?;
         if private.len() != private_len || public.len() != public_len {
@@ -276,11 +278,10 @@ impl RecipientKey {
 ///
 /// A plaintext over `krypto::MAX_DATA_BYTES`, a public key of another length
 /// or one krypto refuses, and a public key whose X25519 part is low-order, are
-/// [`TlsError::Params`]. A plaintext that cannot be held in locked memory is
-/// [`TlsError::LockedMemory`], and a seal krypto cannot carry out is
-/// [`TlsError::Envelope`], with krypto's text, which names what failed: krypto
-/// gives a failed random source and locked memory that cannot be had as one
-/// class, so nettls claims neither.
+/// [`TlsError::Params`]. A plaintext, or a secret of the sealing, that cannot
+/// be held in locked memory is [`TlsError::LockedMemory`], a random source that
+/// does not answer [`TlsError::Random`], and any other seal krypto cannot carry
+/// out [`TlsError::Envelope`], each with krypto's text.
 pub fn seal(recipient_public: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, TlsError> {
     if recipient_public.len() == X25519_LEN {
         return Err(TlsError::Params(format!(
@@ -304,10 +305,11 @@ pub fn seal_with(recipient_public: &[u8], plaintext: &[u8], kem: Kem) -> Result<
 /// Opens an envelope. **Only** the recipient can.
 ///
 /// *(0.12.0)* The key opens only envelopes of its own KEM. What krypto refuses
-/// as no envelope or the wrong one, not starting with `FAFH`, too long, or
-/// naming another KEM than the key's, is [`TlsError::Envelope`] with krypto's
-/// text. An envelope that is not sealed to this key, or was altered, cut short
-/// or given an unknown version or algorithm past its magic, is
+/// as no envelope or the wrong one, not starting with `FAFH`, over
+/// `krypto::hpke::MAX_HPKE_ENVELOPE_BYTES`, or naming another KEM than the
+/// key's, is [`TlsError::Envelope`] with krypto's text. An envelope that is not
+/// sealed to this key, or was altered, cut short, made longer than the limit for
+/// the KEM it names or given an unknown version or algorithm past its magic, is
 /// [`TlsError::ProofInvalid`]. A secret of the opening, its content included,
 /// that cannot be held in locked memory is [`TlsError::LockedMemory`].
 ///
@@ -326,7 +328,9 @@ pub fn open(key: &RecipientKey, envelope: &[u8]) -> Result<SecretBuf, TlsError> 
     }
     hpke::hpke_open_with(key.kem, Aead::Aes256Gcm, &key.private, INFO, AAD, envelope).map_err(|e| {
         match e {
-            krypto::Error::Hardening(_) => TlsError::not_held("a secret of the opening", e),
+            krypto::Error::Hardening(_) | krypto::Error::LockedMemory(_) => {
+                TlsError::not_held("a secret of the opening", e)
+            }
             krypto::Error::Format(_) => {
                 TlsError::Envelope(format!("the envelope was not accepted: {e}"))
             }
@@ -371,7 +375,9 @@ fn open_earlier(key: &RecipientKey, envelope: &[u8]) -> Result<SecretBuf, TlsErr
     let sender = &envelope[EARLIER_MAGIC.len()..header];
     let blob = &envelope[header..];
     let shared = krypto::exchange::x25519_shared(&key.private, sender).map_err(|e| match e {
-        krypto::Error::Hardening(_) => TlsError::not_held("the shared secret", e),
+        krypto::Error::Hardening(_) | krypto::Error::LockedMemory(_) => {
+            TlsError::not_held("the shared secret", e)
+        }
         _ => TlsError::ProofInvalid(
             "the ephemeral key in the envelope is invalid — the envelope is malformed or \
              manipulated"
@@ -380,7 +386,9 @@ fn open_earlier(key: &RecipientKey, envelope: &[u8]) -> Result<SecretBuf, TlsErr
     })?;
     let derived = earlier_key(&shared, sender, &key.public)?;
     krypto::open(&derived, blob).map_err(|e| match e {
-        krypto::Error::Hardening(_) => TlsError::not_held("the opened content", e),
+        krypto::Error::Hardening(_) | krypto::Error::LockedMemory(_) => {
+            TlsError::not_held("the opened content", e)
+        }
         krypto::Error::Format(_) => {
             TlsError::Envelope(format!("the envelope was not accepted: {e}"))
         }
@@ -418,7 +426,9 @@ fn earlier_key(
 /// [`TlsError::LockedMemory`], any other refusal [`TlsError::Envelope`].
 fn earlier_key_failed(e: krypto::Error) -> TlsError {
     match e {
-        krypto::Error::Hardening(_) => TlsError::not_held("the AEAD key of the envelope", e),
+        krypto::Error::Hardening(_) | krypto::Error::LockedMemory(_) => {
+            TlsError::not_held("the AEAD key of the envelope", e)
+        }
         _ => TlsError::Envelope(format!("key derivation failed: {e}")),
     }
 }
@@ -460,6 +470,8 @@ fn seal_held(
                  predictable shared secret) — no envelope is made for it"
                     .into(),
             ),
+            krypto::Error::LockedMemory(_) => TlsError::not_held("a secret of the sealing", e),
+            krypto::Error::RandomSource(_) => TlsError::Random(e.to_string()),
             _ => TlsError::Envelope(format!("sealing failed: {e}")),
         },
     )
@@ -652,7 +664,7 @@ mod tests {
 
     #[test]
     fn an_earlier_key_that_cannot_be_held_is_locked_memory_and_another_refusal_envelope() {
-        let err = earlier_key_failed(krypto::Error::Hardening("mlock refused".into()));
+        let err = earlier_key_failed(krypto::Error::LockedMemory("mlock refused".into()));
         assert!(
             matches!(&err, TlsError::LockedMemory(s)
                 if s.starts_with("the AEAD key of the envelope")),
@@ -759,6 +771,51 @@ mod tests {
         assert!(
             format!("{err}").contains(&envelope.len().to_string()),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn an_envelope_over_the_limit_for_its_kem_is_proof_invalid() {
+        // Within krypto's largest envelope, but longer than any X25519
+        // envelope: krypto answers it as an altered envelope.
+        let (key, public) = x25519_key();
+        let mut envelope = seal_with(&public, b"x", Kem::X25519).unwrap();
+        envelope.resize(hpke::MAX_HPKE_ENVELOPE_BYTES, 0);
+        let err = open(&key, &envelope).unwrap_err();
+        assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+    }
+
+    #[test]
+    fn a_new_private_key_that_cannot_be_held_is_locked_memory() {
+        // Not `Envelope`. The test runs its own binary again with a memlock
+        // limit of zero, so the new private key cannot be locked. Skipped where
+        // no memlock limit binds, as in the lockbox tests.
+        if !crate::lockbox::tests::memlock_limit_binds() {
+            eprintln!("skipped: CAP_IPC_LOCK is set, so no memlock limit binds this process");
+            return;
+        }
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(r#"ulimit -S -l 0 && exec "$0" "$1" --exact --ignored"#)
+            .arg(std::env::current_exe().unwrap())
+            .arg("envelope::tests::generate_without_locked_memory")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    #[ignore = "run by a_new_private_key_that_cannot_be_held_is_locked_memory, under a memlock limit of zero"]
+    fn generate_without_locked_memory() {
+        let err = RecipientKey::generate().unwrap_err();
+        assert!(
+            matches!(&err, TlsError::LockedMemory(s) if s.starts_with("the new private key")),
+            "{err:?}"
         );
     }
 

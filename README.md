@@ -19,7 +19,7 @@ continuity, signed receipts, generation pairs and an operator anchor.
   the version it applies from, so the crate can change without a reader having to guess
 - **License:** MIT/Apache-2.0 dual
 - **Dependencies:** rustls 0.23 (aws-lc-rs provider, `prefer-post-quantum`), rcgen 0.14, rustls-pki-types, x509-parser,
-  serde/serde_json, time, aegis, zeroize, krypto 0.10.0-rc3. **No `axum`, no async runtime, no logging** —
+  serde/serde_json, time, aegis, zeroize, krypto 0.10.0-rc4. **No `axum`, no async runtime, no logging** —
   the crate returns `ServerConfig`/`ClientConfig` and facts; the consumer binds and logs.
   **No direct `ring` or `x25519-dalek`** since 0.8.0 — every primitive outside TLS and certificate
   generation is krypto's; TLS is rustls on the aws-lc-rs provider, certificates are made by rcgen
