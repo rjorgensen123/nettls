@@ -8,7 +8,17 @@ and the project follows [Semantic Versioning](https://semver.org/).
 > marked with the version it applies from, so a reader sees what holds for their version
 > without guessing.
 
-## [0.12.0] — not yet released
+## [0.12.0-rc2] — 2026-12-09
+
+*A second pre-release, made to test today's code as a whole, end to end, before
+0.12.0. Much has changed since the first: nothing is negotiated between nettls
+ends (TLS 1.3 and X25519MLKEM768 alone by default), nettls builds on krypto
+0.10.0-rc3, the sealed envelope is krypto's HPKE envelope with X-Wing, the
+approval, the receipt and the handled message carry krypto's hybrid signature,
+one file layer handles every file nettls owns, and `spec/` holds the first
+parts of nettls' own specification. This is a test release: an independent
+review of 2026-12-07 pointed out things that are not all handled here; they are
+taken up after it. The entries marked ⚠ say what can break a user.*
 
 ### Changed — both security audits named with the skill they used *(2026-11-22)*
 
