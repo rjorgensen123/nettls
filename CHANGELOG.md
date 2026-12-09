@@ -731,6 +731,10 @@ with the same lists made another way.
 previous, the current and the next key at once, and that the two-signature rule does
 not guard against that.
 
+### Changed — the lockfile takes serde 1.0.230 *(2026-12-09)*
+
+`serde`, `serde_core` and `serde_derive` 1.0.229 were yanked from crates.io.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python
