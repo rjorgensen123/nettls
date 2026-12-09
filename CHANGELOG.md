@@ -739,6 +739,13 @@ not guard against that.
 
 The Gemini 4 review of 2026-12-07 and the second opinion on it are in the list.
 
+### Changed — `docs/API.md` checked against the code in both directions *(2026-12-09)*
+
+Nothing in the file had to go. Fourteen things the code has were added, among
+them that `Receipt::verify`, `Handled::verify` and `Schedule::acked` do not
+compare a message's `announcer` with anything: a program that calls them
+directly does. No behaviour changed.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python

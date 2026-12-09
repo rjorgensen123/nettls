@@ -125,7 +125,7 @@ capital letters `A`–`Z`, digits and single spaces, with no space first or last
 |---|---|
 | `CERT_FILE: &str` · `KEY_FILE: &str` | the file names `auto`/`save_pem` use (`cert.pem`, `key.pem`) |
 | `MAX_VALID_DAYS: u32` | 397 — browsers reject lifetimes longer than 398 days; 397 leaves a margin |
-| `is_valid_san(name: &str) -> bool` | is this a valid SAN? (syntax only, never DNS lookups), by the SAN rules under `SelfSignedParams`. A wildcard is accepted only as the whole first label with at least two labels after it, as in `*.example.no`; `*` and `*.no` are refused *(0.12.0)* |
+| `is_valid_san(name: &str) -> bool` | is this a valid SAN? (syntax only, never DNS lookups), by the SAN rules under `SelfSignedParams`. A wildcard is accepted only as the whole first label with at least two labels after it, as in `*.example.no`; `*` and `*.no` are refused *(0.12.0)*. The rule counts labels and knows no list of two-part top-level names, so `*.co.uk` is accepted |
 
 ### `CertOrigin`
 
@@ -451,7 +451,9 @@ showed, so the server has not shown that it holds that key, as with a server tha
 certificate the client trusts, within its dates, without holding its key; the server sees only the
 client's alert, which `classify` leaves as `Other`. The dates are checked before the signature:
 where they are enforced, a certificate outside them is `Expired` or `NotYetValid` whether or not
-the server holds its key. `Display` gives each answer as one plain
+the server holds its key. nettls' own configurations check no certificate chain; a rustls
+configuration that does gives `CertificateError::BadSignature` for a certificate its issuer did
+not sign, which `classify` also names `BadHandshakeSignature` *(0.12.0)*. `Display` gives each answer as one plain
 sentence. `Rejection` is `#[non_exhaustive]`: a `match` on it outside the crate needs a `_` arm.
 
 **The pin.** `fingerprint_sha256` is 64 hex digits, either case. Whitespace around it is trimmed,
@@ -619,7 +621,7 @@ impl RotatingResolver {
     pub fn swap(&self, material: &TlsMaterial) -> Result<String, TlsError>;  // → the old fingerprint
     pub fn fingerprint_sha256(&self) -> Result<String, TlsError>;            // what is served NOW
         // a poisoned lock is `LockPoisoned` (0.12.0)
-    pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError>;
+    pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError>;   // default transport policy, ALPN h2+http/1.1
     pub fn server_config_with_alpn(&self, alpn: &[Vec<u8>]) -> Result<Arc<ServerConfig>, TlsError>;
     pub fn server_config_with(&self, alpn: &[Vec<u8>], transport: &TransportPolicy)
         -> Result<Arc<ServerConfig>, TlsError>;                           // 0.8.3 — see `transport`
@@ -931,7 +933,10 @@ receipt from another peer is refused before anything else *(0.12.0)*, and a genu
 `expected_acker` must be a component name and `expected_new_fp` 64 lowercase hex characters, by
 `require_component_name` and `require_fingerprint`; a value outside its rule is `Params`, and is
 not shown *(0.12.0)*. `verify` compares the acker and the fingerprint, not the receipt's
-`announcer`, which is signed with it; `announcer()` reads it. `Handled::verify` does the same.
+`announcer`, which is signed with it; `announcer()` reads it. `Handled::verify` does the same. A
+program that calls `verify` directly compares `announcer()` with its own name itself.
+`Announcer::acked` and `Announcer::acked_handled` compare it; `Schedule::acked` and
+`Schedule::acked_handled` do not *(0.12.0)*.
 
 ### `Handled` — the acknowledgement once more *(0.12.0)*
 
@@ -1057,7 +1062,8 @@ impl Recognition {
 ```
 
 `Recognition::verify` reads `peer` and `keys` for an approval, and `peer`, `previous_der` and
-`current_der` for an announcement; the other fields are not read *(0.12.0)*.
+`current_der` for an announcement; the other fields are not read *(0.12.0)*. An announcement with
+no `current_der` is `Params` *(0.12.0)*.
 
 `Approval::verify` checks the peer first, then the operator key, before the key is looked up;
 **Names** under [`canonical`](#canonical--what-actually-gets-signed) has the rule *(0.12.0)*. An
@@ -1072,7 +1078,8 @@ does not verify.
 The approval is signed as a receipt is *(0.12.0)*: with the approving party's ML-DSA-65 with
 Ed25519 key, under its first line, `nettls-approve/v2`, as the context; `sig` is exactly 6746
 lowercase hex characters. `new` takes the 64-byte private key, and a key of another length is
-`Sign`, with krypto's text. The key `look_up_key` gives for `key_id` is 1984 bytes; one of neither
+`Sign`, with krypto's text. A `key_id` for which `look_up_key` gives `None` is `Chain`, naming the
+`key_id`. The key `look_up_key` gives for `key_id` is 1984 bytes; one of neither
 1984 nor 32 bytes, or an Ed25519 half krypto refuses, is `Params`, named by the `key_id`, before the
 signature is checked, and a signature that does not hold is `ProofInvalid`. krypto states the same
 stack for signing as for a receipt.
@@ -1192,6 +1199,11 @@ pub fn mode1_params(common_name: impl Into<String>, sans: impl IntoIterator<Item
 pub fn mode1_should_warn(now: i64, expires: i64) -> bool;                          // at 30 days left
 ```
 
+`Mode::Pinning` is mode 1: no rotation; the lifetime is the certificate's, and any change of trust
+is an operator's action. `Mode::Rolling` is mode 2: active rotation, with the 30-day lifetime of
+`mode2_params` and a rotation around day 7; the side that announces makes the switch itself, with
+`Announcer::roll_if_ready`, after the announcement. `mode1_params` is for a certificate users see, `mode2_params` for an internal one.
+
 `ModeCheck::message` is `None` when the modes agree; on a disagreement it is
 `mode disagreement with <peer>: we stand in «<ours>», <peer> runs «<theirs>». Traffic continues, but rotation will not be attempted until both sides are set alike.`
 `can_roll` is `true` only for `Agree(Rolling)`.
@@ -1278,7 +1290,10 @@ longer trusts the new certificate after such a switch, and must be approved anew
 the waiting list *(0.12.0)*: something must be announced, `peer` must be one of the peers, and the
 message must verify (`Receipt::verify`, `Handled::verify`) as from `peer`, against `pinned_pubkey`
 and `expected_new_fp`. The state machine does not know the announcement, so the caller gives the
-fingerprint. A peer that has already acknowledged and acknowledges again with a valid message gets
+fingerprint. It holds no announcer name either, and does not compare the message's `announcer`
+with anything: a program that calls `Schedule::acked` or `acked_handled` directly compares
+`announcer()` with its own name itself; `Announcer::acked` and `acked_handled` make that check
+*(0.12.0)*. A peer that has already acknowledged and acknowledges again with a valid message gets
 `Ok`, and nothing changes. Before anything else, `peer` must be a component name and
 `expected_new_fp` 64 lowercase hex characters; a value outside its rule is `Params`, and is not
 shown *(0.12.0)*. A `pinned_pubkey` of neither 1984 nor 32 bytes, or one krypto refuses, is
@@ -1358,9 +1373,10 @@ pub struct Pending {                           // Debug (redacted) — NOT Clone
     pub announcement: Announcement, pub new_cert_pem: String, pub new_pkcs8: krypto::SecretBuf }
     // new_pkcs8 is deprecated: nettls does not use it, and it will be removed (0.12.0)
 pub struct OwnTrio {                           // fingerprints only — never keys
-    pub previous_fingerprint: Option<String>,  // the anchor's previous until the first switch; None after a
-                                               // start that found the previous-key file missing and served
-                                               // another certificate from `dir`, until the next switch (0.12.0)
+    pub previous_fingerprint: Option<String>,  // the retired generation still used for signing: the anchor's
+                                               // previous until the first switch; None when the anchor has none,
+                                               // and after a start that found the previous-key file missing and
+                                               // served another certificate from `dir`, until the next switch (0.12.0)
     pub current_fingerprint: String,           // the one served
     pub next_fingerprint: Option<String>,      // the announced successor while a rotation is pending
 }
@@ -1468,8 +1484,9 @@ read `new/` and found the announced certificate there, and before it writes anyt
 checks that certificate's dates against the system clock, the clock `TlsMaterial::is_valid_now`
 reads, not against `now`, which may be simulated: one that is not valid yet, or has expired, is
 refused with `Io` naming `new/`, with its own text for each, giving the date it is valid from or was valid
-until and what the system clock says, each as a date in UTC with its Unix seconds. Nothing is
-written or switched, the promise and `new/` stay, and the current certificate stays. The text names
+until and what the system clock says, each as a date in UTC with its Unix seconds; a time the
+`time` crate cannot hold is given as `Unix <t>` alone *(0.12.0)*. Nothing is written or switched,
+the promise and `new/` stay, and the current certificate stays. The text names
 a clock that was set wrong as a possible cause. For a certificate not valid yet it says that the
 next call checks again, so the switch goes through once the system clock reaches the date, and,
 if it will not become valid in time, to start over with a new generation 0 that an operator
@@ -1790,7 +1807,9 @@ pub struct Summary { pub version: &'static str, pub level: Level, pub headline: 
 
 `PeerReport::from_generations` gives `RotationPending`, with `next_fingerprint`, when `g` holds a
 next generation, and `Ok` otherwise; `current_fingerprint` is the current generation's. `version`
-in `Report` is the crate's `VERSION`, and `summary()` copies it.
+in `Report` is the crate's `VERSION`, and `summary()` copies it. `rotation` is `None` when
+`collect` is given no announcer status. `IdentityReport::not_after` from `collect` always holds a
+value; `None` is only in a report a program builds itself.
 
 **The instruction to consumers — two views, two audiences:**
 
@@ -1987,7 +2006,9 @@ pub fn require_name(v: &str, field: &str, max: usize) -> Result<(), TlsError>; /
 
 Each form is its separator as the first line, then the arguments in the order the function takes
 them, one per line, and the time last as a decimal integer, a negative one with a leading `-`;
-`rotate_v2` writes `-` for a `prev_fp` of `None`.
+`rotate_v2` writes `-` for a `prev_fp` of `None`. `canonical()` on an `Announcement`, a `Receipt`,
+a `Handled`, an `Approval` or a `KeyChange` gives these bytes for that message; for a `Receipt`, a
+`Handled` and an `Approval` in the form of the message's `kind()`.
 
 > Use these if you verify outside the crate. Building the string yourself is a fine way to get a
 > signature that looks right and is not.
@@ -2180,7 +2201,9 @@ pub fn check_locked_file(file: &[u8]) -> Result<(), TlsError>;      // (0.12.0)
 ```
 
 argon2id + FAFN. A locked file is the 8 bytes `NETTLS\x01\x00`, a 32-byte salt drawn fresh at every
-lock, and the FAFN blob. Its key is argon2id over the password and the salt with krypto's
+lock, and the FAFN blob. `lock_with` seals the blob with the AEAD it is given; `unlock` reads the
+AEAD from the blob's header, so it opens a file made by `lock` or `lock_with`. Its key is argon2id
+over the password and the salt with krypto's
 `Preset::Interactive` (64 MiB of memory, 3 passes, 2 lanes, as krypto's code gives them), from
 which krypto's HKDF derives the blob's key under `nettls/local-state/v1` with the salt. No
 verification hash is stored — a wrong password is an AEAD authentication
@@ -2688,6 +2711,8 @@ before it takes anything *(0.12.0)*.
   and `None` when the peer showed no certificate; during the handshake it raises `ValueError`.
   `version()` and `cipher()` give `None` during the handshake. `cipher()` is the rustls suite
   name, the version and the key bits, with nettls's AEGIS-256 suite as `"0xff06"`.
+  `selected_alpn_protocol()`, on both forms, gives the protocol ALPN agreed on as a `str`, or
+  `None` *(0.12.0)*.
 
 ### What is guaranteed, and where Python differs
 
