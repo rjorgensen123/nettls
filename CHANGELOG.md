@@ -8,6 +8,8 @@ and the project follows [Semantic Versioning](https://semver.org/).
 > marked with the version it applies from, so a reader sees what holds for their version
 > without guessing.
 
+## [0.12.0] — not yet released
+
 ## [0.12.0-rc2] — 2026-12-09
 
 *A second pre-release, made to test today's code as a whole, end to end, before

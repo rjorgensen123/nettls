@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "nettls"
-version = "0.12.0-rc2"
+version = "0.12.0"
 dependencies = [
  "aegis",
  "krypto",
@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "nettls-py"
-version = "0.12.0-rc2"
+version = "0.12.0"
 dependencies = [
  "krypto",
  "nettls",
