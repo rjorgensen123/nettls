@@ -735,6 +735,10 @@ not guard against that.
 
 `serde`, `serde_core` and `serde_derive` 1.0.229 were yanked from crates.io.
 
+### Changed — two reviews added to `docs/Reviews.md` *(2026-12-09)*
+
+The Gemini 4 review of 2026-12-07 and the second opinion on it are in the list.
+
 ## [0.12.0-rc1] — 2026-11-21
 
 *A pre-release, made to test two new things in real use before 0.12.0. Python
