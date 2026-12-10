@@ -8,7 +8,16 @@ and the project follows [Semantic Versioning](https://semver.org/).
 > marked with the version it applies from, so a reader sees what holds for their version
 > without guessing.
 
-## [0.12.0] — not yet released
+## [0.12.0-rc3] — 2026-12-10
+
+*A third pre-release. A certificate can carry an ML-DSA-65 key, and that is the
+default: the TLS 1.3 handshake and the rotation announcement are signed with
+the certificate's key, so for an end that has moved neither rests on ECDSA
+P-256. A chain on ECDSA P-256 moves there by its ordinary rotations and never
+back, and every end must run this version before the first of them. nettls
+builds on krypto 0.10.0-rc4. Not everything the independent review of
+2026-12-07 pointed out is handled here. The entries marked ⚠ say what can
+break a user.*
 
 ### ⚠ Changed — nettls builds on krypto 0.10.0-rc4 *(2026-12-10)*
 
