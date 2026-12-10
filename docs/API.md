@@ -46,7 +46,7 @@ it is breaking regardless of semver:**
 | Canonical form | UTF-8, LF between lines, **no** trailing LF; `prev` serializes as `-` when absent |
 | JSON field names | all English: `approved_by`, `timestamp`, `mode`, `announcement`, …; a key the type does not know is refused when the JSON is read *(0.12.0)* |
 | Mode values | `"pinning"` and `"rolling"` |
-| File names on disk | `cert.pem` · `key.pem` · `pending-rotation.json` · `announcements.jsonl` · `material.locked` (the material, locked with the password) · `previous-key.locked`, or `previous-key.json` without a password (the previous key) · `new/` (the next identity, before the switch) |
+| File names on disk | `cert.pem` · `key.pem` · `pending-rotation.json` · `announcements.jsonl` · `material.locked` (the material, locked with the password) · `previous-key.locked`, or `previous-key.json` without a password (the previous key, and the certificate of the previous generation *(0.12.0)*) · `new/` (the next identity, before the switch) |
 | Blob magics | `NETTLS\x01\x00` (lockbox) · FAFN (krypto) · `FAFH` (the envelope, which is krypto's HPKE envelope as it is *(0.12.0)*) · `NETENV\x01\x00` (nettls' own earlier envelope form: opened with the X25519 key it was sealed to, never made *(0.12.0)*) |
 | KDF labels | `nettls/local-state/v1` (lockbox); the `key_id` in the FAFN header beside it is `nettls-local-st1`, not part of the derivation · `nettls/envelope/v2`, the HPKE `info` of the envelope, with no associated data *(0.12.0)* · `nettls/envelope/v1`, the HKDF `info` of the earlier envelope form, read only, with the sender's key as the salt; the `key_id` in its FAFN header is `nettls-envelope1`, not part of the derivation *(0.12.0)* |
 | Test vectors | `testvectors/canonical.json` + `errors.json` — `canonical_hex` values byte-identical since 0.6, except the first line of the approval, the receipt and the handled message, whose versions changed *(0.12.0)*; their hybrid signatures are verified, never compared *(0.12.0)* · `testvectors/canonical-earlier.json`: the earlier form of those three, with their Ed25519 signatures, compared byte for byte *(0.12.0)* · `testvectors/envelope-earlier.json`: envelopes in the earlier form, made by the released code *(0.12.0)* · `testvectors/keychange.json`: one key change from an Ed25519 key, its old signature and hashes compared byte for byte, its hybrid new signature verified *(0.12.0)* |
@@ -374,7 +374,8 @@ Any other key, an RSA PRIVATE KEY, is `Sign`.
 **Private keys in memory (0.8.3).** Every key the crate *holds* — the generation triple in
 `OwnMaterial`/`Pending`, the anchor above, PEM read from or written to disk — is a `SecretBuf`.
 Short-lived buffers that cannot be (the key PEM handed in via `CertSource::pem`, the base64 inside
-`pem::encode`, a leftover `key.tmp` as it is read back) are `zeroize::Zeroizing` — guaranteed
+`pem::encode`, a leftover `key.tmp` as it is read back, and *(0.12.0)* the previous key as it is
+checked against the certificate the previous-key file carries) are `zeroize::Zeroizing` — guaranteed
 wipe, no lock. What the announcer locks, and the previous-key file it writes, are built in place
 in locked memory; the previous key read back from `previous-key.json` goes into one buffer
 reserved once at that file's bound of 1 MiB, and is wiped *(0.12.0)*. What nettls does not wipe:
@@ -382,7 +383,8 @@ reserved once at that file's bound of 1 MiB, and is wiped *(0.12.0)*. What nettl
 - The digits `serde_json` formats or reads for each byte of the previous key, on its stack, as
   the key is written to JSON and read back from it, with or without a password. The buffers
   themselves are the ones named above, and are wiped *(0.12.0)*.
-- The copies of the key `TlsMaterial` hands to rustls (`clone_key()`); rustls' provider
+- The copies of the key `TlsMaterial` hands to rustls (`clone_key()`), also of the previous key at
+  that check *(0.12.0)*; rustls' provider
   (aws-lc-rs) loads them under `Zeroizing`.
 - The buffer of the PEM reader of `rustls-pki-types`, which reads every private key nettls reads
   from PEM: it copies the key's base64 into the buffer, in ordinary memory, and frees it without
@@ -1630,10 +1632,12 @@ CERTIFICATE block, written at the switch together with the key *(0.12.0)*: the c
 announcer holds beside the key of the generation the switch retires, which it has whenever it
 loaded that pair from `dir` at start or made it at a switch. When the generation the switch
 retires is the anchor as the program handed it in, the certificate the resolver serves is written
-if it passes the check below. So a previous-key file is without `cert_pem` in two cases only: one
-an earlier nettls wrote, and one written at the first switch away from an anchor when the
-resolver does not serve the anchor's certificate, the anchor's key is not that certificate's key,
-or that certificate is over `MAX_CERT_PEM_LEN` as PEM. Every read of a file that carries
+when it passes the check below as the certificate of the anchor's fingerprint and key, and the file
+is written without `cert_pem` when it does not. Any other error there, from reading the served
+certificate or from the check, such as memory that cannot be had or a poisoned lock, fails the
+switch with that error before anything is written; nothing is switched. So a previous-key file is
+without `cert_pem` only when an earlier nettls wrote it, or when it was written at the first switch
+away from an anchor whose served certificate did not pass that check. Every read of a file that carries
 `cert_pem`, at start and when a switch reads back what it wrote, makes one check, the same for
 every kind of key, in this order: `cert_pem` is one X.509 certificate, one CERTIFICATE block
 within `MAX_CERT_PEM_LEN` holding one certificate and nothing after it; its SHA-256 fingerprint is
@@ -2596,7 +2600,7 @@ How the Rust forms read in Python:
 | `Result<T, TlsError>` | `T`, or an exception |
 | `TlsError::Pem`, `TlsError::Params`, … | `PemError`, `ParamsError`, …, all subclasses of `TlsError`, also in `nettls_py.error`. `IoError` has no `path` or `detail` attribute; its message carries them. `TlsError` derives from `Exception`, so `IoError` is not an `OSError`. `RustlsError` is also raised when rustls refuses to start a connection (`Stream`, `TlsConnection`), and `ParamsError` when nettls returns an enum value the binding does not know |
 | `Mode::Rolling`, `ChainState::Idle { attempt_at }`, … | `Mode.Rolling`, `ChainState.Idle(attempt_at=…)`, … — enums with data too |
-| A plain enum: `Alg`, `BrowserSupport` *(0.12.0)*, `CertOrigin`, `Drift`, `Expiry`, `Kem` *(0.12.0)*, `KeyKind` *(0.12.0)*, `KeyOwner` *(0.12.0)*, `Level`, `Mode`, `PeerState`, `Received`, `SignatureKind` *(0.12.0)*, `TransportCipher`, `TransportGroup`, `TransportVersion` | `int()` is the variant's position from 0, and the variant equals that `int`; hashable; `repr()` is `Class.Variant`; `str(Mode.Rolling)` is `"rolling"`, and `str(KeyKind.MlDsa65)` is `"ML-DSA-65"` *(0.12.0)*. As an argument only a variant of the class is taken: an `int`, even one equal to a variant, is a `TypeError` |
+| A plain enum: `Alg`, `BrowserSupport` *(0.12.0)*, `CertOrigin`, `Drift`, `Expiry`, `Kem` *(0.12.0)*, `KeyKind` *(0.12.0)*, `KeyOwner` *(0.12.0)*, `Level`, `Mode`, `PeerState`, `Received`, `SignatureKind` *(0.12.0)*, `TransportCipher`, `TransportGroup`, `TransportVersion` | `int()` is the variant's position from 0, and the variant equals that `int`; hashable; `repr()` is `Class.Variant`; `str(Mode.Rolling)` is `"rolling"`, and `str(KeyKind.MlDsa65)` is `"ML-DSA-65"` *(0.12.0)*. `KeyKind` alone is also ordered, as in Rust, from older to newer: `KeyKind.EcdsaP256 < KeyKind.MlDsa65` *(0.12.0)*. As an argument only a variant of the class is taken: an `int`, even one equal to a variant, is a `TypeError` |
 | An enum variant with data | Read-only attributes: a named field by its name, a tuple field as `._0` or `[0]` (`ModeCheck.Agree`, `Deviation.InvalidSignature`, `Recognition.Operator`, `Recognition.Schedule`) |
 | A set (`ChainState::Announced`'s `waiting_for`) | A sorted `list`. `==` compares the list as it stands: a `ChainState.Announced` a program builds itself with the names in another order, or with a name twice, is not equal to the one nettls gives |
 | A struct's `pub` fields | Attributes. `SelfSignedParams::valid_days` and `SelfSignedParams::key` *(0.12.0)* are both fields and builders in Rust; in Python they are the fields. Read-only: `OwnMaterial.previous` and `.current` (`current` is `(fingerprint, bytes)`, the key a copy, and `previous` the same or `None`; both raise `ValueError` once the `OwnMaterial` has been given to an `Announcer`), `Report.version`, `Summary.version`. Reading an attribute that holds a list or an object gives a copy (`Context.keys`, a function, is given as it is): changing the copy changes nothing; assign the attribute |
@@ -2912,7 +2916,7 @@ before it takes anything *(0.12.0)*.
 | Locked memory | Counted against `RLIMIT_MEMLOCK` of the process | The same, in the Python process |
 | `fork` | The child's copies of locked pages are not locked | The same |
 | TLS | rustls, with the configs above | The same rustls, through `stream` and `sslcontext`; OpenSSL never carries a connection |
-| Long calls | — | These release the GIL: `TlsMaterial.load` and `save_pem`; `lockbox.lock`, `lock_with` and `unlock`; `announcement.archive` and `read_archive`; the `Announcer`'s constructor, `prepare`, `acked`, `acked_handled` *(0.12.0)*, `add_peer`, `remove_peer`, `roll_if_ready`, `roll_if_ready_gated`, which takes the GIL only while its gate runs *(0.12.0)*, and `save_pending`; and `Stream`'s handshake, `read`, `write`, `flush` and `close`. Every other call holds it, `RecipientKey.generate()` included |
+| Long calls | — | These release the GIL: `TlsMaterial.load` and `save_pem`; `lockbox.lock`, `lock_with` and `unlock`; `announcement.archive` and `read_archive`; the `Announcer`'s constructor, `prepare`, `acked`, `acked_handled` *(0.12.0)*, `add_peer`, `remove_peer`, `roll_if_ready`, `roll_if_ready_gated`, which takes the GIL only while its gate runs *(0.12.0)*, `follow_newer_kind` *(0.12.0)* and `save_pending`; and `Stream`'s handshake, `read`, `write`, `flush` and `close`. Every other call holds it, `RecipientKey.generate()` included |
 | A panic inside nettls | Unwinds to the caller | A panic in a call where `Stream` or `TlsConnection` lets rustls take in or open the peer's bytes is caught: the catch covers everything that runs inside that call, rustls and the nettls code rustls calls there (the AEGIS record layer, the certificate verifiers, the resolver), and such a panic is the plain `OSError` of `stream`, with no lock poisoned *(0.12.0)*. A panic anywhere else in the binding becomes `pyo3_runtime.PanicException`. An object whose lock was held when the panic came then raises `LockPoisonedError` from every call that reads or changes its state, but for a handshake with a client config from a `Trust` whose lock is poisoned: that raises a plain `OSError` whose message carries `the trust lock is poisoned`, an `ssl.SSLError` through `sslcontext` *(0.12.0)*; `close` on a `Stream` and on the socket from `wrap_socket` releases the socket first, and `repr()` does not raise *(0.12.0)*. The binding's own locks are in `Schedule`, `ClockDrift`, `Generations`, `OwnMaterial`, `Stream` and `TlsConnection`; `repr()` of `Schedule`, `ClockDrift`, `Generations` and `Stream` then shows `Schedule(<poisoned lock>)` and so on |
 | `unsafe` | None in `nettls` (`forbid(unsafe_code)`) | Denied in the binding (`deny(unsafe_code)`) *(0.12.0)*, with one marked exception: taking over the socket's descriptor |
 

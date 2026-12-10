@@ -106,6 +106,12 @@ next attempt is set to a time within five minutes of `now`. The program's
 ordinary loop makes the rotation. The call is temporary help for the change
 from ECDSA P-256 to ML-DSA-65 and will be removed in a later version.
 
+### Changed — `docs/API.md` checked against what changed since the last pre-release *(2026-12-10)*
+
+One sentence was made exact and five things the code has were added, among
+them that the previous-key file carries the previous certificate, and that
+`KeyKind` is ordered in Python too. No behaviour changed.
+
 ## [0.12.0-rc2] — 2026-12-09
 
 *A second pre-release, made to test today's code as a whole, end to end, before
