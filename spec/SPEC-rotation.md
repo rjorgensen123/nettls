@@ -1,12 +1,15 @@
 # SPEC-rotation (nettls) — how a certificate is replaced and the identity kept
 
-**Spec version:** 0.2 (2026-12-06) · **Applies from:** nettls 0.12.0
+**Spec version:** 0.3 (2026-12-10) · **Applies from:** nettls 0.12.0
 **Status:** the goal and the frame for certificate rotation in nettls: who takes part, what each
 message proves, and what must hold. How it is built is the code's business; this document is the
 frame the code is held against. It is exact only where it has to be: the form of the messages
 and what is signed.
 Changes in 0.2: how a format or a key kind changes (§9); the earlier forms of the approval, the
 receipt and the handled message, and the key change message (§4).
+Changes in 0.3: the announcement is signed with each certificate's key in the kind of that key,
+ECDSA P-256 or ML-DSA-65; a new certificate is ML-DSA-65 unless the program names ECDSA P-256,
+and a chain moves from one kind to the other by ordinary rotations (§1, §4, §8, §9, §10).
 
 ## 1. Why this exists
 
@@ -18,7 +21,8 @@ regularly and the identity stays the same.
 The two ends are not expected to be reachable at the same moment. The one who rotates says in
 advance which certificate comes next, each peer stores that and answers, and the switch happens
 when the answers are in. Nothing in it is negotiated: each message has one version, and a
-version has one form and one algorithm.
+version has one form. Its algorithm is the version's, or, for the announcement, the kind of the
+certificate the receiver holds for each key.
 
 ## 2. Who takes part, and what each holds
 
@@ -69,15 +73,17 @@ it: nettls holds a peer's time against the program's clock only to warn about dr
 | Message | First line | Signed lines after it | Signed with | What a verification that holds proves |
 |---|---|---|---|---|
 | Approval | `nettls-approve/v2` | peer, fingerprint, approved by, time | the hybrid signature (ML-DSA-65 with Ed25519), by the key the program's registry gives for the approval's key id | the registered key signed that this approver approved this fingerprint for this peer |
-| Announcement | `nettls-rotate/v2` | announcer, previous fingerprint or `-`, current fingerprint, new fingerprint, time | ECDSA P-256 with the keys of the certificates themselves: always the current one, and the previous one when the announcer has one | the holders of the keys the receiver already trusts signed the binding to the new certificate. The new key signs nothing here: holding it is shown in the handshake |
+| Announcement | `nettls-rotate/v2` | announcer, previous fingerprint or `-`, current fingerprint, new fingerprint, time | the keys of the certificates themselves, each in its own kind, ECDSA P-256 or ML-DSA-65 (pure, with the empty context): always the current one, and the previous one when the announcer has one | the holders of the keys the receiver already trusts signed the binding to the new certificate. The new key signs nothing here: holding it is shown in the handshake |
 | Receipt | `nettls-rotate-ack/v3` | acker, announcer, new fingerprint, time | the hybrid signature, by the acker's key, which the one who rotates has pinned | the pinned key says it has stored that fingerprint |
 | Handled | `nettls-rotate-handled/v2` | the same lines as the receipt | the hybrid signature, by the acker's key | the same, for an announcement the acker had already handled; the version line keeps the two signatures from standing in for each other |
 | Key change | `nettls-keychange/v1` | owner kind (`component` or `key-id`), owner, SHA-256 of the old public key, SHA-256 of the new public key, time | twice: by the old key, which the program holds for that owner, and by the new key, which is always a hybrid key | the holder of the held key vouches for the new key, and the holder of the new key signed too. A verification that holds gives the new public key back, for the program to store |
 
 For the hybrid signature the context is the message's version line, so a signature made for one
 kind of message never verifies as another. The announcement is signed with the certificate keys
-because those are the keys the receiver already holds; what that means against a quantum
-computer is in `THREAT-MODEL.md`.
+because those are the keys the receiver already holds. Each of its signatures is verified in the
+kind of the certificate the receiver holds for that key: nothing in the message names the kind,
+and nothing is tried in the other kind. The new certificate it carries has a key of one of the
+two kinds. What that means against a quantum computer is in `THREAT-MODEL.md`.
 
 The approval, the receipt and the handled message each have an earlier form too, which nettls
 reads, and writes only where the program names it (§9):
@@ -164,10 +170,11 @@ carries nothing either way.
 
 | What is met | Answer |
 |---|---|
-| An announcement from another announcer than expected, with a fingerprint that does not match its certificate, with a signature that does not hold, or with one signature where the receiver holds a previous certificate | refused as a proof that does not hold |
+| An announcement from another announcer than expected, with a fingerprint that does not match its certificate, with a signature that does not hold in the kind of the certificate the receiver holds for its key (the other kind, or the wrong length for the kind, included), or with one signature where the receiver holds a previous certificate | refused as a proof that does not hold |
 | An announcement made for another current certificate than the one the receiver holds, or, where the receiver holds a previous certificate, for another previous one | refused as a break in the chain |
-| A new certificate whose key is not ECDSA P-256 | refused as a proof that does not hold; a new certificate whose text is not exactly one certificate block, with nothing but white space around it, or that cannot be read as one certificate, is refused for that, as an encoding or a certificate fault. The one who rotates refuses the same certificate in the same words before it signs the announcement |
-| A message in a version nettls does not know, or a signature or a key whose length fits no kind | refused before any signature is verified |
+| A new certificate whose key is neither ECDSA P-256 nor ML-DSA-65 | refused as a proof that does not hold; a new certificate whose text is not exactly one certificate block, with nothing but white space around it, or that cannot be read as one certificate, is refused for that, as an encoding or a certificate fault. The one who rotates refuses the same certificate in the same words before it signs the announcement |
+| A message in a version nettls does not know | refused before any signature is verified |
+| A signature or a key whose length does not fit its kind | the approval, the receipt, the handled message and the key change: a signature, and the new key a key change carries, that is not exactly the length of its kind is refused when the message is read, and a key the program holds of neither length before any signature is verified. The announcement: `sig_prev` or `sig_curr` longer than an ML-DSA-65 signature, the longer kind, is refused when it is read; one whose length is not that of the kind of the certificate held for its key is refused when it is verified, as a signature that does not hold |
 | A message whose form does not fit the kind of key held for its sender: the earlier form against a hybrid key, or the newest against an Ed25519 key | refused as a proof that does not hold, before any signature is verified |
 | A switch to anything but what was announced | refused; nothing is moved |
 | An answer signed by another key than the pinned one | refused as a proof that does not hold |
@@ -205,8 +212,8 @@ Where each thing stands:
 |---|---|---|---|
 | The approval, the receipt and the handled message | the newest form and the one before it | the newest, with the hybrid signature | the earlier form, by a constructor that names Ed25519 |
 | The sealed envelope | krypto's HPKE envelope, and nettls' own earlier form with the X25519 key it was sealed to | krypto's HPKE envelope with X-Wing | an X25519 recipient key, in the newest form |
-| The announcement and the certificates | one form and one kind of key, ECDSA P-256 | the same | a post-quantum key in the certificate is not in nettls; when it comes, it enters by this frame |
-| The announcer's own files | the form nettls writes; a previous-key file that lacks what a start needs is refused; a promise that does not name the peers counted as answered is read by the peers it names as waited for, and every other peer on the list counts as answered | the same | none |
+| The announcement and the certificates | one form; certificates with an ECDSA P-256 or an ML-DSA-65 key, each signature in the kind of the certificate held for its key | the announcement's one form; a new certificate with an ML-DSA-65 key, signed for by the keys already trusted, each in its own kind, so a chain on ECDSA P-256 moves to ML-DSA-65 by ordinary rotations, with no new generation 0 | an ECDSA P-256 certificate, by parameters that name that kind; a chain stays on ECDSA P-256 through its rotations that way |
+| The announcer's own files | the form nettls writes, with a certificate and a key of either kind, the kind of the previous key read from the key itself; a previous-key file that lacks what a start needs is refused; a promise that does not name the peers counted as answered is read by the peers it names as waited for, and every other peer on the list counts as answered | the same | none |
 
 A signing key is replaced by the operator handing out the new one, or, by choice, by a key
 change message in which the old key vouches for the new one.
@@ -218,8 +225,10 @@ change message in which the old key vouches for the new one.
   The program stores the generations and hands them back.
 - It does not judge whether a peer has been abandoned, and it does not approve anything on the
   operator's behalf. A relation that is broken is started again at generation 0.
-- It does not protect the announcement against a quantum computer: the announcement is signed
-  with the certificates' ECDSA P-256 keys (`THREAT-MODEL.md`).
+- It does not protect an announcement against a quantum computer where every signature the
+  receiver requires is made with an ECDSA P-256 key, as in a chain still on ECDSA P-256 and at the
+  first step of a change; where one of them is made with an ML-DSA-65 key, it does
+  (`THREAT-MODEL.md`).
 
 ## 11. Whose is what
 

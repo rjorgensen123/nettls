@@ -36,9 +36,11 @@ from test_stream import EXPIRED, NOT_YET_VALID, resigned
 from test_tls_connection import STOPPED, garbage_record, showing
 
 
-def identity(name: str) -> nettls.TlsMaterial:
+def identity(name: str, key: nettls.KeyKind | None = None) -> nettls.TlsMaterial:
     params = nettls.SelfSignedParams.new(name, ["localhost", "127.0.0.1"])
     params.valid_days = 30
+    if key is not None:
+        params.key = key
     return nettls.TlsMaterial.load(nettls.CertSource.self_signed(params))
 
 
@@ -238,7 +240,9 @@ def test_asyncio_a_record_that_cannot_be_opened_after_the_servers_close_notify_i
 
 
 def test_a_certificate_shown_without_its_key_is_both_ssl_and_nettls_errors():
-    shown = identity("shown")
+    # TLS 1.2 takes an ECDSA P-256 certificate (0.12.0).
+    p256 = identity("server", nettls.KeyKind.EcdsaP256)
+    shown = identity("shown", nettls.KeyKind.EcdsaP256)
     v, g, c = nettls.TransportVersion, nettls.TransportGroup, nettls.TransportCipher
     tls12 = nettls.TransportPolicy.exactly([v.Tls12], [g.X25519], [c.Aes256Gcm])
     config = nettls.pinned_client_config_with(
@@ -246,7 +250,7 @@ def test_a_certificate_shown_without_its_key_is_both_ssl_and_nettls_errors():
     )
     incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
     client = SSLContext(config).wrap_bio(incoming, outgoing, server_hostname="localhost")
-    server = TlsConnection.server(SERVER.server_config_with([], tls12))
+    server = TlsConnection.server(p256.server_config_with([], tls12))
     with pytest.raises(ssl.SSLWantReadError):
         client.do_handshake()
     server.receive(outgoing.read())

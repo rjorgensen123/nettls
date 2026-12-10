@@ -5,7 +5,7 @@
 //!
 //! | Type | Key | Used for |
 //! |---|---|---|
-//! | **ECDSA P-256** | the certificate's key | the announcement (§6.5) — two signatures, from `prev` and `curr` |
+//! | **ECDSA P-256** or **ML-DSA-65** alone *(0.12.0)*, the kind of the certificate's key | the certificate's key | the announcement (§6.5) — two signatures, from `prev` and `curr`, each in the kind of its own certificate |
 //! | **ML-DSA-65 with Ed25519**, krypto's hybrid *(0.12.0)* | the service's signing key, which the caller holds | the receipt (§6.6b), the handled message, the operator approval (§6.4), the key change |
 //! | **Ed25519** alone, the earlier form *(0.12.0)* | a signing key the caller holds in the earlier kind | the same three messages in their earlier versions, read from a peer whose key is held in that kind and written only by choice; the old key's signature in a key change |
 //!
@@ -29,23 +29,36 @@
 //! The hybrid signature holds as long as either of its halves does: ML-DSA-65
 //! is designed to stand against a quantum computer, and Ed25519 still holds
 //! against anyone without one. ECDSA P-256 does not hold against a quantum
-//! computer. The announcement is signed with it, with the certificate's key,
-//! so an announcer whose certificate has an ML-DSA-65 key cannot make one:
-//! `Announcer::prepare` answers [`TlsError::Sign`] *(0.12.0)*. The TLS
-//! handshake is signed with the certificate's key, which is ECDSA P-256 for
-//! the certificates nettls makes, or ML-DSA-65 when the program asks for it
+//! computer. The announcement and the TLS handshake are signed with the
+//! certificate's key, in the kind of that key: ML-DSA-65 for the certificates
+//! nettls makes, or ECDSA P-256 when the program names it *(0.12.0)*. Which
+//! kind a signature in an announcement is verified in follows the certificate
+//! the receiver holds for its key; nothing in the message names the kind
 //! *(0.12.0)*.
 //!
 //! ## The primitives are `krypto`'s
 //!
 //! Since krypto 0.5 the actual cryptography lives in `krypto::sign`
 //! (deterministic ECDSA P-256 — bit-compatible with what this crate produced
-//! via `ring` — and the hybrid ML-DSA-65 with Ed25519) and
-//! `krypto::hex`. §8d.1 added them precisely so no consumer carries its own
-//! signature layer — this crate was the consumer in question. What remains
-//! here is the **TLS end** of the §6 domain: getting the P-256 key out of an
-//! X.509 certificate, and the §6 field rules. X.509 stays with nettls by the
-//! boundary agreed with `krypto`.
+//! via `ring` — ML-DSA-65 alone *(0.12.0)*, and the hybrid ML-DSA-65 with
+//! Ed25519) and `krypto::hex`. §8d.1 added them precisely so no consumer
+//! carries its own signature layer — this crate was the consumer in question.
+//! What remains here is the **TLS end** of the §6 domain: getting the P-256 or
+//! ML-DSA-65 key out of an X.509 certificate, and the §6 field rules. X.509
+//! stays with nettls by the boundary agreed with `krypto`.
+//!
+//! ## ML-DSA-65 alone: sizes and stack *(0.12.0)*
+//!
+//! The private key of a certificate is PKCS#8 in the seed form of RFC 9881, 54
+//! bytes; the public key is the 1952 bytes in the certificate, and a signature
+//! is 3309 bytes, 6618 characters of hex in a message, made with the empty
+//! context. krypto states that signing and giving the public key of a private
+//! key run on a thread with a stack of 296 KiB in an optimised build and 472
+//! KiB in a debug build, as it measured them on x86-64 Linux; a thread with
+//! less may overflow its stack, which ends the process. That stack is needed
+//! for an ML-DSA-65 key only: an ECDSA P-256 key is read and signed with by
+//! krypto's ECDSA P-256 functions alone, which krypto states run on a thread
+//! of 36 KiB and 123 KiB *(0.12.0)*.
 //!
 //! ## The hybrid signature's sizes and stack *(0.12.0)*
 //!
@@ -66,11 +79,13 @@
 //! protocol. The canonical form is `krypto::hex` — lowercase, fail-closed.
 
 use crate::error::TlsError;
+use crate::material::{ID_EC_PUBLIC_KEY, ID_ML_DSA_65, KeyKind};
 
-/// The longest ECDSA P-256 signature a message read from JSON may carry, in
-/// hex: 144 characters, the 72 bytes of the longest DER-encoded signature
-/// *(0.12.0)*. The announcement carries such signatures.
-const MAX_SIGNATURE_HEX_LEN: usize = 144;
+/// The longest signature made with a certificate's key that a message read
+/// from JSON may carry, in hex: 6618 characters, the 3309 bytes of an
+/// ML-DSA-65 signature, the longer of the two kinds; an ECDSA P-256 signature
+/// is at most 72 bytes *(0.12.0)*. The announcement carries such signatures.
+const MAX_SIGNATURE_HEX_LEN: usize = 2 * krypto::sign::MLDSA65_SIG_LEN;
 
 /// The kind of a signing key the caller holds, for the approval, the receipt,
 /// the handled message and the key change *(0.12.0)*.
@@ -124,10 +139,12 @@ pub fn from_hex(s: &str) -> Result<Vec<u8>, TlsError> {
     })
 }
 
-/// [`from_hex`] for the ECDSA P-256 signature field `field` of a message read
-/// from JSON. A text over [`MAX_SIGNATURE_HEX_LEN`] bytes is
-/// [`TlsError::Proof`], refused before it is decoded *(0.12.0)*. Every P-256
-/// signature field nettls reads from a message is decoded here.
+/// [`from_hex`] for the field `field` of a message read from JSON that holds a
+/// signature made with a certificate's key. A text over
+/// [`MAX_SIGNATURE_HEX_LEN`] bytes is [`TlsError::Proof`], refused before it is
+/// decoded *(0.12.0)*. Every such signature field nettls reads from a message
+/// is decoded here; whether its length is right for the kind is checked where
+/// it is verified, against the certificate *(0.12.0)*.
 pub(crate) fn signature_from_hex(s: &str, field: &str) -> Result<Vec<u8>, TlsError> {
     if s.len() > MAX_SIGNATURE_HEX_LEN {
         return Err(TlsError::Proof(format!(
@@ -432,9 +449,8 @@ pub(crate) fn verify_kind(
 
 /// Extracts the public P-256 key from a DER-encoded certificate.
 ///
-/// Refuses everything but uncompressed P-256. A different key type is not an
-/// "unexpected configuration" here — it means the certificate cannot take part
-/// in §6 at all, and then it must say so at once.
+/// Refuses everything but uncompressed P-256, and says so at once. The key of
+/// an ML-DSA-65 certificate is read by [`mldsa65_public_key`] *(0.12.0)*.
 ///
 /// The bytes must be exactly one certificate, nothing after it, and the key's
 /// parameters must name the curve P-256 (OID 1.2.840.10045.3.1.7) *(0.12.0)*.
@@ -470,7 +486,7 @@ pub fn p256_public_key(cert_der: &[u8]) -> Result<Vec<u8>, TlsError> {
         };
         return Err(TlsError::ProofInvalid(format!(
             "the certificate's EC key parameters name {named}, not P-256 \
-             (1.2.840.10045.3.1.7) — §6 signatures are defined for ECDSA P-256"
+             (1.2.840.10045.3.1.7) — the EC key §6 takes is ECDSA P-256"
         )));
     }
 
@@ -522,8 +538,8 @@ fn check_on_p256_curve(point: &[u8]) -> Result<(), TlsError> {
 /// The key is read with [`p256_public_key`], so the certificate must be
 /// exactly one certificate with a P-256 key *(0.12.0)*, of at most 1 MiB
 /// *(0.12.0)*.
-// krypto marks its ECDSA P-256 functions as deprecated; the announcement is signed with the
-// certificate's ECDSA P-256 key, and krypto has no other function for that.
+// krypto marks its ECDSA P-256 functions as deprecated; a certificate's key may be ECDSA P-256,
+// and krypto has no other function to verify its signature.
 #[allow(deprecated)]
 pub fn verify_p256(cert_der: &[u8], message: &[u8], signature: &[u8]) -> Result<(), TlsError> {
     let key = p256_public_key(cert_der)?;
@@ -547,12 +563,192 @@ pub fn verify_p256(cert_der: &[u8], message: &[u8], signature: &[u8]) -> Result<
 ///
 /// **0.12.0:** a failure is [`TlsError::Sign`] with krypto's reason, which
 /// names the key or the message, whichever krypto refused.
-// krypto marks its ECDSA P-256 functions as deprecated; the announcement is signed with the
-// certificate's ECDSA P-256 key, and krypto has no other function for that.
+// krypto marks its ECDSA P-256 functions as deprecated; a certificate's key may be ECDSA P-256,
+// and krypto has no other function to sign with it.
 #[allow(deprecated)]
 pub fn sign_p256(pkcs8: &krypto::SecretBuf, message: &[u8]) -> Result<Vec<u8>, TlsError> {
     krypto::sign::ecdsa_p256_sign(pkcs8, message)
         .map_err(|e| TlsError::Sign(format!("ECDSA P-256 signing failed: {e}")))
+}
+
+// --------------------------------------------------------------------------- //
+// ML-DSA-65 — the certificate lineage *(0.12.0)*
+// --------------------------------------------------------------------------- //
+
+/// Extracts the public ML-DSA-65 key from a DER-encoded certificate
+/// *(0.12.0)*: the 1952 bytes FIPS 204 encodes, as they stand in the
+/// certificate.
+///
+/// The key must be an `id-ml-dsa-65` key (OID 2.16.840.1.101.3.4.3.18) as RFC
+/// 9881 writes it: no parameters, no unused bits in its BIT STRING, and 1952
+/// bytes. [`KeyKind::of_certificate`] reads an `id-ml-dsa-65` key with this
+/// function, so the two hold a key to the same rules. A key of
+/// another type, or one that breaks one of those rules, is
+/// [`TlsError::ProofInvalid`]. As for [`p256_public_key`], the bytes must be
+/// exactly one certificate, nothing after it, and more than 1 MiB of DER is
+/// [`TlsError::Params`], refused before it is parsed.
+pub fn mldsa65_public_key(cert_der: &[u8]) -> Result<Vec<u8>, TlsError> {
+    let cert = crate::material::read_certificate(cert_der)?;
+    let spki = cert.public_key();
+    let alg = spki.algorithm.algorithm.to_id_string();
+    if alg != ID_ML_DSA_65 {
+        return Err(TlsError::ProofInvalid(format!(
+            "the certificate has key type OID {alg}, not ML-DSA-65 (id-ml-dsa-65)"
+        )));
+    }
+    if spki.algorithm.parameters.is_some() {
+        return Err(TlsError::ProofInvalid(
+            "the certificate's ML-DSA-65 key has parameters, which RFC 9881 leaves out".into(),
+        ));
+    }
+    let key = &spki.subject_public_key;
+    if key.unused_bits != 0 {
+        return Err(TlsError::ProofInvalid(format!(
+            "the certificate's ML-DSA-65 key has {} unused bits, where RFC 9881 has none",
+            key.unused_bits
+        )));
+    }
+    let expected = krypto::sign::MLDSA65_PUBLIC_LEN;
+    if key.data.len() != expected {
+        return Err(TlsError::ProofInvalid(format!(
+            "the certificate's ML-DSA-65 key is {} bytes, not {expected}",
+            key.data.len()
+        )));
+    }
+    Ok(key.data.to_vec())
+}
+
+/// Verifies an ML-DSA-65 signature against the **issuer's certificate**
+/// *(0.12.0)*: pure ML-DSA-65 with the empty context, krypto's
+/// `mldsa65_verify`, with the key [`mldsa65_public_key`] reads.
+///
+/// A signature that does not hold is [`TlsError::ProofInvalid`]. So is a
+/// signature that is not 3309 bytes, which krypto refuses as a format error
+/// before it verifies anything; the text then gives krypto's reason, with the
+/// length.
+pub fn verify_mldsa65(cert_der: &[u8], message: &[u8], signature: &[u8]) -> Result<(), TlsError> {
+    let key = mldsa65_public_key(cert_der)?;
+    krypto::sign::mldsa65_verify(&key, message, signature).map_err(|e| match e {
+        krypto::Error::Auth => TlsError::ProofInvalid(
+            "the ML-DSA-65 signature does not hold against the issuer's certificate".into(),
+        ),
+        other => TlsError::ProofInvalid(format!(
+            "the ML-DSA-65 signature could not be verified against the issuer's certificate: \
+             {other}"
+        )),
+    })
+}
+
+/// Signs a §6 message with a certificate's ML-DSA-65 key *(0.12.0)*: PKCS#8
+/// DER in the seed form of RFC 9881, 54 bytes, the form nettls generates. The
+/// signing is krypto's `mldsa65_sign`, pure ML-DSA-65 with the empty context
+/// and randomized, so two signatures over one message differ; the key is not
+/// copied out of its locked memory here.
+///
+/// A random source that does not answer is [`TlsError::Random`] with krypto's
+/// text. Any other failure is [`TlsError::Sign`] with krypto's reason: a key
+/// that is not 54 bytes, or not the seed form, or a signing step that fails.
+pub fn sign_mldsa65(pkcs8: &krypto::SecretBuf, message: &[u8]) -> Result<Vec<u8>, TlsError> {
+    krypto::sign::mldsa65_sign(pkcs8, message).map_err(|e| match e {
+        krypto::Error::RandomSource(_) => TlsError::Random(e.to_string()),
+        _ => TlsError::Sign(format!("ML-DSA-65 signing failed: {e}")),
+    })
+}
+
+// --------------------------------------------------------------------------- //
+// The kind of the certificate's key decides *(0.12.0)*
+// --------------------------------------------------------------------------- //
+
+/// The kind of the key in the certificate `cert_der`, when it is a kind a
+/// certificate's key signs with: ECDSA P-256 as [`p256_public_key`] reads it,
+/// ML-DSA-65 as [`mldsa65_public_key`] reads it, so `Ok` exactly where
+/// [`KeyKind::of_certificate`] gives `Some` *(0.12.0)*.
+///
+/// A key of another kind is [`TlsError::ProofInvalid`]: an EC key with the
+/// reason [`p256_public_key`] gives, an `id-ml-dsa-65` key with the reason
+/// [`mldsa65_public_key`] gives, any other with its OID. Bytes that are not
+/// exactly one certificate are [`TlsError::Certificate`], and more than 1 MiB
+/// is [`TlsError::Params`].
+pub(crate) fn certificate_key_kind(cert_der: &[u8]) -> Result<KeyKind, TlsError> {
+    let cert = crate::material::read_certificate(cert_der)?;
+    let alg = cert.public_key().algorithm.algorithm.to_id_string();
+    match alg.as_str() {
+        ID_EC_PUBLIC_KEY => p256_public_key(cert_der).map(|_| KeyKind::EcdsaP256),
+        ID_ML_DSA_65 => mldsa65_public_key(cert_der).map(|_| KeyKind::MlDsa65),
+        _ => Err(TlsError::ProofInvalid(format!(
+            "the certificate has key type OID {alg}, neither ECDSA (id-ecPublicKey) nor \
+             ML-DSA-65 (id-ml-dsa-65) — §6 signatures with a certificate's key are defined for \
+             ECDSA P-256 and ML-DSA-65"
+        ))),
+    }
+}
+
+/// Verifies `signature` over `message` with the key of the certificate
+/// `cert_der`, in the kind of that key *(0.12.0)*: ECDSA P-256 as
+/// [`verify_p256`] does, ML-DSA-65 as [`verify_mldsa65`] does. The certificate
+/// decides, and nothing is tried in the other kind, so a signature of the
+/// other kind does not hold: [`TlsError::ProofInvalid`]. A certificate whose
+/// key is of neither kind is refused as [`certificate_key_kind`] refuses it.
+pub(crate) fn verify_with_certificate(
+    cert_der: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), TlsError> {
+    match certificate_key_kind(cert_der)? {
+        KeyKind::EcdsaP256 => verify_p256(cert_der, message, signature),
+        KeyKind::MlDsa65 => verify_mldsa65(cert_der, message, signature),
+    }
+}
+
+/// The kind of the certificate's private key `pkcs8`, read from the key
+/// itself *(0.12.0)*. Its length decides which reader krypto is asked: a key
+/// of exactly `krypto::sign::MLDSA65_PKCS8_LEN` bytes, 54, can only be
+/// ML-DSA-65 in the seed form, and goes to krypto's ML-DSA-65 reader alone;
+/// any other goes to krypto's ECDSA P-256 reader alone. So an ECDSA P-256 key
+/// never needs the stack krypto's ML-DSA-65 reader takes. A key the reader
+/// refuses is an error that names `field`, says which reader was asked and
+/// why, and gives krypto's reason, for the caller to put in its own error. No
+/// part of the key is in the text.
+// krypto marks its ECDSA P-256 functions as deprecated; a certificate key may be ECDSA P-256, and
+// krypto has no other function to read it.
+#[allow(deprecated)]
+pub(crate) fn signing_key_kind(pkcs8: &krypto::SecretBuf, field: &str) -> Result<KeyKind, String> {
+    let seed_form = krypto::sign::MLDSA65_PKCS8_LEN;
+    if pkcs8.len() == seed_form {
+        return krypto::sign::mldsa65_public(pkcs8)
+            .map(|_| KeyKind::MlDsa65)
+            .map_err(|e| {
+                format!(
+                    "{field}: neither a usable ECDSA P-256 private key nor a usable ML-DSA-65 \
+                     private key in the seed form: at {seed_form} bytes it can only be the seed \
+                     form, and krypto refuses it as that ({e})"
+                )
+            });
+    }
+    krypto::sign::ecdsa_p256_public(pkcs8)
+        .map(|_| KeyKind::EcdsaP256)
+        .map_err(|e| {
+            format!(
+                "{field}: neither a usable ECDSA P-256 private key ({e}) nor an ML-DSA-65 \
+                 private key in the seed form, which is {seed_form} bytes"
+            )
+        })
+}
+
+/// Signs `message` with the certificate's private key `pkcs8`, named `field`,
+/// in the kind of that key as [`signing_key_kind`] reads it *(0.12.0)*: ECDSA
+/// P-256 as [`sign_p256`] does, ML-DSA-65 as [`sign_mldsa65`] does. A key of
+/// neither kind is [`TlsError::Sign`] with the reason [`signing_key_kind`]
+/// gives.
+pub(crate) fn sign_with_certificate_key(
+    pkcs8: &krypto::SecretBuf,
+    field: &str,
+    message: &[u8],
+) -> Result<Vec<u8>, TlsError> {
+    match signing_key_kind(pkcs8, field).map_err(TlsError::Sign)? {
+        KeyKind::EcdsaP256 => sign_p256(pkcs8, message),
+        KeyKind::MlDsa65 => sign_mldsa65(pkcs8, message),
+    }
 }
 
 #[cfg(test)]
@@ -562,10 +758,9 @@ mod tests {
     use crate::{CertSource, SelfSignedParams};
 
     fn cert_and_pkcs8() -> (Vec<u8>, krypto::SecretBuf) {
-        let m = TlsMaterial::load(&CertSource::self_signed(SelfSignedParams::new(
-            "test",
-            ["test"],
-        )))
+        let m = TlsMaterial::load(&CertSource::self_signed(
+            SelfSignedParams::new("test", ["test"]).key(KeyKind::EcdsaP256),
+        ))
         .expect("self-signed");
         let der = m.cert_chain()[0].as_ref().to_vec();
         let pkcs8 = crate::pkcs8::pkcs8_p256(m.key_der(), &der).expect("pkcs8");
@@ -641,6 +836,23 @@ mod tests {
             format!("{err}").contains("format error: the private key is not ECDSA P-256 in PKCS#8"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_p256_key_is_read_and_signed_with_on_a_187_kib_thread_stack() {
+        // 0.12.0: krypto states 123 KiB for its ECDSA P-256 functions in a
+        // debug build, the test profile, and 472 KiB for ML-DSA-65; the key
+        // never reaches the ML-DSA-65 reader, so this stack is enough.
+        let (_, pkcs8) = cert_and_pkcs8();
+        std::thread::Builder::new()
+            .stack_size((123 + 64) * 1024)
+            .spawn(move || {
+                assert_eq!(signing_key_kind(&pkcs8, "the key"), Ok(KeyKind::EcdsaP256));
+                sign_with_certificate_key(&pkcs8, "the key", b"hey").unwrap();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

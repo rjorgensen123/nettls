@@ -18,7 +18,7 @@
 //! into one buffer reserved once at that file's bound, and is wiped
 //! *(0.12.0)*.
 //!
-//! **The honest limit.** Nine places hold key material outside our fence, and
+//! **The honest limit.** Ten places hold key material outside our fence, and
 //! no amount of wrapping here changes that:
 //!
 //! - **The PEM reader's buffers.** Every private key nettls reads from PEM is
@@ -67,6 +67,11 @@
 //!   when such a key is checked with `ecdsa_p256_public`, krypto parses the key
 //!   into the `p256` crate's signing key, which wipes its scalar when it is
 //!   dropped, and overwrites the stack afterwards.
+//! - **krypto's ML-DSA-65 signing** *(0.12.0)*. When a message is signed with
+//!   a certificate's ML-DSA-65 key, with `krypto::sign::mldsa65_sign`, and
+//!   when such a key is checked with `mldsa65_public`, krypto hands ML-DSA the
+//!   seed where it lies in locked memory, wipes the key expanded from it when
+//!   it is dropped, and overwrites the stack afterwards.
 //! - **krypto's X25519 key agreement** *(0.12.0)*. Opening an envelope in
 //!   nettls' own earlier form calls `krypto::exchange::x25519_shared` directly:
 //!   it copies the recipient's X25519 private key onto the stack and builds

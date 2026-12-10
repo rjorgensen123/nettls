@@ -223,6 +223,26 @@ def test_hex_rejects_uppercase_and_garbage():
             nettls.signature.from_hex(bad)
 
 
+def test_an_ml_dsa_65_certificate_key_signs_and_verifies():
+    # 0.12.0: the answers are Rust's.
+    s = nettls.signature
+    _, key, _, der = material("c0")
+    assert len(s.mldsa65_public_key(der)) == 1952
+    sig = s.sign_mldsa65(key, b"message")
+    assert len(sig) == 3309
+    s.verify_mldsa65(der, b"message", sig)
+    with pytest.raises(nettls.ProofInvalidError, match="does not hold against the issuer's"):
+        s.verify_mldsa65(der, b"another message", sig)
+    with pytest.raises(nettls.ProofInvalidError, match="must be 3309 bytes, got 3308"):
+        s.verify_mldsa65(der, b"message", sig[:-1])
+    params = nettls.SelfSignedParams(key=nettls.KeyKind.EcdsaP256)
+    p256 = nettls.TlsMaterial.load(nettls.CertSource.self_signed(params))
+    with pytest.raises(nettls.ProofInvalidError, match="not ML-DSA-65"):
+        s.mldsa65_public_key(p256.cert_chain()[0])
+    with pytest.raises(nettls.SignError, match="ML-DSA-65 signing failed"):
+        s.sign_mldsa65(p256.anchor_pkcs8(), b"message")
+
+
 # --------------------------------------------------------------------------- #
 # Announcement and receipt (§6.5, §6.6)
 # --------------------------------------------------------------------------- #
@@ -576,16 +596,16 @@ def test_empty_san_list_is_rejected():
 
 
 def test_the_kind_of_key_is_asked_for_and_read_back():
-    # 0.12.0: ECDSA P-256 unless asked; the answers are Rust's.
+    # 0.12.0: ML-DSA-65 unless asked; the answers are Rust's.
     k = nettls.KeyKind
-    assert nettls.SelfSignedParams().key == k.EcdsaP256
-    assert nettls.SelfSignedParams.new("x", ["x"]).key == k.EcdsaP256
-    params = nettls.SelfSignedParams(key=k.MlDsa65)
-    assert params.key == k.MlDsa65
+    assert nettls.SelfSignedParams().key == k.MlDsa65
+    assert nettls.SelfSignedParams.new("x", ["x"]).key == k.MlDsa65
+    assert k.of_certificate(material("x")[3]) == k.MlDsa65
+    params = nettls.SelfSignedParams(key=k.EcdsaP256)
+    assert params.key == k.EcdsaP256
     m = nettls.TlsMaterial.load(nettls.CertSource.self_signed(params))
-    assert m.key_kind() == k.MlDsa65
-    assert k.of_certificate(m.cert_chain()[0]) == k.MlDsa65
-    p256 = material("x")[3]
+    assert m.key_kind() == k.EcdsaP256
+    p256 = m.cert_chain()[0]
     assert k.of_certificate(p256) == k.EcdsaP256
     # The curve OID with its last arc set to 1: an EC key on another curve.
     p256_curve = bytes.fromhex("06082a8648ce3d030107")

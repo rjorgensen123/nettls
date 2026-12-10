@@ -37,8 +37,8 @@ use crate::canonical;
 use crate::error::{TlsError, to_hex};
 use crate::fingerprint::same_fingerprint;
 use crate::signature::{
-    SignatureKind, p256_public_key, sign_with, signature_from_hex, signature_of_kind_from_hex,
-    verify_held, verify_p256,
+    SignatureKind, certificate_key_kind, sign_with, sign_with_certificate_key, signature_from_hex,
+    signature_of_kind_from_hex, verify_held, verify_with_certificate,
 };
 use krypto::sha256;
 
@@ -168,9 +168,17 @@ impl Announcement {
     /// A `new_cert_pem` over [`MAX_CERT_PEM_LEN`] bytes is [`TlsError::Params`],
     /// refused before it is parsed *(0.12.0)*.
     ///
-    /// `new_cert_pem` must be an X.509 certificate with a P-256 key on the
-    /// curve, checked as [`Announcement::verify`] checks it, with the same
-    /// class and text, before anything is signed *(0.12.0)*.
+    /// `new_cert_pem` must be an X.509 certificate whose key is of a kind
+    /// nettls makes, ECDSA P-256 on the curve or ML-DSA-65 as RFC 9881 writes
+    /// it, checked as [`Announcement::verify`] checks it, with the same class
+    /// and text, before anything is signed *(0.12.0)*.
+    ///
+    /// Each key signs in its own kind, read from the key itself: an ECDSA
+    /// P-256 key in PKCS#8 makes an ECDSA P-256 signature, an ML-DSA-65 key in
+    /// the seed form an ML-DSA-65 signature. A key of the seed form's length,
+    /// 54 bytes, is read as ML-DSA-65 alone, any other as ECDSA P-256 alone. A
+    /// key the reader refuses is [`TlsError::Sign`], naming the key, the reader
+    /// asked and krypto's reason *(0.12.0)*.
     pub fn new(
         announcer: &str,
         prev: Option<(&str, &krypto::SecretBuf)>,
@@ -179,16 +187,20 @@ impl Announcement {
         sent_at: i64,
     ) -> Result<Self, TlsError> {
         let new_fp = fingerprint_from_pem(new_cert_pem)?;
-        require_p256_new_cert(new_cert_pem)?;
+        require_known_kind_new_cert(new_cert_pem)?;
         let (curr_fp, curr_pkcs8) = curr;
         let prev_fp = prev.map(|(fp, _)| fp.to_string());
 
         let message =
             canonical::rotate_v2(announcer, prev_fp.as_deref(), curr_fp, &new_fp, sent_at)?;
 
-        let sig_curr = crate::signature::sign_p256(curr_pkcs8, &message)?;
+        let sig_curr = sign_with_certificate_key(curr_pkcs8, "the current signing key", &message)?;
         let sig_prev = match prev {
-            Some((_, pkcs8)) => Some(crate::signature::sign_p256(pkcs8, &message)?),
+            Some((_, pkcs8)) => Some(sign_with_certificate_key(
+                pkcs8,
+                "the previous signing key",
+                &message,
+            )?),
             None => None,
         };
 
@@ -232,14 +244,23 @@ impl Announcement {
     /// fingerprint comes next**: if `new_cert_pem` was swapped in transit,
     /// that must be discovered before we use that key for anything at all.
     ///
-    /// Right after it, `new_cert_pem` must be an X.509 certificate with a P-256
-    /// key, the key the next announcement is signed with; a certificate of
-    /// another kind is refused before the rest is checked *(0.12.0)*.
+    /// Right after it, `new_cert_pem` must be an X.509 certificate whose key is
+    /// of a kind nettls makes, ECDSA P-256 or ML-DSA-65, the key the next
+    /// announcement is signed with; a certificate of another kind is refused
+    /// with [`TlsError::ProofInvalid`] before the rest is checked *(0.12.0)*.
+    ///
+    /// Each signature is verified in the kind of the receiver's certificate
+    /// that holds its key: `sig_curr` with `curr_cert_der`, `sig_prev` with
+    /// `prev_cert_der`. An ECDSA P-256 certificate takes an ECDSA P-256
+    /// signature, an ML-DSA-65 certificate an ML-DSA-65 signature of 3309
+    /// bytes. Nothing in the message names the kind and nothing is tried in
+    /// the other kind: a signature of the other kind, of the wrong length or
+    /// that does not verify is [`TlsError::ProofInvalid`] naming its field, and
+    /// so is a receiver's certificate whose key is of neither kind *(0.12.0)*.
     ///
     /// Each of the receiver's certificates is at most 1 MiB of DER: one over
     /// the bound is [`TlsError::Params`] naming it, refused at the step that
-    /// first hashes it, before it is hashed; within the bound it is read with
-    /// [`verify_p256`] *(0.12.0)*.
+    /// first hashes it, before it is hashed *(0.12.0)*.
     ///
     /// An announcement that names one certificate twice among its
     /// fingerprints is refused by its canonical form with [`TlsError::Proof`];
@@ -272,8 +293,8 @@ impl Announcement {
         }
 
         // 1b. The new certificate carries the key the next announcement is
-        // signed with, so it must be X.509 with a P-256 key.
-        require_p256_new_cert(&self.new_cert_pem)?;
+        // signed with, so it must be X.509 with a key of a kind nettls makes.
+        require_known_kind_new_cert(&self.new_cert_pem)?;
 
         // 2. The announcement must apply to the identity we actually have.
         let actual_curr = receiver_fingerprint("curr_cert_der", curr_cert_der)?;
@@ -289,8 +310,9 @@ impl Announcement {
         // was read, not given by the program.
         let message = self.canonical().map_err(TlsError::params_as_proof)?;
 
-        // 3. The current signature is ALWAYS required.
-        verify_p256(curr_cert_der, &message, &self.sig_curr)
+        // 3. The current signature is ALWAYS required, in the kind of the
+        // current certificate the receiver holds.
+        verify_with_certificate(curr_cert_der, &message, &self.sig_curr)
             .map_err(|e| signature_field("sig_curr", e))?;
 
         // 4. The previous signature: required as soon as the receiver HAS a previous.
@@ -302,7 +324,8 @@ impl Announcement {
                         "the announcement states {fp} as previous, we have {actual_prev}"
                     )));
                 }
-                verify_p256(der, &message, sig).map_err(|e| signature_field("sig_prev", e))
+                verify_with_certificate(der, &message, sig)
+                    .map_err(|e| signature_field("sig_prev", e))
             }
             // The receiver HAS a previous, but the announcement is single-signed.
             // This is the attempt to ask one's way through with fewer signatures.
@@ -366,6 +389,12 @@ impl Announcement {
     /// [`MAX_CERT_PEM_LEN`] bytes are each [`TlsError::Proof`] with the text
     /// the check gives: the value was read, not given by the program *(0.12.0)*.
     ///
+    /// `sig_prev` and `sig_curr` are each read up to 6618 characters of hex,
+    /// the 3309 bytes of an ML-DSA-65 signature, the longer of the two kinds;
+    /// a longer one is [`TlsError::Proof`], refused before it is decoded. Its
+    /// length for the kind is checked by [`Announcement::verify`], against the
+    /// certificate *(0.12.0)*.
+    ///
     /// A `new_cert_pem` that is not exactly one CERTIFICATE block, by the rule
     /// of [`der_from_pem`], is [`TlsError::Pem`], as [`Announcement::verify`]
     /// refuses it; the block is not read as an X.509 certificate here
@@ -377,8 +406,8 @@ impl Announcement {
         canonical::require_component_name(&j.announcer, "announcer")
             .map_err(TlsError::params_as_proof)?;
         // DoS surface (D-item, 2026-08-11 review): the PEM comes straight off
-        // the network. A P-256 leaf is ~1 KiB; 16 KiB is generous headroom,
-        // and anything beyond it is not a certificate.
+        // the network. A P-256 leaf is ~1 KiB and an ML-DSA-65 leaf ~7.5 KiB;
+        // 16 KiB holds either, and anything beyond it is not a certificate.
         if j.new_cert_pem.len() > MAX_CERT_PEM_LEN {
             return Err(TlsError::Proof(format!(
                 "new_cert_pem is {} bytes — above the cap of {MAX_CERT_PEM_LEN}; \
@@ -441,13 +470,14 @@ impl Announcement {
     }
 }
 
-/// Refuses a `new_cert_pem` that is not an X.509 certificate with a P-256 key
-/// on the curve, read with [`p256_public_key`]: the key the next announcement
-/// is signed with. A [`TlsError::Certificate`] or [`TlsError::ProofInvalid`]
+/// Refuses a `new_cert_pem` that is not an X.509 certificate whose key is of a
+/// kind nettls makes, ECDSA P-256 on the curve or ML-DSA-65 as RFC 9881 writes
+/// it, read with [`certificate_key_kind`]: the key the next announcement is
+/// signed with. A [`TlsError::Certificate`] or [`TlsError::ProofInvalid`]
 /// carries `new_cert_pem in the announcement:` in front of its text. Both
 /// [`Announcement::new`] and [`Announcement::verify`] check it here *(0.12.0)*.
-fn require_p256_new_cert(new_cert_pem: &str) -> Result<(), TlsError> {
-    p256_public_key(&der_from_pem(new_cert_pem)?)
+fn require_known_kind_new_cert(new_cert_pem: &str) -> Result<(), TlsError> {
+    certificate_key_kind(&der_from_pem(new_cert_pem)?)
         .map(|_| ())
         .map_err(|e| match e {
             TlsError::Certificate(s) => {
@@ -472,9 +502,9 @@ fn receiver_fingerprint(field: &str, der: &[u8]) -> Result<String, TlsError> {
     })
 }
 
-/// A [`TlsError::ProofInvalid`] from [`verify_p256`] for the signature
-/// `field` of an announcement, with `field` in front of its text; any other
-/// class as it is *(0.12.0)*.
+/// A [`TlsError::ProofInvalid`] from [`verify_with_certificate`] for the
+/// signature `field` of an announcement, with `field` in front of its text;
+/// any other class as it is *(0.12.0)*.
 fn signature_field(field: &str, e: TlsError) -> TlsError {
     match e {
         TlsError::ProofInvalid(s) => TlsError::ProofInvalid(format!("{field}: {s}")),
@@ -496,11 +526,16 @@ mod tests {
     }
 
     pub(super) fn generation(name: &str) -> Gen {
-        let m = TlsMaterial::load(&CertSource::self_signed(SelfSignedParams::new(
-            name,
-            [name],
-        )))
-        .expect("self-signed");
+        generation_from(SelfSignedParams::new(name, [name]))
+    }
+
+    /// A generation whose certificate has a key of `kind` (0.12.0).
+    pub(super) fn generation_of(name: &str, kind: crate::KeyKind) -> Gen {
+        generation_from(SelfSignedParams::new(name, [name]).key(kind))
+    }
+
+    fn generation_from(params: SelfSignedParams) -> Gen {
+        let m = TlsMaterial::load(&CertSource::self_signed(params)).expect("self-signed");
         let der = m.cert_chain()[0].as_ref().to_vec();
         let pkcs8 = crate::pkcs8::pkcs8_p256(m.key_der(), &der).expect("pkcs8");
         let pem = String::from_utf8(crate::pem::encode("CERTIFICATE", &der).unwrap()).unwrap();
@@ -694,11 +729,11 @@ mod tests {
     }
 
     #[test]
-    fn a_new_certificate_without_a_p256_key_is_rejected() {
+    fn a_new_certificate_of_a_kind_nettls_does_not_make_is_rejected() {
         // 0.12.0: it carries the key the next announcement must be signed with.
         let c0 = generation("c0");
         let c1 = generation("c1");
-        let c2 = generation("c2");
+        let c2 = generation_of("c2", crate::KeyKind::EcdsaP256);
         let ed25519 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
         let ed25519_cert = rcgen::CertificateParams::new(vec!["c2".to_string()])
             .unwrap()
@@ -709,7 +744,7 @@ mod tests {
                 .unwrap();
         // The last bit of the point's y flipped: the key keeps its form but is
         // not on the curve.
-        let point = p256_public_key(&c2.der).unwrap();
+        let point = crate::signature::p256_public_key(&c2.der).unwrap();
         let at = c2
             .der
             .windows(point.len())
@@ -721,7 +756,10 @@ mod tests {
             String::from_utf8(crate::pem::encode("CERTIFICATE", &off_curve_der).unwrap()).unwrap();
 
         for (new_cert_pem, reason) in [
-            (ed25519_cert.pem(), "not ECDSA (id-ecPublicKey)"),
+            (
+                ed25519_cert.pem(),
+                "neither ECDSA (id-ecPublicKey) nor ML-DSA-65 (id-ml-dsa-65)",
+            ),
             (not_a_certificate, "new_cert_pem in the announcement: "),
             (off_curve, "is not a point on the curve P-256"),
         ] {
@@ -737,8 +775,8 @@ mod tests {
                 new_fp,
                 new_cert_pem: new_cert_pem.clone(),
                 sent_at: 100,
-                sig_prev: Some(crate::signature::sign_p256(&c0.pkcs8, &message).unwrap()),
-                sig_curr: crate::signature::sign_p256(&c1.pkcs8, &message).unwrap(),
+                sig_prev: Some(sign_with_certificate_key(&c0.pkcs8, "prev", &message).unwrap()),
+                sig_curr: sign_with_certificate_key(&c1.pkcs8, "curr", &message).unwrap(),
             };
             let refused = received
                 .verify("gateway", Some(&c0.der), &c1.der)
@@ -949,18 +987,110 @@ mod tests {
     }
 
     #[test]
-    fn a_signature_over_144_hex_characters_is_refused_before_it_is_decoded() {
-        // 0.12.0: 146 characters of valid lowercase hex, 73 bytes.
+    fn a_signature_over_6618_hex_characters_is_refused_before_it_is_decoded() {
+        // 0.12.0: the bound is an ML-DSA-65 signature, 3309 bytes; 3310 bytes
+        // of valid lowercase hex are refused, in either field.
         let c0 = generation("c0");
         let c1 = generation("c1");
-        let k = Announcement::new("gateway", None, (&c0.fp, &c0.pkcs8), &c1.pem, 100).unwrap();
+        let c2 = generation("c2");
+        let k = Announcement::new(
+            "gateway",
+            Some((&c0.fp, &c0.pkcs8)),
+            (&c1.fp, &c1.pkcs8),
+            &c2.pem,
+            100,
+        )
+        .unwrap();
+        let at_bound = "00".repeat(3309);
         let mut j = k.to_json().unwrap();
-        j.sig_curr = "00".repeat(73);
-        let err = Announcement::from_json(&j).unwrap_err();
-        assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
+        (j.sig_prev, j.sig_curr) = (Some(at_bound.clone()), at_bound);
+        Announcement::from_json(&j).expect("a signature at the bound is read");
+
+        let over = "00".repeat(3310);
+        for (field, j) in [
+            ("sig_curr", {
+                let mut j = k.to_json().unwrap();
+                j.sig_curr = over.clone();
+                j
+            }),
+            ("sig_prev", {
+                let mut j = k.to_json().unwrap();
+                j.sig_prev = Some(over.clone());
+                j
+            }),
+        ] {
+            let err = Announcement::from_json(&j).unwrap_err();
+            assert!(matches!(err, TlsError::Proof(_)), "{err:?}");
+            assert!(
+                err.to_string().contains(&format!(
+                    "{field} is 6620 bytes of hex, over the bound of 6618 for a signature"
+                )),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_signature_of_the_other_kind_than_its_certificate_does_not_hold() {
+        // 0.12.0: the receiver's certificate decides the kind, each way.
+        use crate::KeyKind::{EcdsaP256, MlDsa65};
+        for (held, signer) in [(MlDsa65, EcdsaP256), (EcdsaP256, MlDsa65)] {
+            let c0 = generation_of("c0", held);
+            let c1 = generation_of("c1", held);
+            let c2 = generation("c2");
+            let other = generation_of("other", signer);
+            for (prev_key, curr_key, field) in [
+                (&c0.pkcs8, &other.pkcs8, "sig_curr"),
+                (&other.pkcs8, &c1.pkcs8, "sig_prev"),
+            ] {
+                let k = Announcement::new(
+                    "gateway",
+                    Some((&c0.fp, prev_key)),
+                    (&c1.fp, curr_key),
+                    &c2.pem,
+                    100,
+                )
+                .unwrap();
+                let err = k.verify("gateway", Some(&c0.der), &c1.der).unwrap_err();
+                assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+                assert!(
+                    err.to_string()
+                        .contains(&format!("does not hold: {field}: ")),
+                    "{err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_ml_dsa_65_signature_altered_or_of_the_wrong_length_is_refused() {
+        // 0.12.0: krypto refuses a signature that is not 3309 bytes before it
+        // verifies, and nettls gives that as a signature that does not hold.
+        let c0 = generation_of("c0", crate::KeyKind::MlDsa65);
+        let c1 = generation_of("c1", crate::KeyKind::MlDsa65);
+        let k = Announcement::new("gateway", None, (&c0.fp, &c0.pkcs8), &c1.pem, 100).unwrap();
+        k.verify("gateway", None, &c0.der)
+            .expect("it holds as made");
+        assert_eq!(k.sig_curr.len(), krypto::sign::MLDSA65_SIG_LEN);
+
+        let mut altered = k.clone();
+        altered.sig_curr[1000] ^= 0x01;
+        let err = altered.verify("gateway", None, &c0.der).unwrap_err();
+        assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+        assert!(
+            err.to_string().contains(
+                "sig_curr: the ML-DSA-65 signature does not hold against the issuer's certificate"
+            ),
+            "{err}"
+        );
+
+        let mut short = k.clone();
+        short.sig_curr.pop();
+        let err = short.verify("gateway", None, &c0.der).unwrap_err();
+        assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
         assert!(
             err.to_string()
-                .contains("sig_curr is 146 bytes of hex, over the bound of 144 for a signature"),
+                .contains("an ML-DSA-65 signature must be 3309 bytes, got 3308"),
             "{err}"
         );
     }
@@ -2462,6 +2592,43 @@ mod archive_tests {
         assert_eq!(v.len(), 2);
         assert_eq!(v[0], a);
         assert_eq!(v[1], b);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_announcement_with_two_ml_dsa_65_signatures_fits_every_bound_it_meets() {
+        // 0.12.0: two signatures of 3309 bytes each and an ML-DSA-65
+        // certificate, in the archive and, for the certificate, in the
+        // identity document.
+        use super::tests::generation_of;
+        let ml_dsa = crate::KeyKind::MlDsa65;
+        let c0 = generation_of("c0", ml_dsa);
+        let c1 = generation_of("c1", ml_dsa);
+        let c2 = generation_of("c2", ml_dsa);
+        let k = Announcement::new(
+            "gateway",
+            Some((&c0.fp, &c0.pkcs8)),
+            (&c1.fp, &c1.pkcs8),
+            &c2.pem,
+            1,
+        )
+        .unwrap();
+        let line = serde_json::to_string(&k.to_json().unwrap()).unwrap();
+        assert!(line.len() <= MAX_ARCHIVE_LINE_LEN, "{}", line.len());
+        let d = tmpdir("ml-dsa");
+        archive(&d, &k).unwrap();
+        assert_eq!(read_archive(&d).unwrap(), (vec![k], 0));
+
+        assert!(c2.pem.len() <= MAX_CERT_PEM_LEN, "{}", c2.pem.len());
+        IdentityJson::new(
+            &c2.fp,
+            c2.pem.clone(),
+            None,
+            crate::announcer::Mode::Rolling,
+            5,
+            None,
+        )
+        .unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -90,10 +90,11 @@ pub enum TlsError {
     /// communication stays down until an operator approves anew.
     Chain(String),
     /// Could not produce a signature: a key krypto cannot sign with — a
-    /// certificate key that is not ECDSA P-256, or a hybrid private key that is
-    /// not 64 bytes *(0.12.0)* — or a failure inside krypto, with krypto's
-    /// reason. A random source that does not answer as the hybrid signs is
-    /// [`TlsError::Random`] *(0.12.0)*.
+    /// certificate key that is neither ECDSA P-256 nor ML-DSA-65 in the seed
+    /// form, or a hybrid private key that is not 64 bytes *(0.12.0)* — or a
+    /// failure inside krypto, with krypto's reason. A random source that does
+    /// not answer as the hybrid or ML-DSA-65 signs is [`TlsError::Random`]
+    /// *(0.12.0)*.
     Sign(String),
     /// A call of the retired signed support statement *(0.12.0)*:
     /// [`SupportStatement::signed`](crate::capability::SupportStatement::signed),

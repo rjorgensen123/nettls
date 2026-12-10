@@ -89,16 +89,19 @@ pub enum CertOrigin {
 ///
 /// An ML-DSA-65 certificate is served in TLS 1.3 only, and only to a peer that
 /// offers ML-DSA-65 among its signature schemes. A server that browsers reach,
-/// and one whose transport policy allows TLS 1.2, uses ECDSA P-256.
+/// and one whose transport policy allows TLS 1.2, names ECDSA P-256.
+///
+/// The announcement is signed with the certificates' keys, each in its own
+/// kind, so a chain moves from one kind to the other by ordinary rotations
+/// *(0.12.0)*.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum KeyKind {
-    /// ECDSA on the curve P-256: an `id-ecPublicKey` key on `prime256v1`. The
-    /// default.
+    /// ECDSA on the curve P-256: an `id-ecPublicKey` key on `prime256v1`.
     EcdsaP256,
     /// ML-DSA-65 (FIPS 204) alone, as RFC 9881 puts it in a certificate: an
     /// `id-ml-dsa-65` key of 1952 bytes. A key nettls generates is PKCS#8 in
-    /// the seed form.
+    /// the seed form. The default.
     MlDsa65,
 }
 
@@ -112,9 +115,9 @@ impl fmt::Display for KeyKind {
 }
 
 /// `id-ecPublicKey` (1.2.840.10045.2.1), the key type of an EC key.
-const ID_EC_PUBLIC_KEY: &str = "1.2.840.10045.2.1";
+pub(crate) const ID_EC_PUBLIC_KEY: &str = "1.2.840.10045.2.1";
 /// `id-ml-dsa-65` (2.16.840.1.101.3.4.3.18), the key type of an ML-DSA-65 key.
-const ID_ML_DSA_65: &str = "2.16.840.1.101.3.4.3.18";
+pub(crate) const ID_ML_DSA_65: &str = "2.16.840.1.101.3.4.3.18";
 
 impl KeyKind {
     /// The kind of the key in the X.509 certificate `cert_der` *(0.12.0)*:
@@ -139,13 +142,13 @@ impl KeyKind {
                 Err(TlsError::ProofInvalid(_)) => Ok(None),
                 Err(e) => Err(e),
             },
-            ID_ML_DSA_65
-                if spki.algorithm.parameters.is_none()
-                    && spki.subject_public_key.unused_bits == 0
-                    && spki.subject_public_key.data.len() == krypto::sign::MLDSA65_PUBLIC_LEN =>
-            {
-                Ok(Some(KeyKind::MlDsa65))
-            }
+            ID_ML_DSA_65 => match crate::signature::mldsa65_public_key(cert_der) {
+                Ok(_) => Ok(Some(KeyKind::MlDsa65)),
+                // The certificate was read above, so a refusal is about the
+                // key: one of the three rules of RFC 9881 is broken.
+                Err(TlsError::ProofInvalid(_)) => Ok(None),
+                Err(e) => Err(e),
+            },
             _ => Ok(None),
         }
     }
@@ -169,7 +172,8 @@ pub struct SelfSignedParams {
     /// Lifetime in days. Must be `1..=`[`MAX_VALID_DAYS`].
     pub valid_days: u32,
     /// The kind of key the certificate carries *(0.12.0)*;
-    /// [`KeyKind::EcdsaP256`] unless set.
+    /// [`KeyKind::MlDsa65`] unless set. A certificate that browsers, or peers
+    /// on TLS 1.2, must accept names [`KeyKind::EcdsaP256`].
     pub key: KeyKind,
 }
 
@@ -179,14 +183,14 @@ impl Default for SelfSignedParams {
             common_name: "nettls self-signed".to_string(),
             sans: vec!["localhost".to_string(), "127.0.0.1".to_string()],
             valid_days: 365,
-            key: KeyKind::EcdsaP256,
+            key: KeyKind::MlDsa65,
         }
     }
 }
 
 impl SelfSignedParams {
-    /// Builds parameters with CN and SAN list; lifetime 365 days, an ECDSA
-    /// P-256 key.
+    /// Builds parameters with CN and SAN list; lifetime 365 days, an
+    /// ML-DSA-65 key *(0.12.0)*.
     pub fn new(
         common_name: impl Into<String>,
         sans: impl IntoIterator<Item = impl Into<String>>,
@@ -195,7 +199,7 @@ impl SelfSignedParams {
             common_name: common_name.into(),
             sans: sans.into_iter().map(Into::into).collect(),
             valid_days: 365,
-            key: KeyKind::EcdsaP256,
+            key: KeyKind::MlDsa65,
         }
     }
 
@@ -693,8 +697,9 @@ impl TlsMaterial {
     ///
     /// A key in PKCS#8 is passed through whatever its kind, an ML-DSA-65 key
     /// too *(0.12.0)*. [`Announcer::prepare`](crate::announcer::Announcer::prepare)
-    /// signs only with an ECDSA P-256 key, and refuses another with
-    /// [`TlsError::Sign`].
+    /// signs with an ECDSA P-256 key or an ML-DSA-65 key in the seed form, each
+    /// in its own kind, and refuses another with [`TlsError::Sign`]
+    /// *(0.12.0)*.
     pub fn anchor_pkcs8(&self) -> Result<krypto::SecretBuf, TlsError> {
         let der = self.leaf_der()?.to_vec();
         crate::pkcs8::pkcs8_p256(self.key_der(), &der)
@@ -1772,18 +1777,11 @@ mod tests {
     }
 
     #[test]
-    fn a_generated_certificate_has_an_ecdsa_p256_key_unless_asked_otherwise() {
-        // 0.12.0
-        assert_eq!(SelfSignedParams::default().key, KeyKind::EcdsaP256);
+    fn a_generated_certificate_has_an_ml_dsa_65_key_unless_asked_otherwise() {
+        // 0.12.0: the key is PKCS#8 in the seed form.
+        assert_eq!(SelfSignedParams::default().key, KeyKind::MlDsa65);
         let m =
             TlsMaterial::load(&CertSource::self_signed(SelfSignedParams::new("a", ["a"]))).unwrap();
-        assert_eq!(m.key_kind().unwrap(), Some(KeyKind::EcdsaP256));
-    }
-
-    #[test]
-    fn a_generated_certificate_has_an_ml_dsa_65_key_when_asked() {
-        // 0.12.0: the key is PKCS#8 in the seed form.
-        let m = TlsMaterial::load(&CertSource::self_signed(ml_dsa_params())).unwrap();
         assert_eq!(m.key_kind().unwrap(), Some(KeyKind::MlDsa65));
         let PrivateKeyDer::Pkcs8(key) = m.key_der() else {
             panic!("a generated key is PKCS#8");
@@ -1792,6 +1790,16 @@ mod tests {
             key.secret_pkcs8_der().len(),
             krypto::sign::MLDSA65_PKCS8_LEN
         );
+    }
+
+    #[test]
+    fn a_generated_certificate_has_an_ecdsa_p256_key_when_asked() {
+        // 0.12.0
+        let m = TlsMaterial::load(&CertSource::self_signed(
+            SelfSignedParams::new("a", ["a"]).key(KeyKind::EcdsaP256),
+        ))
+        .unwrap();
+        assert_eq!(m.key_kind().unwrap(), Some(KeyKind::EcdsaP256));
     }
 
     #[test]

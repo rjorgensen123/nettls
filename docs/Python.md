@@ -40,18 +40,19 @@ Log `origin()` at startup, for the reason Usage gives, and `repaired()`, the lis
 repaired in the directory *(0.12.0)*. A stored identity that cannot be loaded is an error, not a
 reason for a new one.
 
-The certificate's key is ECDSA P-256 unless the parameters ask for another *(0.12.0)*:
+The certificate's key is ML-DSA-65 unless the parameters name another *(0.12.0)*:
 
 ```python
 params = nettls.SelfSignedParams.new("my service", ["localhost"])
-params.key = nettls.KeyKind.MlDsa65                # or nettls.SelfSignedParams(key=nettls.KeyKind.MlDsa65)
+params.key = nettls.KeyKind.EcdsaP256              # or nettls.SelfSignedParams(key=nettls.KeyKind.EcdsaP256)
 material = nettls.TlsMaterial.load(nettls.CertSource.auto("/tls", params))
-print(material.key_kind())                         # ML-DSA-65; KeyKind.of_certificate(der) reads any certificate
+print(material.key_kind())                         # ECDSA P-256; KeyKind.of_certificate(der) reads any certificate
 ```
 
 An ML-DSA-65 certificate is served in TLS 1.3 only, and only to a peer that offers ML-DSA-65, as
 every nettls client whose policy allows TLS 1.3 does; a server that browsers reach, or whose policy
-allows TLS 1.2, keeps ECDSA P-256. [Usage: step 2](Usage.md#step-2--turn-on-https) says more.
+allows TLS 1.2, names ECDSA P-256, as above, and so does `announcer.mode1_params`.
+[Usage: step 2](Usage.md#step-2--turn-on-https) says more.
 
 The connection is `nettls_py.stream`, which exists only in Python, as does `nettls_py.sslcontext`
 (below): Rust consumers drive rustls themselves, and Python has nothing that can. A caller with its
@@ -132,8 +133,8 @@ argument on `Trust.client_config_with`.
 
 The default `TransportPolicy()` allows TLS 1.3 with the X25519MLKEM768 hybrid alone and
 AES-256-GCM alone, so two nettls ends have nothing to negotiate *(0.12.0)*. It is made for another
-nettls end. A server that browsers reach chooses a transport policy, and the ready-made way is one
-line *(0.12.0)*:
+nettls end. A server that browsers reach makes its certificate with an ECDSA P-256 key, as above,
+and chooses a transport policy; the ready-made way is one line *(0.12.0)*:
 
 ```python
 browsers = nettls.TransportPolicy.browsers(nettls.BrowserSupport.Normal)
@@ -318,11 +319,17 @@ A key change is only as strong as the old key: where the old key may be compromi
 with a new key the operator hands out *(0.12.0)*. krypto states that
 signing runs on a thread with a stack of 320 KiB in an optimised build and 576 KiB in a debug
 build, as it measured them on x86-64 Linux; a Python thread whose stack is too small, as one set
-with `threading.stack_size` can be, ends the interpreter. The announcement and the support
-statement are signed with ECDSA P-256, with the certificate's key, so an announcer whose
-certificate has an ML-DSA-65 key cannot make an announcement: `prepare` raises `SignError`
-*(0.12.0)*. The TLS handshake is signed with the certificate's key, which is ECDSA P-256 for the
-certificates nettls makes, or ML-DSA-65 when the program asks for it *(0.12.0)*.
+with `threading.stack_size` can be, ends the interpreter. The announcement and the TLS handshake
+are signed with the certificate's key, in the kind of that key: ML-DSA-65 for the certificates
+nettls makes, or ECDSA P-256 when the program names it *(0.12.0)*. Each signature in an
+announcement is verified with the certificate the receiver holds for its key, so a chain moves from
+ECDSA P-256 to ML-DSA-65 by ordinary rotations, and every end must run a nettls that knows
+ML-DSA-65 before the first of them, as [Usage: step 5](Usage.md#step-5--if-you-chose-mode-2)
+says. Signing with an ML-DSA-65 certificate key runs, by krypto's measure, on a thread with a stack
+of 296 KiB in an optimised build and 472 KiB in a debug build; an ECDSA P-256 certificate key needs
+krypto's ECDSA P-256 functions alone, which run on one of 36 KiB and 123 KiB. `nettls_py.signature` has
+`mldsa65_public_key`, `sign_mldsa65` and `verify_mldsa65` beside the ECDSA P-256 functions, with
+the same answers as in Rust *(0.12.0)*.
 
 **The side that rotates** binds a `RotatingResolver` once and lets the `Announcer` drive it. The
 announcer keeps its own keys on disk, locked with the password, and picks up where it was after a

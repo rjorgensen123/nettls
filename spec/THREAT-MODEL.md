@@ -1,6 +1,6 @@
 # THREAT-MODEL (nettls) — post-quantum focus
 
-**Spec version:** 0.11 (2026-12-09) · **Applies from:** nettls 0.12.0
+**Spec version:** 0.12 (2026-12-10) · **Applies from:** nettls 0.12.0
 **Status:** the beginning of nettls' own specification, written with the post-quantum question
 as the focus. Everything else the full specification will cover is left for later, deliberately.
 Changes in 0.2: the post-quantum hybrid key exchange is adopted (§4) — the aws-lc-rs provider
@@ -25,6 +25,9 @@ Changes in 0.10: the signed support statement is retired, so of the messages onl
 is signed with the certificates' keys (§4).
 Changes in 0.11: a reader of the announcer's directory holds the keys of three generations at
 once, and the two-signature rule does not guard against that (§3, §5).
+Changes in 0.12: the certificates nettls makes have an ML-DSA-65 key unless the program names
+ECDSA P-256, and the announcement is signed with each certificate's key in its own kind; what still
+rests on ECDSA P-256, and what aws-lc does when its random source fails (§1, §2, §4).
 
 This document says what nettls is meant to withstand, so the design can be judged and not only
 the code. It stands on nettls alone and on public sources (References).
@@ -32,8 +35,9 @@ the code. It stands on nettls alone and on public sources (References).
 ## 1. What nettls is, for this purpose
 
 A TLS building block: rustls with one explicit crypto provider (aws-lc-rs), the self-signed
-ECDSA P-256 certificates it generates, SHA-256 fingerprint pinning on the client side, and the
-announcement protocol for asynchronous certificate rotation with two-signature continuity. TLS
+certificates it generates, with an ML-DSA-65 key unless the program names ECDSA P-256, SHA-256
+fingerprint pinning on the client side, and the announcement protocol for asynchronous
+certificate rotation with two-signature continuity. TLS
 and certificate generation are rustls and rcgen on that provider, except the cipher of the
 opt-in AEGIS-256 TLS suite, which is the `aegis` crate. The primitives outside them (signatures,
 key derivation, encryption at rest) are krypto's, and so is the sealed envelope nettls makes,
@@ -45,7 +49,7 @@ envelope form, which it opens and never makes.
 | Ref | Asset | Examples |
 |---|---|---|
 | A1 | Traffic on the TLS channel | confidentiality and integrity of everything sent over it |
-| A2 | Private keys | the keys of the current, the previous and the next serving certificate; the signing keys (the hybrid, ML-DSA-65 with Ed25519, or an Ed25519 key where the program stays on the earlier form) and the envelope recipient's key (X-Wing, or X25519 where the caller has chosen it), which the caller holds and hands in for a call |
+| A2 | Private keys | the keys of the current, the previous and the next serving certificate, each ML-DSA-65 or ECDSA P-256; the signing keys (the hybrid, ML-DSA-65 with Ed25519, or an Ed25519 key where the program stays on the earlier form) and the envelope recipient's key (X-Wing, or X25519 where the caller has chosen it), which the caller holds and hands in for a call |
 | A3 | Rotation state | the announcer's own files (its key pairs, the previous-key file, the pending-rotation file), the announcement archive, and the peer state the caller stores |
 
 What nettls holds about a peer is public: a fingerprint, a certificate, or a public signing key
@@ -95,15 +99,33 @@ the caller hands in.
   new. A program that moves from an Ed25519 key to a hybrid key brings the new key to its
   peers by the operator's hand, or by a key change in which the old key vouches for the new
   one.
-- **What remains open against N3: the ECDSA P-256 certificates, and the announcement, which is
-  signed with the certificates' keys.** The private key of a certificate can be computed from
-  the certificate, which is public, and whoever has it can impersonate and sign announcements
-  for as long as that certificate is accepted. Forging a certificate gains nothing, because the
-  pin is the fingerprint of the whole certificate. The two-signature rule guards against a
-  stolen key, not against a CRQC: both keys it rests on can then be computed from the
-  certificates. This needs a CRQC while the certificate is still accepted, so it is an attack on
-  connections made then, not on traffic recorded earlier. Closing it takes a post-quantum key in
-  the certificate, or a signing key of its own for the announcement; nettls has neither.
+- **Against N3 on the handshake and the announcement, the promise is the ML-DSA-65
+  certificate.** The certificates nettls makes have an ML-DSA-65 key unless the program names
+  ECDSA P-256. The handshake is signed with the certificate's key, and the announcement with the
+  keys of the certificates the receiver holds, each in its own kind. With ML-DSA-65 certificates
+  neither rests on ECDSA P-256: an announcement holds against a CRQC as soon as one of the
+  signatures the receiver requires is made with an ML-DSA-65 key. The key in the certificate is
+  pure ML-DSA-65, not a hybrid: there is no classical half beside it, so it holds as long as
+  ML-DSA-65 does.
+- **What remains open against N3: what still rests on ECDSA P-256.** The private key of an ECDSA
+  P-256 certificate can be computed from the certificate, which is public, and whoever has it can
+  impersonate and sign announcements for as long as that certificate is accepted; the
+  two-signature rule guards against a stolen key, not against a CRQC, when both keys it rests on
+  can be computed. That holds for a chain that is still on ECDSA P-256; for the first step of a
+  change, where the first ML-DSA-65 certificate is vouched for by the ECDSA P-256 signatures of
+  the keys already trusted, so whoever computes those keys while they are trusted can announce a
+  certificate of their own in its place; and for a certificate a program keeps on ECDSA P-256,
+  such as one that browsers reach. Forging a certificate gains nothing, because the pin is the
+  fingerprint of the whole certificate. This needs a CRQC while the certificate is still
+  accepted, so it is an attack on connections made then, not on traffic recorded earlier.
+- **aws-lc ends the process when its random source fails.** In the source of aws-lc-sys at the
+  version in `Cargo.lock`, `RAND_bytes` always returns 1: when its entropy source fails, aws-lc's
+  random generator calls `abort()` itself (`crypto/fipsmodule/rand/rand.c`). ML-DSA key
+  generation and signing draw from that generator, like every other use of it, so a failing
+  source ends the process there too, and no error comes back. nettls makes the key of an
+  ML-DSA-65 certificate with rcgen, and rustls signs the handshake, both on aws-lc-rs, so a random
+  source that fails there ends the program; nettls cannot turn it into an error. The announcement
+  is signed with krypto, which gives a failing random source back as an error.
 - **Against N1/N3 on the sealed envelope, the promise is the hybrid too.** The envelope is
   krypto's HPKE envelope with X-Wing as its key encapsulation: ML-KEM-768 and X25519 combined,
   secure as long as either part holds, with AES-256-GCM for the content. An envelope recorded

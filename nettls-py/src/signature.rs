@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! `nettls::signature`: P-256 signatures with the anchor key, hex, and the
-//! kind of a signing key the caller holds (0.12.0).
+//! `nettls::signature`: ECDSA P-256 and ML-DSA-65 (0.12.0) signatures with a
+//! certificate's key, hex, and the kind of a signing key the caller holds
+//! (0.12.0).
 
 use pyo3::prelude::*;
 use pyo3::types::PyModule;
@@ -74,11 +75,38 @@ fn sign_p256(pkcs8: &[u8], message: &[u8]) -> PyResult<Bytes> {
         .map_err(err)
 }
 
+/// `nettls::signature::mldsa65_public_key` (0.12.0).
+#[pyfunction]
+fn mldsa65_public_key(cert_der: &[u8]) -> PyResult<Bytes> {
+    nettls::signature::mldsa65_public_key(cert_der)
+        .map(bytes)
+        .map_err(err)
+}
+
+/// `nettls::signature::verify_mldsa65` (0.12.0).
+#[pyfunction]
+fn verify_mldsa65(cert_der: &[u8], message: &[u8], signature: &[u8]) -> PyResult<()> {
+    nettls::signature::verify_mldsa65(cert_der, message, signature).map_err(err)
+}
+
+/// `nettls::signature::sign_mldsa65` (0.12.0). `pkcs8` goes straight into
+/// locked memory; the `bytes` stays as Python keeps it.
+#[pyfunction]
+fn sign_mldsa65(pkcs8: &[u8], message: &[u8]) -> PyResult<Bytes> {
+    let key = hold(pkcs8, "a private key")?;
+    nettls::signature::sign_mldsa65(&key, message)
+        .map(bytes)
+        .map_err(err)
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SignatureKind>()?;
     m.add_function(wrap_pyfunction!(from_hex, m)?)?;
     m.add_function(wrap_pyfunction!(p256_public_key, m)?)?;
     m.add_function(wrap_pyfunction!(verify_p256, m)?)?;
     m.add_function(wrap_pyfunction!(sign_p256, m)?)?;
+    m.add_function(wrap_pyfunction!(mldsa65_public_key, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_mldsa65, m)?)?;
+    m.add_function(wrap_pyfunction!(sign_mldsa65, m)?)?;
     Ok(())
 }

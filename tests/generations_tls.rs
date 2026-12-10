@@ -22,7 +22,7 @@ use std::sync::Arc;
 use nettls::announcement::{Announcement, Handled, Receipt};
 use nettls::generations::{Generation, Trust};
 use nettls::pin::{Rejection, classify};
-use nettls::{CertSource, SelfSignedParams, TlsMaterial};
+use nettls::{CertSource, KeyKind, SelfSignedParams, TlsMaterial};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -44,11 +44,16 @@ impl Gen {
 }
 
 fn generation() -> Gen {
-    let material = TlsMaterial::load(&CertSource::self_signed(SelfSignedParams::new(
-        "localhost",
-        ["localhost"],
-    )))
-    .expect("self-signed");
+    generation_from(SelfSignedParams::new("localhost", ["localhost"]))
+}
+
+/// One generation whose certificate has a key of `kind` (0.12.0).
+fn generation_of(kind: KeyKind) -> Gen {
+    generation_from(SelfSignedParams::new("localhost", ["localhost"]).key(kind))
+}
+
+fn generation_from(params: SelfSignedParams) -> Gen {
+    let material = TlsMaterial::load(&CertSource::self_signed(params)).expect("self-signed");
     let der = material.cert_chain()[0].as_ref().to_vec();
     let pem = pem_of(&der);
     let fp = material.fingerprint_sha256();
@@ -1763,10 +1768,19 @@ fn restart_after_editing_previous_key(
     name: &str,
     edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
 ) -> Result<nettls::announcer::Announcer, nettls::TlsError> {
+    restart_after_editing_previous_key_of(name, generation(), edit)
+}
+
+/// [`restart_after_editing_previous_key`] with `c0` as the anchor, whose key
+/// becomes the previous key (0.12.0).
+fn restart_after_editing_previous_key_of(
+    name: &str,
+    c0: Gen,
+    edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+) -> Result<nettls::announcer::Announcer, nettls::TlsError> {
     use nettls::announcer::{Announcer, OwnMaterial, Schedule};
 
     nettls::install_crypto_provider();
-    let c0 = generation();
     let dir = dir_with(name, &c0);
     let resolver = Arc::new(nettls::RotatingResolver::new(&c0.material).unwrap());
     let a = announcer_in(&dir, &c0, &resolver);
@@ -1942,16 +1956,39 @@ fn a_previous_key_whose_current_is_not_a_fingerprint_is_refused_at_start() {
 }
 
 #[test]
-fn a_previous_key_that_is_not_a_usable_p256_key_is_refused_at_start() {
-    // 0.12.0: one byte changed in the private scalar.
+fn a_previous_key_of_neither_kind_is_refused_at_start() {
+    // 0.12.0: the first byte of the PKCS#8 changed, so krypto reads the key
+    // as neither an ECDSA P-256 key nor an ML-DSA-65 key.
     let name = "prev-changed-key";
     let err = restart_after_editing_previous_key(name, |m| {
+        let byte = &mut m["pkcs8"][0];
+        *byte = (byte.as_u64().unwrap() ^ 1).into();
+    })
+    .err()
+    .expect("a changed key is refused");
+    proof_for_previous_key_file(
+        name,
+        err,
+        "`pkcs8`: neither a usable ECDSA P-256 private key",
+    );
+}
+
+#[test]
+fn a_previous_ecdsa_p256_key_with_a_changed_scalar_byte_is_refused_at_start() {
+    // 0.12.0: the PKCS#8 carries the public point, which the changed scalar
+    // does not give, so krypto refuses the key.
+    let name = "prev-changed-p256-scalar";
+    let err = restart_after_editing_previous_key_of(name, generation_of(KeyKind::EcdsaP256), |m| {
         let byte = &mut m["pkcs8"][40];
         *byte = (byte.as_u64().unwrap() ^ 1).into();
     })
     .err()
     .expect("a changed key is refused");
-    proof_for_previous_key_file(name, err, "`pkcs8`: not a usable ECDSA P-256 private key");
+    proof_for_previous_key_file(
+        name,
+        err,
+        "`pkcs8`: neither a usable ECDSA P-256 private key",
+    );
 }
 
 #[test]
@@ -1998,7 +2035,7 @@ fn an_anchor_whose_key_cannot_sign_starts_and_prepare_refuses_before_anything_is
         );
         let err = a.prepare(100).unwrap_err();
         assert!(matches!(err, nettls::TlsError::Sign(_)), "{err:?}");
-        let text = format!("{key}: not a usable ECDSA P-256 private key");
+        let text = format!("{key}: neither a usable ECDSA P-256 private key");
         assert!(err.to_string().contains(&text), "{err}");
         assert!(!dir.join("new").exists(), "prepare made a new certificate");
         assert!(
@@ -2094,4 +2131,287 @@ fn a_pending_rotation_whose_key_in_new_is_missing_is_io_for_that_key_at_start() 
         )),
         "{err}"
     );
+}
+
+// --------------------------------------------------------------------------- //
+// The kind of each signature follows the certificate whose key made it (0.12.0)
+// --------------------------------------------------------------------------- //
+
+/// The kinds of an announcement's signatures, `sig_prev` and `sig_curr`, by
+/// their length as sent: an ML-DSA-65 signature is 3309 bytes, an ECDSA P-256
+/// signature at most 72.
+fn signature_kinds(k: &Announcement) -> (Option<KeyKind>, KeyKind) {
+    let kind = |hex: &str| match hex.len() / 2 {
+        krypto::sign::MLDSA65_SIG_LEN => KeyKind::MlDsa65,
+        n if n <= 72 => KeyKind::EcdsaP256,
+        n => panic!("a signature of {n} bytes is of neither kind"),
+    };
+    let j = k.to_json().unwrap();
+    (j.sig_prev.as_deref().map(kind), kind(&j.sig_curr))
+}
+
+/// The kind of the key in the new certificate `k` carries.
+fn new_certificate_kind(k: &Announcement) -> Option<KeyKind> {
+    let new = Generation::from_pem(k.new_cert_pem()).unwrap();
+    KeyKind::of_certificate(new.der()).unwrap()
+}
+
+/// `g`'s certificate as a generation a receiver holds.
+fn held(g: &Gen) -> Generation {
+    Generation::from_der(g.material.cert_chain()[0].as_ref().to_vec()).unwrap()
+}
+
+/// An announcer named "gateway" over `dir`, with `own` as its anchor, making
+/// its certificates by `params`, and waiting for "service".
+fn announcer_with(
+    dir: &std::path::Path,
+    params: SelfSignedParams,
+    resolver: &Arc<nettls::RotatingResolver>,
+    own: nettls::announcer::OwnMaterial,
+) -> nettls::announcer::Announcer {
+    use nettls::announcer::{Announcer, Schedule};
+    Announcer::new(
+        "gateway",
+        dir,
+        params,
+        resolver.clone(),
+        own,
+        Schedule::new(vec!["service".to_string()], 0).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+/// "service" acknowledges `a`'s pending announcement, and `a` switches at `now`.
+fn acknowledge_and_switch(a: &nettls::announcer::Announcer, now: i64) {
+    let (receipt, key) = receipt_for(a, "service");
+    a.acked("service", &receipt, &key).unwrap();
+    a.roll_if_ready(now)
+        .unwrap()
+        .unwrap_or_else(|| panic!("the switch at {now} did not happen"));
+}
+
+/// A chain on ECDSA P-256 whose program leaves the kind at its default reaches
+/// pure ML-DSA-65 in three rotations: the ECDSA P-256 keys sign for the first
+/// ML-DSA-65 certificate, then the ML-DSA-65 key signs as current and the
+/// ECDSA P-256 key as previous, then both are ML-DSA-65. The receiver holds a
+/// previous certificate from the start, so both signatures are verified at
+/// each step, and it meets each new certificate in a TLS handshake.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chain_on_ecdsa_p256_reaches_ml_dsa_65_in_three_rotations() {
+    use KeyKind::{EcdsaP256, MlDsa65};
+    use nettls::announcer::{DAY_S, OwnMaterial};
+    use nettls::generations::{Generations, Received};
+
+    nettls::install_crypto_provider();
+    let before = generation_of(EcdsaP256);
+    let c0 = generation_of(EcdsaP256);
+    let dir = dir_with("p256-to-ml-dsa", &c0);
+    let resolver = Arc::new(nettls::RotatingResolver::new(&c0.material).unwrap());
+    let a = announcer_with(
+        &dir,
+        SelfSignedParams::new("localhost", ["localhost"]),
+        &resolver,
+        OwnMaterial {
+            previous: Some((before.fp_bar(), before.key())),
+            current: (c0.fp_bar(), c0.key()),
+        },
+    );
+    let trust =
+        Trust::from_state(Generations::restore(Some(held(&before)), held(&c0), None).unwrap());
+
+    // A server that reads the resolver live: it swaps when the resolver does.
+    let port = free_port();
+    let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let r = resolver.clone();
+    let srv = tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let cfg = r.server_config().unwrap();
+            tokio::spawn(async move {
+                if let Ok(mut s) = tokio_rustls::TlsAcceptor::from(cfg).accept(tcp).await {
+                    let _ = s.write_all(b"hey").await;
+                    let _ = s.shutdown().await;
+                }
+            });
+        }
+    });
+    connect_to(&trust, port).await.expect("c0 gets through");
+
+    let steps = [
+        (EcdsaP256, EcdsaP256),
+        (EcdsaP256, MlDsa65),
+        (MlDsa65, MlDsa65),
+    ];
+    for (step, (prev, curr)) in (0i64..).zip(steps) {
+        let now = 100 + step * (DAY_S + 1);
+        let k = a.prepare(now).unwrap();
+        assert_eq!(signature_kinds(&k), (Some(prev), curr), "rotation {step}");
+        assert_eq!(new_certificate_kind(&k), Some(MlDsa65), "rotation {step}");
+        assert_eq!(trust.receive(&k, "gateway").unwrap(), Received::Stored);
+        acknowledge_and_switch(&a, now);
+        connect_to(&trust, port)
+            .await
+            .expect("the announced certificate gets through");
+        assert_eq!(
+            trust.state().unwrap().current().fingerprint(),
+            k.new_fingerprint()
+        );
+    }
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A chain that starts on ML-DSA-65, generation 0 included: the first
+/// announcement carries one ML-DSA-65 signature; a start reads the ML-DSA-65
+/// key back from the previous-key file, which has no field for the kind, and
+/// that key signs the next announcement as previous; a start with that
+/// rotation pending gives the same announcement back, and it switches.
+#[test]
+fn a_chain_on_ml_dsa_65_rotates_across_restarts() {
+    use KeyKind::MlDsa65;
+    use nettls::announcer::{DAY_S, OwnMaterial};
+    use nettls::generations::{Generations, Received};
+
+    nettls::install_crypto_provider();
+    let c0 = generation_of(MlDsa65);
+    let dir = dir_with("ml-dsa-chain", &c0);
+    let resolver = Arc::new(nettls::RotatingResolver::new(&c0.material).unwrap());
+    let start = || {
+        announcer_with(
+            &dir,
+            SelfSignedParams::new("localhost", ["localhost"]).key(MlDsa65),
+            &resolver,
+            OwnMaterial {
+                previous: None,
+                current: (c0.fp_bar(), c0.key()),
+            },
+        )
+    };
+    let mut receiver = Generations::from_approval(held(&c0));
+
+    let a = start();
+    let first = a.prepare(100).unwrap();
+    assert_eq!(signature_kinds(&first), (None, MlDsa65));
+    assert_eq!(new_certificate_kind(&first), Some(MlDsa65));
+    assert_eq!(
+        receiver.receive(&first, "gateway").unwrap(),
+        Received::Stored
+    );
+    acknowledge_and_switch(&a, 100);
+    assert!(receiver.observed(first.new_fingerprint()));
+    drop(a);
+
+    let file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("previous-key.json")).unwrap()).unwrap();
+    assert_eq!(
+        file["pkcs8"].as_array().unwrap().len(),
+        krypto::sign::MLDSA65_PKCS8_LEN
+    );
+
+    let later = 100 + DAY_S + 1;
+    let a = start();
+    let second = a.prepare(later).unwrap();
+    drop(a);
+
+    let a = start();
+    assert_eq!(a.pending().unwrap().as_ref(), Some(&second));
+    assert_eq!(signature_kinds(&second), (Some(MlDsa65), MlDsa65));
+    assert_eq!(
+        receiver.receive(&second, "gateway").unwrap(),
+        Received::Stored
+    );
+    acknowledge_and_switch(&a, later);
+    drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A program that names ECDSA P-256 in its parameters stays on it: the new
+/// certificate is ECDSA P-256, and so is every signature, before and after the
+/// switch.
+#[test]
+fn a_program_that_names_ecdsa_p256_stays_on_it_through_a_rotation() {
+    use KeyKind::EcdsaP256;
+    use nettls::announcer::{DAY_S, OwnMaterial};
+    use nettls::generations::{Generations, Received};
+
+    nettls::install_crypto_provider();
+    let c0 = generation_of(EcdsaP256);
+    let dir = dir_with("p256-stays", &c0);
+    let resolver = Arc::new(nettls::RotatingResolver::new(&c0.material).unwrap());
+    let a = announcer_with(
+        &dir,
+        SelfSignedParams::new("localhost", ["localhost"]).key(EcdsaP256),
+        &resolver,
+        OwnMaterial {
+            previous: None,
+            current: (c0.fp_bar(), c0.key()),
+        },
+    );
+    let mut receiver = Generations::from_approval(held(&c0));
+
+    let k = a.prepare(100).unwrap();
+    assert_eq!(signature_kinds(&k), (None, EcdsaP256));
+    assert_eq!(new_certificate_kind(&k), Some(EcdsaP256));
+    assert_eq!(receiver.receive(&k, "gateway").unwrap(), Received::Stored);
+    acknowledge_and_switch(&a, 100);
+
+    let next = a.prepare(100 + DAY_S + 1).unwrap();
+    assert_eq!(signature_kinds(&next), (Some(EcdsaP256), EcdsaP256));
+    assert_eq!(new_certificate_kind(&next), Some(EcdsaP256));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One changed seed byte in an ML-DSA-65 previous key makes a different key:
+/// the seed form has nothing to check it against, so the start loads it, and a
+/// receiver that holds the previous certificate refuses the next announcement
+/// on `sig_prev`.
+#[test]
+fn a_changed_seed_in_an_ml_dsa_65_previous_key_loads_and_receivers_refuse_sig_prev() {
+    use KeyKind::MlDsa65;
+    use nettls::announcer::{DAY_S, OwnMaterial};
+    use nettls::generations::{Generations, Received};
+
+    nettls::install_crypto_provider();
+    let c0 = generation_of(MlDsa65);
+    let dir = dir_with("prev-changed-ml-dsa-seed", &c0);
+    let resolver = Arc::new(nettls::RotatingResolver::new(&c0.material).unwrap());
+    let start = || {
+        announcer_with(
+            &dir,
+            SelfSignedParams::new("localhost", ["localhost"]).key(MlDsa65),
+            &resolver,
+            OwnMaterial {
+                previous: None,
+                current: (c0.fp_bar(), c0.key()),
+            },
+        )
+    };
+    let mut receiver = Generations::from_approval(held(&c0));
+
+    let a = start();
+    let first = a.prepare(100).unwrap();
+    assert_eq!(
+        receiver.receive(&first, "gateway").unwrap(),
+        Received::Stored
+    );
+    acknowledge_and_switch(&a, 100);
+    assert!(receiver.observed(first.new_fingerprint()));
+    drop(a);
+
+    // Byte 40 lies in the 32-byte seed, after the 22 bytes of the prefix.
+    let file = dir.join("previous-key.json");
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let byte = &mut json["pkcs8"][40];
+    *byte = (byte.as_u64().unwrap() ^ 1).into();
+    std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let a = start();
+    let next = a.prepare(100 + DAY_S + 1).unwrap();
+    let err = receiver.receive(&next, "gateway").unwrap_err();
+    assert!(matches!(err, nettls::TlsError::ProofInvalid(_)), "{err:?}");
+    assert!(err.to_string().contains("sig_prev: "), "{err}");
+    drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -150,7 +150,8 @@ def resigned(m: nettls.TlsMaterial, not_before: str, not_after: str) -> nettls.T
 
     The dates are UTCTime (`YYMMDDHHMMSSZ`), the form the generated certificate
     already has, so only the signature changes length. No key is stored with
-    the tests: the key is `m`'s own.
+    the tests: the key is `m`'s own, and it signs in its own kind, ECDSA P-256
+    or ML-DSA-65 (0.12.0).
     """
     der = m.cert_chain()[0]
     tbs_at = 4 if der[1] == 0x82 else 3
@@ -162,7 +163,10 @@ def resigned(m: nettls.TlsMaterial, not_before: str, not_after: str) -> nettls.T
     tbs[v + 19 : v + 32] = not_after.encode()
     alg = der[tbs_end : _end(der, tbs_end)]
     pkcs8 = m.anchor_pkcs8()
-    sig = nettls.signature.sign_p256(pkcs8, bytes(tbs))
+    if m.key_kind() == nettls.KeyKind.EcdsaP256:
+        sig = nettls.signature.sign_p256(pkcs8, bytes(tbs))
+    else:
+        sig = nettls.signature.sign_mldsa65(pkcs8, bytes(tbs))
     cert = _tlv(0x30, bytes(tbs) + alg + _tlv(0x03, b"\x00" + sig))
     return nettls.TlsMaterial.load(
         nettls.CertSource.pem(

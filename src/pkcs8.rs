@@ -53,9 +53,9 @@ pub(crate) fn pkcs8_p256(
             })
         }
         _ => Err(TlsError::Sign(
-            "the private key is not an EC key (probably RSA) — signing requires ECDSA \
-             P-256, which is what `nettls` generates by default. An RSA certificate can still be \
-             served and pinned statically, it just cannot rotate."
+            "the private key is not an EC key (probably RSA) — signing requires an ECDSA \
+             P-256 key, or an ML-DSA-65 key in PKCS#8 as `nettls` generates it. An RSA \
+             certificate can still be served and pinned statically, it just cannot rotate."
                 .to_string(),
         )),
     }
@@ -169,14 +169,13 @@ fn pkcs8_from_parts(scalar: &[u8; SCALAR_LEN], point: &[u8; POINT_LEN]) -> Vec<u
 mod tests {
     use super::*;
     use crate::material::TlsMaterial;
-    use crate::{CertSource, SelfSignedParams};
+    use crate::{CertSource, KeyKind, SelfSignedParams};
 
     #[test]
     fn a_sec1_key_becomes_the_pkcs8_of_its_certificate() {
-        let m = TlsMaterial::load(&CertSource::self_signed(SelfSignedParams::new(
-            "gateway",
-            ["gateway"],
-        )))
+        let m = TlsMaterial::load(&CertSource::self_signed(
+            SelfSignedParams::new("gateway", ["gateway"]).key(KeyKind::EcdsaP256),
+        ))
         .unwrap();
         let cert = m.cert_chain()[0].as_ref().to_vec();
         // The same key in the SEC1 form an operator may hand in: the scalar

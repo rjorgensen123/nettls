@@ -44,6 +44,35 @@ field.
 From 0.14.10 rcgen makes ML-DSA keys behind the feature nettls already uses.
 `base64` 0.23.1 and `pem` 4.0.0 come with it.
 
+### ⚠ Changed — the announcement is signed in the kind of each certificate's key *(2026-12-10)*
+
+A signature in an announcement is ECDSA P-256 or ML-DSA-65, as the certificate
+whose key made it: a receiver takes the kind from the certificate it holds,
+never from the message. The form `nettls-rotate/v2` is unchanged, and the new
+certificate is of either kind. A chain on ECDSA P-256 so reaches ML-DSA-65 by
+ordinary rotations: from the third, both signatures are ML-DSA-65.
+`mldsa65_public_key`, `verify_mldsa65` and `sign_mldsa65` are new, in Python
+too. A signature field is read up to 6618 hex characters; it was 144.
+
+### ⚠ Changed — ML-DSA-65 is the kind of key by default *(2026-12-10)*
+
+`SelfSignedParams::new` and `default`, and with them `mode2_params`, name
+ML-DSA-65; `mode1_params`, the certificate users see, names ECDSA P-256. An
+announcer whose parameters name no kind makes its next certificate with
+ML-DSA-65. Every end must run a nettls that takes ML-DSA-65 before that
+rotation: 0.12.0-rc2 refuses the announcement, and 0.11.0 and 0.12.0-rc1
+acknowledge it and cannot connect after the switch. ML-DSA-65 works in TLS 1.3
+only, with a peer that offers it: a server that browsers reach, a policy that
+allows TLS 1.2, and a program that stays on ECDSA P-256 name it with
+`.key(KeyKind::EcdsaP256)`.
+
+### Changed — the specification says what rests on ECDSA P-256 now *(2026-12-10)*
+
+`spec/SPEC-rotation.md` 0.3 and `spec/THREAT-MODEL.md` 0.12. With ML-DSA-65
+certificates the handshake and the announcement no longer rest on ECDSA P-256.
+What still does is named: a chain still on ECDSA P-256, the first step of a
+change, and a certificate a program keeps on ECDSA P-256.
+
 ## [0.12.0-rc2] — 2026-12-09
 
 *A second pre-release, made to test today's code as a whole, end to end, before

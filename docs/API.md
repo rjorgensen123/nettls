@@ -168,10 +168,11 @@ impl SelfSignedParams {
     pub fn key(self, key: KeyKind) -> Self;           // 0.12.0
 }
 ```
-`Default` is CN `"nettls self-signed"`, SANs `localhost` and `127.0.0.1`, 365 days, an ECDSA P-256
-key; `new` also sets 365 days and an ECDSA P-256 key. `key` is the kind of key the certificate
-carries, `KeyKind::EcdsaP256` unless set *(0.12.0)*; `mode1_params` and `mode2_params` leave it
-so. Strings that parse as IP addresses become IP SANs, the rest DNS SANs. A generated
+`Default` is CN `"nettls self-signed"`, SANs `localhost` and `127.0.0.1`, 365 days, an ML-DSA-65
+key; `new` also sets 365 days and an ML-DSA-65 key *(0.12.0)*. `key` is the kind of key the
+certificate carries, `KeyKind::MlDsa65` unless set *(0.12.0)*; `mode2_params` leaves it so, and
+`mode1_params`, the certificate users see, sets `KeyKind::EcdsaP256` *(0.12.0)*. A certificate that
+browsers or peers on TLS 1.2 must accept names `KeyKind::EcdsaP256`. Strings that parse as IP addresses become IP SANs, the rest DNS SANs. A generated
 certificate is valid from one hour before it is made, so that a clock a little behind does not find
 it not yet valid, until `valid_days` days after it is made: it lives `valid_days` days and one hour.
 
@@ -222,15 +223,16 @@ is rustls' `PeerIncompatible(NoCipherSuitesInCommon)`, which `pin::classify` rea
 `handshake_failure` (`HandshakeFailureAlert`). Against a client that does not offer ML-DSA-65 the
 server's error is `PeerIncompatible(NoSignatureSchemesInCommon)`, `Other` to `classify`, and the
 client hears `handshake_failure`. A server that browsers reach, or whose policy allows TLS 1.2,
-uses ECDSA P-256.
+names ECDSA P-256.
 
 The sizes, as measured: a generated ML-DSA-65 certificate with the default names is about 5.5 KB as
 DER and 7.5 KB as PEM, against about 350 and 530 bytes for ECDSA P-256, and its private key is 54
 bytes of PKCS#8, against 138. Under the 16 KiB a generated certificate's PEM may take, an ML-DSA-65
 certificate with a short common name holds 25 names of 253 bytes, or 100 names of 64 bytes.
 
-An `Announcer` signs only with ECDSA P-256 keys: see `Announcer::prepare` and `Announcement::new`
-for what they answer for an ML-DSA-65 certificate.
+An announcement is signed with the certificates' keys, each in its own kind, so a chain moves
+from one kind to the other by ordinary rotations: see `Announcer::prepare` and
+`Announcement::verify` *(0.12.0)*.
 
 ### `CertSource`
 
@@ -356,8 +358,8 @@ construction, nothing else. **Since 0.8.3 it is a `krypto::SecretBuf`** (was `Ve
 memory, wiped on drop, `[REDACTED]` in `Debug`, readable only through `expose`. A PKCS#8 key is
 passed through as it is, whatever its algorithm and form *(0.12.0)*: an ML-DSA-65 key nettls
 generates is the 54-byte seed form, and one loaded from elsewhere in another PKCS#8 form is given
-in that form. An `Announcer` whose anchor key is not ECDSA P-256
-starts and serves, and `prepare` refuses with `Sign` *(0.12.0)*. A SEC1 key (EC PRIVATE KEY) is
+in that form. An `Announcer` whose anchor key is neither ECDSA P-256 nor ML-DSA-65 in the seed
+form starts and serves, and `prepare` refuses with `Sign` *(0.12.0)*. A SEC1 key (EC PRIVATE KEY) is
 built into PKCS#8 with the public point from the certificate: a certificate whose key is not an
 uncompressed P-256 point is `ProofInvalid`, and a SEC1 key not in the strict P-256 form is `Sign`.
 Any other key, an RSA PRIVATE KEY, is `Sign`.
@@ -395,6 +397,10 @@ reserved once at that file's bound of 1 MiB, and is wiped *(0.12.0)*. What nettl
   ECDSA P-256 key, with `krypto::sign::ecdsa_p256_sign`, and when such a key is checked with
   `ecdsa_p256_public`: krypto parses the key into the `p256` crate's signing key, which wipes its
   scalar when it is dropped, and overwrites the stack afterwards *(0.12.0)*.
+- What krypto's ML-DSA-65 signing leaves on the stack, when a message is signed with a
+  certificate's ML-DSA-65 key, with `krypto::sign::mldsa65_sign`, and when such a key is checked
+  with `mldsa65_public`: krypto hands ML-DSA the seed where it lies in locked memory, wipes the key
+  expanded from it when it is dropped, and overwrites the stack afterwards *(0.12.0)*.
 - What krypto's X25519 key agreement leaves on the stack when an envelope in nettls' own earlier
   form is opened: `krypto::exchange::x25519_shared` copies the recipient's X25519 private key onto
   the stack and builds the shared secret in x25519-dalek's types, and krypto overwrites the stack
@@ -711,16 +717,16 @@ certificate included, with `TlsError::Certificate` *(0.12.0)*. `from_pem` refuse
 not exactly one CERTIFICATE block with `Pem`, PEM with another PEM block or with text outside the
 CERTIFICATE block with `Pem` too *(0.12.0)*, and PEM over `MAX_CERT_PEM_LEN` with `Params`, as
 `der_from_pem` does *(0.12.0)*. A `Generation` may hold any key type, but `receive` verifies an
-announcement with the ECDSA P-256 key of `current`, and of `previous` when there is one: with a key
-of another kind there, no announcement verifies, and the signature check is `ProofInvalid`, naming
-`sig_curr` or `sig_prev` *(0.12.0)*.
+announcement with the key of `current`, and of `previous` when there is one, each in its own kind,
+ECDSA P-256 or ML-DSA-65 *(0.12.0)*: with a key of another kind there, no announcement verifies,
+and the signature check is `ProofInvalid`, naming `sig_curr` or `sig_prev` *(0.12.0)*.
 
 `Generation::from_der` fails with `TlsError::Encode` when the fingerprint cannot be encoded as hex
 *(0.12.0)*.
 
 A certificate given as DER is at most 1 MiB in the calls that parse it *(0.12.0)*:
-`Generation::from_der`, `p256_public_key` and `verify_p256`, and the verify call that reads a key
-from a certificate with them, `Announcement::verify` (the receiver's certificates, also through
+`Generation::from_der`, `p256_public_key`, `verify_p256`, `mldsa65_public_key` and
+`verify_mldsa65` *(0.12.0)*, and the verify call that reads a key from a certificate with them, `Announcement::verify` (the receiver's certificates, also through
 `Recognition::verify` and `Context`). More is `Params`, refused before it is parsed.
 `Announcement::verify` compares the receiver's fingerprints before it reads a key, and refuses a
 certificate of the receiver's over 1 MiB with `Params` before it hashes it, naming `curr_cert_der`
@@ -889,20 +895,36 @@ impl Announcement {
 is refused before anything else *(0.12.0)*. Before it is compared, `expected_announcer` must be a
 component name; one outside the rule is `Params`, and is not shown *(0.12.0)*.
 
-`verify` requires `new_cert_pem` to be an X.509 certificate with a P-256 key, right after the
-fingerprint check and before the rest is checked: it is the key the next announcement is signed
-with *(0.12.0)*. `new` refuses a `new_cert_pem` that is not such a certificate by the same check,
-with the same class and text, before anything is signed *(0.12.0)*. A `new_cert_pem` without
-exactly one CERTIFICATE block is `Pem`, and so is one with another PEM block or with text outside
-the CERTIFICATE block, by the rule of `der_from_pem` *(0.12.0)*; one whose block is not exactly
-one X.509 certificate is `Certificate`, and one whose key is not an EC key on the curve P-256,
-read as `p256_public_key` reads it, is `ProofInvalid`; the last two texts begin with
-`new_cert_pem in the announcement:` *(0.12.0)*. In `verify`, a `new_fingerprint` that is not the
-SHA-256 of `new_cert_pem` is `ProofInvalid`. `new` does not check that a fingerprint in `prev` or `curr` belongs to the key
-beside it: a wrong pair makes an announcement that does not verify. A signing key `sign_p256`
-refuses is `Sign`, with krypto's reason *(0.12.0)*. For an ML-DSA-65 certificate, `new` answers in
-this order *(0.12.0)*: an ML-DSA-65 key in `new_cert_pem` is `ProofInvalid`, since that check runs
-before anything is signed; otherwise an ML-DSA-65 key in `curr` or `prev` is `Sign`.
+`verify` requires `new_cert_pem` to be an X.509 certificate whose key is of a kind nettls makes,
+ECDSA P-256 or ML-DSA-65, right after the fingerprint check and before the rest is checked: it is
+the key the next announcement is signed with *(0.12.0)*. `new` refuses a `new_cert_pem` that is
+not such a certificate by the same check, with the same class and text, before anything is signed
+*(0.12.0)*. A `new_cert_pem` without exactly one CERTIFICATE block is `Pem`, and so is one with
+another PEM block or with text outside the CERTIFICATE block, by the rule of `der_from_pem`
+*(0.12.0)*; one whose block is not exactly one X.509 certificate is `Certificate`, and one whose
+key is of neither kind is `ProofInvalid`: an EC key with the reason `p256_public_key` gives, an
+`id-ml-dsa-65` key not as RFC 9881 writes it with the reason `mldsa65_public_key` gives, any other
+key with its OID; the last two texts begin with `new_cert_pem in the announcement:` *(0.12.0)*. In
+`verify`, a `new_fingerprint` that is not the SHA-256 of `new_cert_pem` is `ProofInvalid`. `new`
+does not check that a fingerprint in `prev` or `curr` belongs to the key beside it: a wrong pair
+makes an announcement that does not verify.
+
+**Each key signs in its own kind** *(0.12.0)*. `new` reads the kind of each key from the key
+itself: an ECDSA P-256 key in PKCS#8 makes an ECDSA P-256 signature, as `sign_p256` does, and an
+ML-DSA-65 key in the seed form an ML-DSA-65 signature, as `sign_mldsa65` does. The key's length
+decides which reader krypto is asked: a key of 54 bytes, the length of the seed form, goes to the
+ML-DSA-65 reader alone, any other to the ECDSA P-256 reader alone. A key the reader refuses is
+`Sign`, naming the key ("the current signing key", "the previous signing key"), the reader asked,
+and krypto's reason. `verify` verifies each signature in the kind of the receiver's
+certificate that holds its key: `sig_curr` with `curr_cert_der`, `sig_prev` with `prev_cert_der`,
+an ECDSA P-256 certificate as `verify_p256` does and an ML-DSA-65 certificate as `verify_mldsa65`
+does. Nothing in the message names the kind, and nothing is tried in the other kind: a signature of
+the other kind does not hold. An ML-DSA-65 signature that is not 3309 bytes is refused by krypto as
+a format error before it verifies anything, and nettls gives that as `ProofInvalid`, with krypto's
+text, which gives the length. A receiver's certificate whose key is of neither kind is
+`ProofInvalid`. Each of these names `sig_curr` or `sig_prev`. So a chain moves from ECDSA P-256 to
+ML-DSA-65 by ordinary rotations, and a receiver follows without knowing that a change is under
+way.
 
 The order of the checks in `verify`: the expected announcer and the announcer, `new_fingerprint`
 against `new_cert_pem`, the key in `new_cert_pem`, `curr_cert_der` against `curr_fingerprint`,
@@ -915,7 +937,11 @@ over-large `curr_cert_der` or `prev_cert_der` is `Params` at its place in that o
 `AnnouncementJson` (serialized form; the field names are contract): `v` · `announcer` ·
 `prev_fingerprint` · `curr_fingerprint` · `new_fingerprint` · `new_cert_pem` · `sent_at` ·
 `sig_prev` · `sig_curr`. `prev_fingerprint` and `sig_prev` are optional, and left out of the JSON
-when absent.
+when absent. `from_json` reads each signature up to 6618 hex characters, the 3309 bytes of an
+ML-DSA-65 signature, the longer of the two kinds; a longer one is `Proof`, refused before it is
+decoded *(0.12.0)*. An announcement with two ML-DSA-65 signatures and an ML-DSA-65 certificate with
+the default names is about 21 KB of JSON, well within the bounds it meets: a line of the archive
+(64 KiB), the pending-rotation file (1 MiB) and the JSON text the Python binding reads (1 MiB).
 
 `to_json` fails with `TlsError::Encode` when a signature cannot be encoded as hex *(0.12.0)*.
 
@@ -1251,10 +1277,10 @@ pub fn check_mode(ours: Mode, theirs: Mode) -> ModeCheck;  // compares, NEVER ne
 impl ModeCheck { pub fn message(&self, peer: &str) -> Option<String>; pub fn can_roll(&self) -> bool; }
 
 pub fn mode2_params(common_name: impl Into<String>, sans: impl IntoIterator<Item = impl Into<String>>)
-    -> SelfSignedParams;                                                           // always 30 days
+    -> SelfSignedParams;                                   // always 30 days; an ML-DSA-65 key (0.12.0)
 pub fn mode1_params(common_name: impl Into<String>, sans: impl IntoIterator<Item = impl Into<String>>,
                     days: Option<u32>) -> Result<SelfSignedParams, TlsError>;
-                    // None → 90 days; below 47 or above 365 → Params
+                    // None → 90 days; below 47 or above 365 → Params; an ECDSA P-256 key (0.12.0)
 pub fn mode1_should_warn(now: i64, expires: i64) -> bool;                          // at 30 days left
 ```
 
@@ -1456,7 +1482,7 @@ impl Announcer {
     pub fn prepare(&self, now: i64) -> Result<Announcement, TlsError>;   // create + persist + announce; idempotent
         // Io for the previous-key file while the previous key is missing and nothing is pending (0.12.0)
         // Sign, before anything is made or written, when nothing is pending and the current or the
-        // previous signing key is not a usable ECDSA P-256 key (0.12.0)
+        // previous signing key is neither a usable ECDSA P-256 key nor a usable ML-DSA-65 key (0.12.0)
     pub fn acked(&self, peer: &str, receipt: &Receipt, pinned_pubkey: &[u8])
         -> Result<(), TlsError>;   // verifies before it strikes; persists (0.12.0)
     pub fn acked_handled(&self, peer: &str, handled: &Handled, pinned_pubkey: &[u8])
@@ -1518,13 +1544,16 @@ been handed out, and `acked`,
 directory sync after the write of a `prepare` failed, the promise is in place, and the next start
 restores it as pending *(0.12.0)*. With nothing
 pending, `prepare` checks the current signing key, and the previous one when there is one, wherever
-it came from, before anything is made or written: one that is not a usable ECDSA P-256 key is
-`Sign`, naming the key, with krypto's reason *(0.12.0)*. An announcer whose anchor or previous
-certificate has an ML-DSA-65 key therefore gets `Sign` from `prepare`. With ECDSA P-256 keys and
-`params` whose `key` is `KeyKind::MlDsa65`, `prepare` makes and writes the new pair in `new/`, and
-then `Announcement::new` refuses it with `ProofInvalid`: nothing is announced or promised, the next
-`prepare` makes another pair there and is refused the same way, and the next start removes `new/`
-*(0.12.0)*. A switch
+it came from, before anything is made or written: one that is neither a usable ECDSA P-256 key nor
+a usable ML-DSA-65 key in the seed form is `Sign`, naming the key, with the reader asked, read
+from the key's length as `Announcement::new` reads it, and krypto's reason *(0.12.0)*. Each key signs the announcement in its own kind, read from the key itself, and
+the new certificate has a key of the kind `params` names, `KeyKind::MlDsa65` unless the program
+names `KeyKind::EcdsaP256`, whatever the kind of the keys that sign for it *(0.12.0)*. So a chain on
+ECDSA P-256 whose `params` leave the kind at its default moves to ML-DSA-65 by ordinary rotations:
+at the first, the ECDSA P-256 keys already trusted sign for the first ML-DSA-65 certificate; at
+the next, the ML-DSA-65 key signs as current and the ECDSA P-256 key as previous; from the third
+both signatures are ML-DSA-65. No new generation 0 is needed, and a program stays on ECDSA P-256
+through its rotations by naming that kind in `params`. A switch
 writes the file with the previous key, then the new pair, and reads them back before anything in
 memory moves: if one of these steps fails, nothing in memory moves and the next call tries again,
 but nothing already written is undone: the file with the previous key may be written, and the new
@@ -1565,12 +1594,18 @@ the stored chain is checked against the material,
 and the 24-hour cap holds across the restart. The file with the previous key must name the
 certificate it belongs to and when the pair came about. One that lacks either, as files written
 before 0.10.0 do, is refused at start *(0.12.0)*. Its `fingerprint` and `current` must each be 64
-lowercase hex characters, and its `pkcs8` an ECDSA P-256 private key krypto can sign with; any of
-these faults is `Proof`, naming the previous-key file and the field, refused before the pair in
+lowercase hex characters, and its `pkcs8` a private key krypto can sign with, an ECDSA P-256 key or
+an ML-DSA-65 key in the seed form, the kind read from the key itself, since the file has no field
+for it *(0.12.0)*; any of these faults is `Proof`, naming the previous-key file and the field, refused before the pair in
 `dir` is loaded or written. The text says that the material was not loaded or written, and that
 an operator must put a good copy of the file back, or start the announcer over with an empty
 directory and a new anchor; what the start had repaired before it follows after "; before this, "
-*(0.12.0)*.
+*(0.12.0)*. What the start can check of the key differs by kind *(0.12.0)*: an ECDSA P-256 key
+that does not hold together, such as one with a changed byte in its scalar, is refused when its
+PKCS#8 carries the public point, as the keys nettls makes and builds do, since krypto's reader
+checks the key against it; an ML-DSA-65 key in the seed form carries nothing to check it against,
+so a changed seed is a different key, the start loads it, and it shows when receivers that hold
+the previous certificate refuse the next announcement on `sig_prev`.
 
 A start without the previous-key file *(0.12.0)*: with no file of the current pair in `dir`, or the
 anchor's own, the anchor is current, as before. The pair of another certificate becomes current,
@@ -1976,17 +2011,16 @@ peer, so `summary()` gives it as it is.
 Since 0.8.0 the primitives live in `krypto` (0.5): encoding is `krypto::hex::encode`, the hybrid
 signature of the approval, the receipt and the handled message is `krypto::sign::mldsa65_ed25519_*`
 *(0.12.0)* (private keys as `krypto::SecretBuf`; the constants `MLDSA65_ED25519_PRIVATE_LEN` (64),
-`MLDSA65_ED25519_PUBLIC_LEN` (1984) and `MLDSA65_ED25519_SIG_LEN` (3373) are krypto's), and ECDSA
-P-256 is `krypto::sign::ecdsa_p256_*`. nettls has no public function of its own for the hybrid: the
+`MLDSA65_ED25519_PUBLIC_LEN` (1984) and `MLDSA65_ED25519_SIG_LEN` (3373) are krypto's), ECDSA
+P-256 is `krypto::sign::ecdsa_p256_*`, and ML-DSA-65 alone, for a certificate's key, is
+`krypto::sign::mldsa65_*` *(0.12.0)*. nettls has no public function of its own for the hybrid: the
 messages sign and verify with it, and a caller makes its key with krypto. The earlier form of the
 approval, the receipt and the handled message, and the old key of a key change when it is held in
 the earlier kind, use Ed25519 alone,
-`krypto::sign::ed25519_*`, which krypto marks as on the way out *(0.12.0)*. The announcement is
-signed with ECDSA P-256, with the certificate's key, so an announcer whose certificate has an
-ML-DSA-65 key cannot make one: `Announcer::prepare` answers `Sign` *(0.12.0)*. The TLS handshake is
-signed with the certificate's key, which is ECDSA P-256 for the certificates nettls makes, or
-ML-DSA-65 when the program asks for it; ECDSA P-256 does not hold against a quantum computer
-*(0.12.0)*. What remains here is the §6 domain:
+`krypto::sign::ed25519_*`, which krypto marks as on the way out *(0.12.0)*. The announcement and
+the TLS handshake are signed with the certificate's key, in the kind of that key: ML-DSA-65 for
+the certificates nettls makes, or ECDSA P-256 when the program names it; ECDSA P-256 does not hold
+against a quantum computer *(0.12.0)*. What remains here is the §6 domain:
 
 ```rust
 #[non_exhaustive]
@@ -1998,6 +2032,10 @@ pub fn from_hex(s: &str) -> Result<Vec<u8>, TlsError>;    // §6.5 field: non-em
 pub fn p256_public_key(cert_der: &[u8]) -> Result<Vec<u8>, TlsError>;             // X.509 → SEC1 point
 pub fn sign_p256(pkcs8: &krypto::SecretBuf, message: &[u8]) -> Result<Vec<u8>, TlsError>;  // → krypto::sign; key never leaves the lock (0.8.3)
 pub fn verify_p256(cert_der: &[u8], message: &[u8], signature: &[u8]) -> Result<(), TlsError>;
+
+pub fn mldsa65_public_key(cert_der: &[u8]) -> Result<Vec<u8>, TlsError>;          // X.509 → the 1952-byte key (0.12.0)
+pub fn sign_mldsa65(pkcs8: &krypto::SecretBuf, message: &[u8]) -> Result<Vec<u8>, TlsError>;  // → krypto::sign, 3309 bytes (0.12.0)
+pub fn verify_mldsa65(cert_der: &[u8], message: &[u8], signature: &[u8]) -> Result<(), TlsError>;   // (0.12.0)
 ```
 
 `p256_public_key` refuses bytes left over after the certificate, and a key whose parameters do not
@@ -2018,6 +2056,25 @@ and gives the ASN.1 DER signature over SHA-256, deterministic (RFC 6979), the fo
 takes. Every refusal is `Sign` with krypto's reason *(0.12.0)*: a message over
 `krypto::MAX_DATA_BYTES`, a key over krypto's 512 bytes for a P-256 PKCS#8 key, or one krypto
 cannot read as a P-256 key.
+
+*(0.12.0)* The ML-DSA-65 functions are their neighbours for a certificate with an ML-DSA-65 key,
+pure ML-DSA-65 with the empty context as RFC 9881 gives it. `mldsa65_public_key` gives the 1952
+bytes of an `id-ml-dsa-65` key as RFC 9881 writes it, by the rules `KeyKind::of_certificate` reads
+it with: no parameters, no unused bits, 1952 bytes. Another key, or one that breaks a rule, is
+`ProofInvalid`; bytes that are not exactly one certificate are `Certificate`, and more than 1 MiB of
+DER is `Params`, refused before it is parsed. `verify_mldsa65` reads the key the same way and gives
+`ProofInvalid` for a signature that does not hold, and with krypto's text for everything else
+krypto refuses once the key is read: a signature that is not 3309 bytes, and a message over
+`krypto::MAX_DATA_BYTES`. `sign_mldsa65` takes the private key as PKCS#8 DER in the seed form of RFC
+9881, 54 bytes, the form nettls generates, and signs randomized, so two signatures over one message
+differ. A random source that does not answer is `Random`; any other refusal is `Sign` with krypto's
+reason: a message over `krypto::MAX_DATA_BYTES`, or a key that is not 54 bytes or not the seed
+form. krypto states that signing with an ML-DSA-65 key, and reading the public key of one, run on a
+thread with a stack of 296 KiB in an optimised build and 472 KiB in a debug build, as it measured
+them on x86-64 Linux; `Announcer::prepare` and `Announcement::new` do both for each ML-DSA-65 key.
+For an ECDSA P-256 key they call krypto's ECDSA P-256 functions alone, which krypto states run on a
+thread of 36 KiB in an optimised build and 123 KiB in a debug build, so signing with ECDSA P-256
+keys does not need the stack krypto's ML-DSA-65 functions take.
 
 `SignatureKind` *(0.12.0)* names the kind of a key the caller holds for the approval, the receipt,
 the handled message and the key change. `MlDsa65Ed25519`, krypto's hybrid, is the newest and the
@@ -2112,8 +2169,9 @@ order the caller gives, so both parties must give the names in the same order.
 it; a shorter one is shown escaped, as Rust's `{:?}` shows it *(0.12.0)*), a `prev_fingerprint`
 without `sig_prev` or the
 reverse, and a signature that is empty or not lowercase hex. An announcement's signature longer than
-144 hex characters, the 72 bytes of the longest DER-encoded ECDSA P-256 signature, is refused before
-it is decoded *(0.12.0)*, and so is a receipt's, a handled message's or an approval's that is not
+6618 hex characters, the 3309 bytes of an ML-DSA-65 signature, the longer of the two kinds a
+certificate's key signs with, is refused before it is decoded; its length for the kind is checked
+by `verify`, against the certificate *(0.12.0)*, and so is a receipt's, a handled message's or an approval's that is not
 exactly the length of its form's signature: 6746 hex characters, the 3373 bytes of an ML-DSA-65
 with Ed25519 signature, or in the earlier form 128, the 64 bytes of an Ed25519 signature
 *(0.12.0)*. For those three, `v` is the newest version or the earlier one, and decides the form;
@@ -2338,7 +2396,7 @@ pub enum TlsError {
 | `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json` (a `new_cert_pem` that is not exactly one CERTIFICATE block is `Pem`), an announcement `verify` finds naming one certificate twice, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a `pending-rotation.json` that cannot be parsed, not UTF-8 included, with the file's path in the text, in fixed words *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both, or whose `fingerprint`, `current` or `pkcs8` cannot be used, with the file's path in the text *(0.12.0)* |
 | `ProofInvalid` | read but does not hold; also a message whose form does not fit the kind of the key held for its sender, and a key change not from the key held or whose new key or signatures do not hold *(0.12.0)*; also a sealed value, the blob in a locked file or *(0.12.0)* the envelope, that starts with krypto's magic but was cut short, or altered so that it no longer authenticates, and an envelope within `krypto::hpke::MAX_HPKE_ENVELOPE_BYTES` but over the limit for the KEM it names *(0.12.0)*; an envelope that names another KEM than the key's, or is over `MAX_HPKE_ENVELOPE_BYTES`, is `Envelope` |
 | `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous), or an approval signed with a key not in the registry |
-| `Sign` | signing failed, with krypto's reason, but for a random source that does not answer as the hybrid signs, which is `Random` *(0.12.0)*; also a hybrid private key given to `Receipt::new`, `Handled::new` or `Approval::new` that is not 64 bytes, with krypto's text, which gives both lengths *(0.12.0)*; also a private key given to a `new_with` or to `KeyChange::new` that is not of the length its kind takes, with krypto's text *(0.12.0)*; also `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is not a usable ECDSA P-256 key *(0.12.0)* |
+| `Sign` | signing failed, with krypto's reason, but for a random source that does not answer as the hybrid or ML-DSA-65 signs, which is `Random` *(0.12.0)*; also a hybrid private key given to `Receipt::new`, `Handled::new` or `Approval::new` that is not 64 bytes, with krypto's text, which gives both lengths *(0.12.0)*; also a private key given to a `new_with` or to `KeyChange::new` that is not of the length its kind takes, with krypto's text *(0.12.0)*; also a certificate key given to `Announcement::new` that is neither a usable ECDSA P-256 key nor a usable ML-DSA-65 key in the seed form, and `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is such a key *(0.12.0)* |
 | `Negotiation` | a call of the retired signed support statement *(0.12.0)*: `SupportStatement::signed`, `SupportStatement::verify` and `choose` return it, with a text that says nettls does not negotiate an algorithm between its ends and that the program chooses the algorithm in its own code; nothing else in nettls gives it; the message is that text alone, without a prefix |
 | `Envelope` | the sealed envelope or the password lock failed: a locked file too short for its header and salt, wrong format, or a key, derivation or sealing step *(0.11.0)*, except memory for a key or a secret, in the password lock and as an envelope's key pair is made or an envelope sealed or opened, which is `LockedMemory`, and a random source that does not answer, for the nonce of the password lock, a new key pair or a seal, which is `Random` *(0.12.0)*; longer than krypto allows for a blob, or an envelope over `krypto::hpke::MAX_HPKE_ENVELOPE_BYTES` *(0.12.0)*, except a locked file on disk, which is `Io` before it is read *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)*; an envelope that names another KEM than the key's *(0.12.0)*; an envelope in nettls' own earlier form given to a key that is not X25519, or shorter than its magic and the sender's key, or longer than those and krypto's largest blob *(0.12.0)*; a sealed value cut short, or altered so that it no longer authenticates, and an envelope made longer than the limit for the KEM it names *(0.12.0)*, are `ProofInvalid` |
 | `LockedMemory` | a secret could not be held in locked memory (`mlock`, `RLIMIT_MEMLOCK`) *(0.11.0)*, also while the pair in `new/` is loaded to restore a promised rotation at start *(0.12.0)*; a secret over krypto's size limit is `Params` *(0.12.0)* |

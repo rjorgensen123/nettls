@@ -116,7 +116,8 @@ fn rejects_lifetime_outside_bounds() {
 
 #[test]
 fn debug_never_leaks_the_key() {
-    let m = TlsMaterial::load(&CertSource::self_signed(params())).unwrap();
+    // The probe below is read from a P-256 key (0.12.0).
+    let m = TlsMaterial::load(&CertSource::self_signed(params().key(KeyKind::EcdsaP256))).unwrap();
     let dbg = format!("{m:?}");
     assert!(dbg.contains("[REDACTED]"), "{dbg}");
     assert!(!dbg.to_lowercase().contains("private key"), "{dbg}");

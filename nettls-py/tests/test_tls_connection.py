@@ -11,9 +11,11 @@ import pytest
 from nettls_py.stream import HandshakeSignatureError, TlsConnection, UntrustedPeerError
 
 
-def identity(name: str) -> nettls.TlsMaterial:
+def identity(name: str, key: nettls.KeyKind | None = None) -> nettls.TlsMaterial:
     params = nettls.SelfSignedParams.new(name, ["localhost", "127.0.0.1"])
     params.valid_days = 30
+    if key is not None:
+        params.key = key
     return nettls.TlsMaterial.load(nettls.CertSource.self_signed(params))
 
 
@@ -189,9 +191,11 @@ def showing(flight: bytes, cert: bytes) -> bytes:
     return b"\x16\x03\x03" + len(out).to_bytes(2, "big") + out
 
 
-def test_a_certificate_shown_without_its_key_is_a_handshake_signature_error(server_identity):
+def test_a_certificate_shown_without_its_key_is_a_handshake_signature_error():
     # The client pins the certificate it is shown; the server signs with another key.
-    shown = identity("shown")
+    # TLS 1.2 takes an ECDSA P-256 certificate (0.12.0).
+    server_identity = identity("server", nettls.KeyKind.EcdsaP256)
+    shown = identity("shown", nettls.KeyKind.EcdsaP256)
     v, g, c = nettls.TransportVersion, nettls.TransportGroup, nettls.TransportCipher
     tls12 = nettls.TransportPolicy.exactly([v.Tls12], [g.X25519], [c.Aes256Gcm])
     client = TlsConnection.client(

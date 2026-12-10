@@ -24,7 +24,7 @@ use nettls::pin::{Rejection, classify};
 use nettls::rustls::crypto::CryptoProvider;
 use nettls::rustls::{CommonState, NamedGroup, ProtocolVersion};
 use nettls::{
-    BrowserSupport, CertSource, Expiry, RotatingResolver, SelfSignedParams, TlsMaterial,
+    BrowserSupport, CertSource, Expiry, KeyKind, RotatingResolver, SelfSignedParams, TlsMaterial,
     TransportCipher, TransportGroup, TransportPolicy, TransportVersion, install_crypto_provider,
     pinned_client_config, pinned_client_config_with, pinned_client_config_with_alpn,
     unverified_client_config, unverified_client_config_with,
@@ -35,11 +35,12 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 const GREETING: &[u8] = b"cipher agreed";
 
+/// A certificate with an ECDSA P-256 key: the peers on TLS 1.2 and the
+/// policies for browsers need one (0.12.0).
 fn material() -> TlsMaterial {
-    TlsMaterial::load(&CertSource::self_signed(SelfSignedParams::new(
-        "nettls transport",
-        ["localhost"],
-    )))
+    TlsMaterial::load(&CertSource::self_signed(
+        SelfSignedParams::new("nettls transport", ["localhost"]).key(KeyKind::EcdsaP256),
+    ))
     .unwrap()
 }
 

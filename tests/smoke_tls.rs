@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use nettls::pin::{Rejection, classify};
 use nettls::{
-    CertSource, Expiry, SelfSignedParams, TlsMaterial, TransportCipher, TransportGroup,
+    CertSource, Expiry, KeyKind, SelfSignedParams, TlsMaterial, TransportCipher, TransportGroup,
     TransportPolicy, TransportVersion, install_crypto_provider, pinned_client_config,
     pinned_client_config_with,
 };
@@ -247,8 +247,10 @@ async fn the_pinned_certificate_without_its_key_does_not_get_through() {
 #[tokio::test]
 async fn the_pinned_certificate_without_its_key_does_not_get_through_over_tls12() {
     install_crypto_provider();
-    let pinned = TlsMaterial::load(&CertSource::self_signed(params())).unwrap();
-    let other = TlsMaterial::load(&CertSource::self_signed(params())).unwrap();
+    // TLS 1.2 takes an ECDSA P-256 certificate (0.12.0).
+    let p256 = || params().key(KeyKind::EcdsaP256);
+    let pinned = TlsMaterial::load(&CertSource::self_signed(p256())).unwrap();
+    let other = TlsMaterial::load(&CertSource::self_signed(p256())).unwrap();
     let port = start_server(copied_certificate(&pinned, &other)).await;
     // A client with TLS 1.2 alone: the signature it checks is the server's
     // signature over the key exchange.

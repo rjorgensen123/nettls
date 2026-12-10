@@ -687,7 +687,9 @@ impl Announcer {
     /// The `fingerprint` and `current` in the previous-key file must each be
     /// 64 lowercase hex characters, by
     /// [`canonical::require_fingerprint`](crate::canonical::require_fingerprint),
-    /// and its `pkcs8` an ECDSA P-256 private key krypto can sign with. Any of
+    /// and its `pkcs8` a private key krypto can sign with, of either kind: an
+    /// ECDSA P-256 key, or an ML-DSA-65 key in the seed form. The file has no
+    /// field for the kind; it is read from the key itself *(0.12.0)*. Any of
     /// these faults is [`TlsError::Proof`], with the file's path in the text,
     /// refused before the material in the directory is loaded or written;
     /// only what [`Announcer::settle_at_start`] settled may have changed
@@ -725,7 +727,7 @@ impl Announcer {
         })?;
         // `hold` zeroizes the deserialized Vec as it moves it into the lock.
         let previous_key = crate::secret::hold(std::mem::take(&mut *read_back.pkcs8))?;
-        require_p256_key(&previous_key, "`pkcs8`").map_err(|r| previous_unusable(&path, &r))?;
+        require_signing_key(&previous_key, "`pkcs8`").map_err(|r| previous_unusable(&path, &r))?;
 
         // `current` is derived from the material actually on disk — that is
         // the single truth about what we are running now. A switch that
@@ -1162,16 +1164,13 @@ impl Announcer {
 /// and `pending-rotation.json`, in bytes *(0.12.0)*.
 const MAX_STATE_FILE_LEN: usize = 1024 * 1024;
 
-/// Checks that `pkcs8` is an ECDSA P-256 private key krypto can sign with.
-/// When it is not, the error names `field` and gives krypto's reason, for the
-/// caller to put in its own error *(0.12.0)*.
-// krypto marks its ECDSA P-256 functions as deprecated; the key checked here is the certificate's
-// ECDSA P-256 key the announcement is signed with, and krypto has no other function to read it.
-#[allow(deprecated)]
-fn require_p256_key(pkcs8: &krypto::SecretBuf, field: &str) -> Result<(), String> {
-    krypto::sign::ecdsa_p256_public(pkcs8)
-        .map(|_| ())
-        .map_err(|e| format!("{field}: not a usable ECDSA P-256 private key ({e})"))
+/// Checks that `pkcs8` is a certificate private key krypto can sign with: an
+/// ECDSA P-256 key, or an ML-DSA-65 key in the seed form, read from the key
+/// itself by [`signing_key_kind`](crate::signature::signing_key_kind). When it
+/// is neither, the error names `field`, says which reader was asked, and gives
+/// krypto's reason, for the caller to put in its own error *(0.12.0)*.
+fn require_signing_key(pkcs8: &krypto::SecretBuf, field: &str) -> Result<(), String> {
+    crate::signature::signing_key_kind(pkcs8, field).map(|_| ())
 }
 
 /// The kind of fault in `e`, an error from reading JSON, and where it was
@@ -2354,8 +2353,9 @@ pub struct OwnMaterial {
     pub previous: Option<(String, krypto::SecretBuf)>,
     /// Current: fingerprint (bare hex) and PKCS#8. [`Announcer::new`] refuses a
     /// fingerprint that is not 64 lowercase hex characters *(0.12.0)*.
-    /// [`Announcer::prepare`] refuses to sign with a key that is not an ECDSA
-    /// P-256 private key krypto can sign with *(0.12.0)*.
+    /// [`Announcer::prepare`] refuses to sign with a key that is neither an
+    /// ECDSA P-256 private key nor an ML-DSA-65 private key in the seed form
+    /// krypto can sign with *(0.12.0)*.
     pub current: (String, krypto::SecretBuf),
 }
 
@@ -2802,11 +2802,19 @@ impl Announcer {
     /// announcement is returned as before *(0.12.0)*.
     ///
     /// With nothing pending, the current signing key, and the previous one
-    /// when there is one, must be ECDSA P-256 private keys krypto can sign
-    /// with, wherever they came from: the anchor, the directory or a switch.
-    /// One that is not is [`TlsError::Sign`], naming the key, before anything
-    /// is made or written. An announcer that signs with an anchor key of
-    /// another kind starts and serves, but cannot rotate *(0.12.0)*.
+    /// when there is one, must each be a private key krypto can sign with,
+    /// ECDSA P-256 or ML-DSA-65 in the seed form, wherever they came from: the
+    /// anchor, the directory or a switch. Each signs the announcement in its
+    /// own kind, read from the key itself. One of neither kind is
+    /// [`TlsError::Sign`], naming the key, before anything is made or written.
+    /// An announcer that signs with an anchor key of another kind starts and
+    /// serves, but cannot rotate *(0.12.0)*.
+    ///
+    /// The new certificate has a key of the kind `params` names,
+    /// [`SelfSignedParams::key`], whatever the kind of the current and the
+    /// previous key: a chain on ECDSA P-256 whose `params` name ML-DSA-65
+    /// moves to it at its next rotation, the ECDSA P-256 keys signing for the
+    /// first ML-DSA-65 certificate *(0.12.0)*.
     ///
     /// The announcer's first save of its material, here, creates `dir` when
     /// it is not there, and `new/` in it. When the announcer does not hold
@@ -2841,17 +2849,17 @@ impl Announcer {
         {
             let unusable = |reason: String| {
                 TlsError::Sign(format!(
-                    "{reason}. An announcement is signed with ECDSA P-256; nothing was made or \
-                     written"
+                    "{reason}. An announcement is signed with the certificates' keys, ECDSA \
+                     P-256 or ML-DSA-65; nothing was made or written"
                 ))
             };
             let m = self
                 .material
                 .read()
                 .map_err(|_| TlsError::poisoned("the material lock"))?;
-            require_p256_key(&m.current.1, "the current signing key").map_err(unusable)?;
+            require_signing_key(&m.current.1, "the current signing key").map_err(unusable)?;
             if let Some((_, key)) = &m.previous {
-                require_p256_key(key, "the previous signing key").map_err(unusable)?;
+                require_signing_key(key, "the previous signing key").map_err(unusable)?;
             }
         }
 
@@ -3559,7 +3567,8 @@ pub const MODE1_DEFAULT_DAYS: u32 = 90;
 /// Absolute max for a user-facing certificate.
 pub const MODE1_MAX_DAYS: u32 = 365;
 
-/// Parameters for an **internal** certificate (mode 2): always 30 days.
+/// Parameters for an **internal** certificate (mode 2): always 30 days, an
+/// ML-DSA-65 key as [`SelfSignedParams::new`] gives *(0.12.0)*.
 pub fn mode2_params(
     common_name: impl Into<String>,
     sans: impl IntoIterator<Item = impl Into<String>>,
@@ -3569,7 +3578,9 @@ pub fn mode2_params(
 
 /// Parameters for a **user-facing** certificate (mode 1), with validation.
 ///
-/// `days = None` gives the default of 90.
+/// `days = None` gives the default of 90. The key is ECDSA P-256
+/// *(0.12.0)*: ML-DSA-65 is served in TLS 1.3 only, and only to a peer that
+/// offers it.
 pub fn mode1_params(
     common_name: impl Into<String>,
     sans: impl IntoIterator<Item = impl Into<String>>,
@@ -3588,7 +3599,9 @@ pub fn mode1_params(
             "lifetime of {d} days is above the ceiling of {MODE1_MAX_DAYS}"
         )));
     }
-    Ok(SelfSignedParams::new(common_name, sans).valid_days(d))
+    Ok(SelfSignedParams::new(common_name, sans)
+        .valid_days(d)
+        .key(crate::KeyKind::EcdsaP256))
 }
 
 #[cfg(test)]
@@ -3607,6 +3620,17 @@ mod lifetime_tests {
         assert_eq!(
             mode1_params("portal", ["portal"], None).unwrap().valid_days,
             90
+        );
+    }
+
+    #[test]
+    fn mode1_names_ecdsa_p256_and_mode2_ml_dsa_65() {
+        // 0.12.0: the certificate users see is served to peers without ML-DSA-65.
+        let mode1 = mode1_params("portal", ["portal"], None).unwrap();
+        assert_eq!(mode1.key, crate::KeyKind::EcdsaP256);
+        assert_eq!(
+            mode2_params("gateway", ["gateway"]).key,
+            crate::KeyKind::MlDsa65
         );
     }
 

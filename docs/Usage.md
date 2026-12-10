@@ -83,12 +83,16 @@ X25519MLKEM768 hybrid alone and AES-256-GCM alone. Between two nettls ends nothi
 because each has one choice. A peer without TLS 1.3 or without the hybrid, such as an older
 browser, is refused.
 
-**A server that browsers reach** gives `server_config_with` a transport policy that says what it
-allows. The ready-made way is one line *(0.12.0)*:
+**A server that browsers reach** makes its certificate with an ECDSA P-256 key (below), and gives
+`server_config_with` a transport policy that says what it allows. The ready-made way is one line
+*(0.12.0)*:
 
 ```rust
-use nettls::{BrowserSupport, TransportPolicy};
+use nettls::{BrowserSupport, KeyKind, TransportPolicy};
 
+let params = nettls::SelfSignedParams::new("my service", ["localhost", "10.0.0.5"])
+    .key(KeyKind::EcdsaP256);
+let material = nettls::TlsMaterial::load(&nettls::CertSource::auto("/tls", params))?;
 let browsers = TransportPolicy::browsers(BrowserSupport::Normal);
 let config = material.server_config_with(&[b"h2".to_vec(), b"http/1.1".to_vec()], &browsers)?;
 ```
@@ -121,22 +125,22 @@ A nettls client on the default still meets each of these servers on TLS 1.3 and 
 client's order of groups decides, and it offers the hybrid alone. A policy that cannot work, such as
 TLS 1.2 without a classical group, is refused when it is made, not in a handshake.
 
-**The kind of key** *(0.12.0)*. A certificate nettls makes has an ECDSA P-256 key unless the
-parameters ask for another. ML-DSA-65, which is designed to stand against a quantum computer, is
-one call away:
+**The kind of key** *(0.12.0)*. A certificate nettls makes has an ML-DSA-65 key, which is designed
+to stand against a quantum computer, unless the parameters name another. ECDSA P-256 is one call
+away, and `mode1_params` names it:
 
 ```rust
 use nettls::KeyKind;
 
-let params = nettls::SelfSignedParams::new("my service", ["localhost"]).key(KeyKind::MlDsa65);
+let params = nettls::SelfSignedParams::new("my service", ["localhost"]).key(KeyKind::EcdsaP256);
 ```
 
-Such a certificate is served in TLS 1.3 only, and only to a peer that offers ML-DSA-65; every
+An ML-DSA-65 certificate is served in TLS 1.3 only, and only to a peer that offers ML-DSA-65; every
 nettls client whose policy allows TLS 1.3 does. A peer on TLS 1.2, or one without ML-DSA-65, fails
-the handshake. A server that browsers reach, or whose policy allows TLS 1.2, keeps ECDSA P-256.
-`material.key_kind()` says which kind a loaded certificate has. `Announcer::prepare` signs only with ECDSA P-256 keys, and refuses
-when the anchor, the previous certificate or the certificate it makes has an ML-DSA-65 key
-([API](API.md#keykind-0120)).
+the handshake. A server that browsers reach, or whose policy allows TLS 1.2, names ECDSA P-256.
+`material.key_kind()` says which kind a loaded certificate has. A stored pair that loads is reused
+as it is, whatever kind its key has. The announcement of a rotation is signed with the
+certificates' keys, each in its own kind (Step 5) ([API](API.md#keykind-0120)).
 
 ## Step 3 — the client side
 
@@ -272,12 +276,40 @@ party's messages can be forged by whoever can forge Ed25519, which a quantum com
 marks Ed25519 as on the way out, so the earlier form is read for as long as krypto has it. A receipt
 is about 7 KB of JSON. krypto states that signing runs on a thread with a stack of 320 KiB in an
 optimised build and 576 KiB in a debug build, as it measured them on x86-64 Linux. The
-announcement is signed with ECDSA P-256, with the certificate's key, so an announcer whose
-certificate has an ML-DSA-65 key cannot make one: `prepare` answers `Sign` *(0.12.0)*. The TLS
-handshake is signed with the certificate's key, which is ECDSA P-256 for the certificates nettls
-makes, or ML-DSA-65 when the program asks for it *(0.12.0)*; ECDSA P-256 does not hold against a
-quantum computer. An approval is verified, and checked against the certificate,
-before the trust is built, as [Step 3](#step-3--the-client-side) shows.
+announcement and the TLS handshake are signed with the certificate's key, in the kind of that
+key: ML-DSA-65 for the certificates nettls makes, or ECDSA P-256 when the program names it
+*(0.12.0)*; ECDSA P-256 does not hold against a quantum computer. An approval is verified, and
+checked against the certificate, before the trust is built, as
+[Step 3](#step-3--the-client-side) shows.
+
+**The kind of the certificates' keys in a rotation** *(0.12.0)*. Each signature in an
+announcement is in the kind of the certificate whose key made it, and the receiver verifies it
+with the certificate it holds for that key; nothing in the message names the kind. The new
+certificate has the kind your parameters name. A program that upgrades to this version and leaves
+the kind at its default makes an ML-DSA-65 certificate at its next rotation: the ECDSA P-256 keys
+the peers already trust sign for it, at the rotation after that the ML-DSA-65 key signs as current
+and the ECDSA P-256 key as previous, and from the third both are ML-DSA-65. No new generation 0 is
+needed. Every end must run a nettls that knows ML-DSA-65 before that first rotation. The first
+announcement of the change still carries ECDSA P-256 signatures, and an end on an earlier nettls
+meets it like this:
+
+- nettls 0.12.0-rc2 refuses it, since its new certificate is not ECDSA P-256, so no receipt
+  comes from that end;
+- nettls 0.11.0 and 0.12.0-rc1 do not look at the kind of the new certificate: they verify the
+  announcement and store the certificate, and the end acknowledges it. They build on rustls with
+  the `ring` provider, which has no ML-DSA, so that end cannot complete a handshake once the
+  announcer has switched.
+
+What the announcer then does follows its own setting: without a receipt from every peer the
+rotation waits, and the current certificate keeps working; with the switch 14 days after the
+announcement (`Schedule::set_roll_without_acks`) it switches anyway, and an end that cannot
+follow loses the connection. A program that wants to stay
+on ECDSA P-256 says so with `.key(KeyKind::EcdsaP256)` in the parameters it gives `Announcer::new`,
+and a server that browsers reach names ECDSA P-256. An ML-DSA-65 signature is 3309 bytes, so an
+announcement with two of them and an ML-DSA-65 certificate is about 21 KB of JSON. krypto states
+that signing with an ML-DSA-65 key runs on a thread with a stack of 296 KiB in an optimised build
+and 472 KiB in a debug build; an ECDSA P-256 key is signed with krypto's ECDSA P-256 functions
+alone, which run on one of 36 KiB and 123 KiB.
 
 **Moving a peer to a new key** *(0.12.0)*. Hand out the new public key, as the first one was handed
 out; or, by choice, take a key change from the peer (`keychange`), in which its old key vouches for
@@ -454,8 +486,9 @@ The library provides the building blocks. This is yours:
 - **Leaving the directory unwritable.** Same symptom, different cause.
 - **Assuming rotation is automatic.** It happens when you call.
 - **Binding a port that browsers reach with `server_config()`.** The default allows TLS 1.3 with
-  the hybrid only; a browser without it is refused. Allow what it needs in a transport policy
-  (Step 2).
+  the hybrid only; a browser without it is refused. Allow what it needs in a transport policy, and
+  make its certificate with an ECDSA P-256 key, since an ML-DSA-65 certificate is served only to a
+  peer that offers ML-DSA-65 (Step 2).
 - **Setting HSTS yourself.** With your own certificate it locks the operator out permanently in
   that browser.
 - **Loading your anchor from the files the announcer writes.** Without a password the announcer
