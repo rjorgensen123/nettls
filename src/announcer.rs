@@ -4704,6 +4704,26 @@ mod bound_tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[test]
+    fn an_ml_dsa_65_pair_is_locked_and_loaded_again() {
+        // 0.12.0
+        let d = scratch("locked-ml-dsa");
+        let anchor = TlsMaterial::load(&CertSource::self_signed(
+            SelfSignedParams::new("localhost", ["localhost"])
+                .key(crate::material::KeyKind::MlDsa65),
+        ))
+        .unwrap();
+        let a = announcer(&d, &anchor, Some("secret")).unwrap();
+        a.save(&anchor, &d).unwrap();
+        let back = a.load(&d).unwrap();
+        assert_eq!(back.fingerprint_sha256(), anchor.fingerprint_sha256());
+        assert_eq!(
+            back.key_kind().unwrap(),
+            Some(crate::material::KeyKind::MlDsa65)
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// A value whose JSON is a string of `first` letters the first time it is
     /// serialized and of `second` letters after; `None` fails instead.
     struct Changing {

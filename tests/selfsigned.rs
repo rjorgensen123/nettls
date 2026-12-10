@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Self-signed generation: SANs, fingerprints and parameter validation.
 
-use nettls::{CertOrigin, CertSource, MAX_VALID_DAYS, SelfSignedParams, TlsMaterial};
+use nettls::{CertOrigin, CertSource, KeyKind, MAX_VALID_DAYS, SelfSignedParams, TlsMaterial};
 
 fn params() -> SelfSignedParams {
     SelfSignedParams::new(
@@ -92,6 +92,7 @@ fn rejects_empty_san_list() {
         common_name: "x".into(),
         sans: vec![],
         valid_days: 365,
+        key: KeyKind::EcdsaP256,
     };
     let e = TlsMaterial::load(&CertSource::self_signed(p)).unwrap_err();
     let s = e.to_string();

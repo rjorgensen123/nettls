@@ -671,7 +671,7 @@ impl ClockDrift {
 }
 
 #[pyfunction]
-fn mode2_params(common_name: String, sans: Vec<String>) -> SelfSignedParams {
+fn mode2_params(common_name: String, sans: Vec<String>) -> PyResult<SelfSignedParams> {
     SelfSignedParams::from_rust(an::mode2_params(common_name, sans))
 }
 
@@ -682,8 +682,8 @@ fn mode1_params(
     days: Option<u32>,
 ) -> PyResult<SelfSignedParams> {
     an::mode1_params(common_name, sans, days)
-        .map(SelfSignedParams::from_rust)
         .map_err(err)
+        .and_then(SelfSignedParams::from_rust)
 }
 
 /// `nettls::announcer::Deviation`.

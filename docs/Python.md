@@ -40,6 +40,19 @@ Log `origin()` at startup, for the reason Usage gives, and `repaired()`, the lis
 repaired in the directory *(0.12.0)*. A stored identity that cannot be loaded is an error, not a
 reason for a new one.
 
+The certificate's key is ECDSA P-256 unless the parameters ask for another *(0.12.0)*:
+
+```python
+params = nettls.SelfSignedParams.new("my service", ["localhost"])
+params.key = nettls.KeyKind.MlDsa65                # or nettls.SelfSignedParams(key=nettls.KeyKind.MlDsa65)
+material = nettls.TlsMaterial.load(nettls.CertSource.auto("/tls", params))
+print(material.key_kind())                         # ML-DSA-65; KeyKind.of_certificate(der) reads any certificate
+```
+
+An ML-DSA-65 certificate is served in TLS 1.3 only, and only to a peer that offers ML-DSA-65, as
+every nettls client whose policy allows TLS 1.3 does; a server that browsers reach, or whose policy
+allows TLS 1.2, keeps ECDSA P-256. [Usage: step 2](Usage.md#step-2--turn-on-https) says more.
+
 The connection is `nettls_py.stream`, which exists only in Python, as does `nettls_py.sslcontext`
 (below): Rust consumers drive rustls themselves, and Python has nothing that can. A caller with its
 own event loop uses its
@@ -306,8 +319,10 @@ with a new key the operator hands out *(0.12.0)*. krypto states that
 signing runs on a thread with a stack of 320 KiB in an optimised build and 576 KiB in a debug
 build, as it measured them on x86-64 Linux; a Python thread whose stack is too small, as one set
 with `threading.stack_size` can be, ends the interpreter. The announcement and the support
-statement are signed with ECDSA P-256, with the certificate's key, and the TLS handshake with the
-certificate's key, which is ECDSA P-256 for the certificates nettls makes.
+statement are signed with ECDSA P-256, with the certificate's key, so an announcer whose
+certificate has an ML-DSA-65 key cannot make an announcement: `prepare` raises `SignError`
+*(0.12.0)*. The TLS handshake is signed with the certificate's key, which is ECDSA P-256 for the
+certificates nettls makes, or ML-DSA-65 when the program asks for it *(0.12.0)*.
 
 **The side that rotates** binds a `RotatingResolver` once and lets the `Announcer` drive it. The
 announcer keeps its own keys on disk, locked with the password, and picks up where it was after a

@@ -60,11 +60,12 @@ rustls = { version = "0.23.43", default-features = false, features = ["aws_lc_rs
 # policy for peers such as older browsers. Looks like cleanup, is a
 # compatibility regression.
 
-# Self-signed generation, on the aws-lc-rs backend. We use ECDSA P-256, not
-# RSA — the choice with the BEST backwards compatibility (IE11/Win7 has
-# ECDHE_ECDSA+GCM, but not ECDHE_RSA+GCM). Ed25519 certificates are supported
-# by no mainstream browser.
-rcgen = { version = "0.14.8", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
+# Self-signed generation, on the aws-lc-rs backend. We use ECDSA P-256 by
+# default, not RSA — the choice with the BEST backwards compatibility (IE11/Win7
+# has ECDHE_ECDSA+GCM, but not ECDHE_RSA+GCM). Ed25519 certificates are
+# supported by no mainstream browser. ML-DSA-65, on request, comes with the
+# same `aws_lc_rs` feature.
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 
 # PEM loading (cert chain + private key) and the shared DER types.
 rustls-pki-types = "1.15.1"

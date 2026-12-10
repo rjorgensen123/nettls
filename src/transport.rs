@@ -74,7 +74,8 @@ impl TransportCipher {
     }
 
     /// The rustls suites this choice enables: TLS 1.3 first, then the TLS 1.2
-    /// ECDHE pair (ECDSA before RSA — our own certificates are ECDSA). AEGIS
+    /// ECDHE pair (ECDSA before RSA — our own certificates are ECDSA, or
+    /// ML-DSA-65, which has no TLS 1.2 suite *(0.12.0)*). AEGIS
     /// has no TLS 1.2 form.
     fn suites(self) -> Vec<SupportedCipherSuite> {
         match self {

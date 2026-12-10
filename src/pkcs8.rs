@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! PKCS#8-building for P-256 keys — internal helpers behind
+//! The certificate key as PKCS#8, built for a P-256 key in the SEC1 form —
+//! internal helpers behind
 //! [`TlsMaterial::anchor_pkcs8`](crate::material::TlsMaterial::anchor_pkcs8):
 //! the documented crossing TLS domain → §6 anchor. Lived in the retired §5
 //! module (`rotation.rs`, removed 0.8.2); the helpers are §6's too, so they
@@ -13,10 +14,11 @@ use crate::secret;
 use crate::signature::p256_public_key as ec_p256_public_key;
 
 /// Produces the key as PKCS#8, the form `krypto::sign::ecdsa_p256_sign` wants
-/// it in — in locked memory (0.8.3, see `secret.rs`).
+/// a P-256 key in — in locked memory (0.8.3, see `secret.rs`).
 ///
-/// - `Pkcs8` (what `nettls` itself generates, and what `save_pem`/`load`
-///   preserves) is passed straight through.
+/// - `Pkcs8` (what `nettls` itself generates, ECDSA P-256 or ML-DSA-65
+///   *(0.12.0)*, and what `save_pem`/`load` preserves) is passed straight
+///   through, whatever its algorithm.
 /// - `Sec1` (`-----BEGIN EC PRIVATE KEY-----`, i.e. what `openssl ecparam`
 ///   emits) gets wrapped: we extract the 32-byte private scalar and combine it
 ///   with the public point from the certificate. Without this, a perfectly
@@ -52,7 +54,7 @@ pub(crate) fn pkcs8_p256(
         }
         _ => Err(TlsError::Sign(
             "the private key is not an EC key (probably RSA) — signing requires ECDSA \
-             P-256, which is what `nettls` generates itself. An RSA certificate can still be \
+             P-256, which is what `nettls` generates by default. An RSA certificate can still be \
              served and pinned statically, it just cannot rotate."
                 .to_string(),
         )),

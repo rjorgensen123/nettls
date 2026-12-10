@@ -29,6 +29,21 @@ message, an approval or a key change is signed is `Random`; it was `Sign`.
 
 `ecdsa` 0.17.0 was yanked from crates.io.
 
+### ⚠ Added — a certificate can carry an ML-DSA-65 key *(2026-12-10)*
+
+`SelfSignedParams` names the kind of key in `key`: `KeyKind::EcdsaP256`, the
+default, or `KeyKind::MlDsa65`, pure ML-DSA-65 as RFC 9881 puts it in a
+certificate. nettls makes, stores, loads and serves both, and a TLS 1.3
+handshake between nettls ends completes with either. An ML-DSA-65 certificate
+works in TLS 1.3 only, with a peer that offers ML-DSA-65. A rotation cannot be
+announced from one yet. ⚠ A struct literal of `SelfSignedParams` names the new
+field.
+
+### Changed — the lockfile takes rcgen 0.14.12 *(2026-12-10)*
+
+From 0.14.10 rcgen makes ML-DSA keys behind the feature nettls already uses.
+`base64` 0.23.1 and `pem` 4.0.0 come with it.
+
 ## [0.12.0-rc2] — 2026-12-09
 
 *A second pre-release, made to test today's code as a whole, end to end, before

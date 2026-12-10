@@ -121,6 +121,23 @@ A nettls client on the default still meets each of these servers on TLS 1.3 and 
 client's order of groups decides, and it offers the hybrid alone. A policy that cannot work, such as
 TLS 1.2 without a classical group, is refused when it is made, not in a handshake.
 
+**The kind of key** *(0.12.0)*. A certificate nettls makes has an ECDSA P-256 key unless the
+parameters ask for another. ML-DSA-65, which is designed to stand against a quantum computer, is
+one call away:
+
+```rust
+use nettls::KeyKind;
+
+let params = nettls::SelfSignedParams::new("my service", ["localhost"]).key(KeyKind::MlDsa65);
+```
+
+Such a certificate is served in TLS 1.3 only, and only to a peer that offers ML-DSA-65; every
+nettls client whose policy allows TLS 1.3 does. A peer on TLS 1.2, or one without ML-DSA-65, fails
+the handshake. A server that browsers reach, or whose policy allows TLS 1.2, keeps ECDSA P-256.
+`material.key_kind()` says which kind a loaded certificate has. `Announcer::prepare` signs only with ECDSA P-256 keys, and refuses
+when the anchor, the previous certificate or the certificate it makes has an ML-DSA-65 key
+([API](API.md#keykind-0120)).
+
 ## Step 3 — the client side
 
 If you talk to someone with their own certificate, you recognize them by the fingerprint:
@@ -255,9 +272,11 @@ party's messages can be forged by whoever can forge Ed25519, which a quantum com
 marks Ed25519 as on the way out, so the earlier form is read for as long as krypto has it. A receipt
 is about 7 KB of JSON. krypto states that signing runs on a thread with a stack of 320 KiB in an
 optimised build and 576 KiB in a debug build, as it measured them on x86-64 Linux. The
-announcement is signed with ECDSA P-256, with the certificate's key, and the TLS handshake with
-the certificate's key, which is ECDSA P-256 for the certificates nettls makes; ECDSA P-256 does not
-hold against a quantum computer. An approval is verified, and checked against the certificate,
+announcement is signed with ECDSA P-256, with the certificate's key, so an announcer whose
+certificate has an ML-DSA-65 key cannot make one: `prepare` answers `Sign` *(0.12.0)*. The TLS
+handshake is signed with the certificate's key, which is ECDSA P-256 for the certificates nettls
+makes, or ML-DSA-65 when the program asks for it *(0.12.0)*; ECDSA P-256 does not hold against a
+quantum computer. An approval is verified, and checked against the certificate,
 before the trust is built, as [Step 3](#step-3--the-client-side) shows.
 
 **Moving a peer to a new key** *(0.12.0)*. Hand out the new public key, as the first one was handed

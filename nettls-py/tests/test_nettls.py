@@ -575,6 +575,26 @@ def test_empty_san_list_is_rejected():
         nettls.TlsMaterial.load(nettls.CertSource.self_signed(nettls.SelfSignedParams.new("x", [])))
 
 
+def test_the_kind_of_key_is_asked_for_and_read_back():
+    # 0.12.0: ECDSA P-256 unless asked; the answers are Rust's.
+    k = nettls.KeyKind
+    assert nettls.SelfSignedParams().key == k.EcdsaP256
+    assert nettls.SelfSignedParams.new("x", ["x"]).key == k.EcdsaP256
+    params = nettls.SelfSignedParams(key=k.MlDsa65)
+    assert params.key == k.MlDsa65
+    m = nettls.TlsMaterial.load(nettls.CertSource.self_signed(params))
+    assert m.key_kind() == k.MlDsa65
+    assert k.of_certificate(m.cert_chain()[0]) == k.MlDsa65
+    p256 = material("x")[3]
+    assert k.of_certificate(p256) == k.EcdsaP256
+    # The curve OID with its last arc set to 1: an EC key on another curve.
+    p256_curve = bytes.fromhex("06082a8648ce3d030107")
+    assert k.of_certificate(p256.replace(p256_curve, p256_curve[:-1] + b"\x01")) is None
+    assert (str(k.EcdsaP256), str(k.MlDsa65)) == ("ECDSA P-256", "ML-DSA-65")
+    with pytest.raises(nettls.CertificateError):
+        k.of_certificate(b"not a certificate")
+
+
 def test_a_broken_pin_is_an_error():
     with pytest.raises(nettls.FingerprintError):
         nettls.pinned_client_config("")

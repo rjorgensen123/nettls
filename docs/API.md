@@ -68,7 +68,7 @@ default only when none is installed; when one is, of any kind, it returns `false
 place.
 
 Re-exported from the root: `TlsMaterial`, `CertSource`, `SelfSignedParams`, `CertOrigin`,
-`is_valid_san`, `CERT_FILE`, `KEY_FILE`, `MAX_VALID_DAYS`, `RotatingResolver`, `TlsError`,
+`KeyKind` *(0.12.0)*, `is_valid_san`, `CERT_FILE`, `KEY_FILE`, `MAX_VALID_DAYS`, `RotatingResolver`, `TlsError`,
 `pinned_client_config`, `pinned_client_config_with_alpn`, `pinned_client_config_with`,
 `cert_fingerprint_sha256`, `TransportCipher`, `TransportPolicy` *(0.8.3)*, `TransportVersion`,
 `TransportGroup`, `BrowserSupport` *(0.12.0)*, `Expiry`,
@@ -105,7 +105,7 @@ capital letters `A`–`Z`, digits and single spaces, with no space first or last
 
 | Traits | Types |
 |---|---|
-| `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` | `CertOrigin`, `Received`, `Drift`, `SignatureKind` and `KeyOwner` *(0.12.0)*; `Rejection` with `Display` *(0.12.0)*; `Expiry` with `Default`; `TransportCipher`, `TransportVersion`, `TransportGroup` and `BrowserSupport` *(0.12.0)* with `Hash`; `Level`, `PeerState` with `Serialize`; `Mode` with `Serialize`, `Deserialize` and `Display` (`pinning`, `rolling`) |
+| `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` | `CertOrigin`, `Received`, `Drift`, `SignatureKind` and `KeyOwner` *(0.12.0)*; `Rejection` with `Display` *(0.12.0)*; `Expiry` with `Default`; `TransportCipher`, `TransportVersion`, `TransportGroup` and `BrowserSupport` *(0.12.0)* with `Hash`; `Level`, `PeerState` with `Serialize`; `Mode` with `Serialize`, `Deserialize` and `Display` (`pinning`, `rolling`); `KeyKind` with `Display` (`ECDSA P-256`, `ML-DSA-65`) *(0.12.0)* |
 | `Debug`, `Clone`, `PartialEq`, `Eq` | `Generations`, `TransportPolicy` (with `Default`), `Announcement`, `Receipt`, `Handled`, `Approval`, `KeyChange` *(0.12.0)*, `Recognition`, `ChainState`, `Status`, `ModeCheck`, `Deviation`, `FallToMode1`, `OwnTrio` |
 | `Debug`, `Clone`, `Serialize`, `Deserialize` | `AnnouncementJson`, `ReceiptJson`, `HandledJson`, `ApprovalJson`, `KeyChangeJson` *(0.12.0)*, `IdentityJson`, `SupportStatement` (deprecated *(0.12.0)*) |
 | `Debug`, `Clone`, `Serialize` | `PeerReport`, `IdentityReport`, `RotationReport`, `Report`, `Summary` |
@@ -155,15 +155,23 @@ pair stored in the `auto` directory, valid now by the system clock.
 ### `SelfSignedParams`
 
 ```rust
-pub struct SelfSignedParams { pub common_name: String, pub sans: Vec<String>, pub valid_days: u32 }
+pub struct SelfSignedParams {
+    pub common_name: String,
+    pub sans: Vec<String>,
+    pub valid_days: u32,
+    pub key: KeyKind,                                 // 0.12.0
+}
 
 impl SelfSignedParams {
     pub fn new(common_name: impl Into<String>, sans: impl IntoIterator<Item = impl Into<String>>) -> Self;
     pub fn valid_days(self, days: u32) -> Self;
+    pub fn key(self, key: KeyKind) -> Self;           // 0.12.0
 }
 ```
-`Default` is CN `"nettls self-signed"`, SANs `localhost` and `127.0.0.1`, 365 days; `new` also
-sets 365 days. Strings that parse as IP addresses become IP SANs, the rest DNS SANs. A generated
+`Default` is CN `"nettls self-signed"`, SANs `localhost` and `127.0.0.1`, 365 days, an ECDSA P-256
+key; `new` also sets 365 days and an ECDSA P-256 key. `key` is the kind of key the certificate
+carries, `KeyKind::EcdsaP256` unless set *(0.12.0)*; `mode1_params` and `mode2_params` leave it
+so. Strings that parse as IP addresses become IP SANs, the rest DNS SANs. A generated
 certificate is valid from one hour before it is made, so that a clock a little behind does not find
 it not yet valid, until `valid_days` days after it is made: it lives `valid_days` days and one hour.
 
@@ -179,6 +187,50 @@ has no empty part, and each part is at most 63 bytes of ASCII letters
 `is_valid_san`. A failure inside rcgen is `Generate`. A generated certificate whose PEM is over
 `MAX_CERT_PEM_LEN` (16 KiB), the most an announcement carries, is refused with `Params`
 *(0.12.0)*.
+
+### `KeyKind` *(0.12.0)*
+
+```rust
+#[non_exhaustive]
+pub enum KeyKind { EcdsaP256, MlDsa65 }
+
+impl KeyKind {
+    pub fn of_certificate(cert_der: &[u8]) -> Result<Option<KeyKind>, TlsError>;
+}
+```
+The kind of key in a certificate: what `SelfSignedParams::key` asks a generated certificate to
+carry, and what `of_certificate` and `TlsMaterial::key_kind` read from one. `EcdsaP256` is an
+`id-ecPublicKey` key on the curve P-256. `MlDsa65` is ML-DSA-65 alone (FIPS 204), an
+`id-ml-dsa-65` key (2.16.840.1.101.3.4.3.18) as RFC 9881 puts it in a certificate; the key nettls
+generates for it is PKCS#8 in the seed form. `Display` gives `ECDSA P-256` and `ML-DSA-65`.
+
+`of_certificate` gives `Some(EcdsaP256)` for a key `signature::p256_public_key` takes, and
+`Some(MlDsa65)` for an `id-ml-dsa-65` key as RFC 9881 writes it: no parameters in its
+AlgorithmIdentifier, no unused bits in the key's BIT STRING, and a key of 1952 bytes. It gives
+`None` for any other key: RSA, Ed25519, EC on another curve, ML-DSA of another level, an
+`id-ml-dsa-65` key that breaks one of those three rules, and an EC key on P-256 whose point
+`p256_public_key` refuses. Bytes that are not exactly one
+certificate are `Certificate`, and more than 1 MiB is `Params`, refused before it is parsed.
+
+**An ML-DSA-65 certificate is served in TLS 1.3 only, and only to a peer that offers ML-DSA-65**
+among its signature schemes. Every client config nettls makes under a transport policy that allows
+TLS 1.3 offers it, and completes the handshake with it on TLS 1.3, with each of the three
+verifiers; under a policy that allows TLS 1.2 only, a client offers no ML-DSA scheme. A peer
+that negotiates TLS 1.2 is refused: TLS 1.2 has no cipher suite for the key, so the server's error
+is rustls' `PeerIncompatible(NoCipherSuitesInCommon)`, which `pin::classify` reads as
+`NoCommonCipherSuite` though both ends may offer the same cipher, and the client hears
+`handshake_failure` (`HandshakeFailureAlert`). Against a client that does not offer ML-DSA-65 the
+server's error is `PeerIncompatible(NoSignatureSchemesInCommon)`, `Other` to `classify`, and the
+client hears `handshake_failure`. A server that browsers reach, or whose policy allows TLS 1.2,
+uses ECDSA P-256.
+
+The sizes, as measured: a generated ML-DSA-65 certificate with the default names is about 5.5 KB as
+DER and 7.5 KB as PEM, against about 350 and 530 bytes for ECDSA P-256, and its private key is 54
+bytes of PKCS#8, against 138. Under the 16 KiB a generated certificate's PEM may take, an ML-DSA-65
+certificate with a short common name holds 25 names of 253 bytes, or 100 names of 64 bytes.
+
+An `Announcer` signs only with ECDSA P-256 keys: see `Announcer::prepare` and `Announcement::new`
+for what they answer for an ML-DSA-65 certificate.
 
 ### `CertSource`
 
@@ -228,6 +280,7 @@ impl TlsMaterial {
     pub fn origin(&self) -> CertOrigin;
     pub fn repaired(&self) -> &[String];             // what loading it repaired, one sentence each (0.12.0)
     pub fn cert_chain(&self) -> &[CertificateDer<'static>];
+    pub fn key_kind(&self) -> Result<Option<KeyKind>, TlsError>;   // the leaf's, by KeyKind::of_certificate (0.12.0)
 
     // use
     pub fn certified_key(&self) -> Result<Arc<rustls::sign::CertifiedKey>, TlsError>;
@@ -254,7 +307,8 @@ system clock: the certificate is valid from `notBefore` through `notAfter`, both
 the certificate's order, empty when it has none: a DNS name as written, an IP address as text (an
 IP SAN that is neither 4 nor 16 bytes as `<IP SAN with N bytes>`), and any other kind of name as the
 `x509-parser` crate writes it. `subject` is the subject's distinguished name as `x509-parser` writes
-it. `cert_chain` is the chain as loaded, leaf first.
+it. `cert_chain` is the chain as loaded, leaf first. `key_kind` is the kind of the leaf's key, as
+`KeyKind::of_certificate` reads it: `None` for a key of another kind, such as RSA *(0.12.0)*.
 
 `certified_key` builds rustls' `CertifiedKey` from the chain and the key with `provider()`, and
 checks again that the key belongs to the leaf; a refusal is `KeyMismatch`, or `Certificate` or
@@ -300,7 +354,9 @@ the §6 domain: it feeds `Announcer::new`'s anchor, so announcements are signed 
 identity the server serves. It is not a general key export — the output is PKCS#8 for the anchor
 construction, nothing else. **Since 0.8.3 it is a `krypto::SecretBuf`** (was `Vec<u8>`): locked
 memory, wiped on drop, `[REDACTED]` in `Debug`, readable only through `expose`. A PKCS#8 key is
-passed through as it is, whatever its algorithm: an `Announcer` whose anchor key is not ECDSA P-256
+passed through as it is, whatever its algorithm and form *(0.12.0)*: an ML-DSA-65 key nettls
+generates is the 54-byte seed form, and one loaded from elsewhere in another PKCS#8 form is given
+in that form. An `Announcer` whose anchor key is not ECDSA P-256
 starts and serves, and `prepare` refuses with `Sign` *(0.12.0)*. A SEC1 key (EC PRIVATE KEY) is
 built into PKCS#8 with the public point from the certificate: a certificate whose key is not an
 uncompressed P-256 point is `ProofInvalid`, and a SEC1 key not in the strict P-256 form is `Sign`.
@@ -844,7 +900,9 @@ read as `p256_public_key` reads it, is `ProofInvalid`; the last two texts begin 
 `new_cert_pem in the announcement:` *(0.12.0)*. In `verify`, a `new_fingerprint` that is not the
 SHA-256 of `new_cert_pem` is `ProofInvalid`. `new` does not check that a fingerprint in `prev` or `curr` belongs to the key
 beside it: a wrong pair makes an announcement that does not verify. A signing key `sign_p256`
-refuses is `Sign`, with krypto's reason *(0.12.0)*.
+refuses is `Sign`, with krypto's reason *(0.12.0)*. For an ML-DSA-65 certificate, `new` answers in
+this order *(0.12.0)*: an ML-DSA-65 key in `new_cert_pem` is `ProofInvalid`, since that check runs
+before anything is signed; otherwise an ML-DSA-65 key in `curr` or `prev` is `Sign`.
 
 The order of the checks in `verify`: the expected announcer and the announcer, `new_fingerprint`
 against `new_cert_pem`, the key in `new_cert_pem`, `curr_cert_der` against `curr_fingerprint`,
@@ -1461,7 +1519,12 @@ directory sync after the write of a `prepare` failed, the promise is in place, a
 restores it as pending *(0.12.0)*. With nothing
 pending, `prepare` checks the current signing key, and the previous one when there is one, wherever
 it came from, before anything is made or written: one that is not a usable ECDSA P-256 key is
-`Sign`, naming the key, with krypto's reason *(0.12.0)*. A switch
+`Sign`, naming the key, with krypto's reason *(0.12.0)*. An announcer whose anchor or previous
+certificate has an ML-DSA-65 key therefore gets `Sign` from `prepare`. With ECDSA P-256 keys and
+`params` whose `key` is `KeyKind::MlDsa65`, `prepare` makes and writes the new pair in `new/`, and
+then `Announcement::new` refuses it with `ProofInvalid`: nothing is announced or promised, the next
+`prepare` makes another pair there and is refused the same way, and the next start removes `new/`
+*(0.12.0)*. A switch
 writes the file with the previous key, then the new pair, and reads them back before anything in
 memory moves: if one of these steps fails, nothing in memory moves and the next call tries again,
 but nothing already written is undone: the file with the previous key may be written, and the new
@@ -1919,9 +1982,11 @@ messages sign and verify with it, and a caller makes its key with krypto. The ea
 approval, the receipt and the handled message, and the old key of a key change when it is held in
 the earlier kind, use Ed25519 alone,
 `krypto::sign::ed25519_*`, which krypto marks as on the way out *(0.12.0)*. The announcement is
-signed with ECDSA P-256, with the certificate's key, and the TLS handshake with the certificate's
-key, which is ECDSA P-256 for the certificates nettls makes; ECDSA P-256 does not hold against a
-quantum computer *(0.12.0)*. What remains here is the §6 domain:
+signed with ECDSA P-256, with the certificate's key, so an announcer whose certificate has an
+ML-DSA-65 key cannot make one: `Announcer::prepare` answers `Sign` *(0.12.0)*. The TLS handshake is
+signed with the certificate's key, which is ECDSA P-256 for the certificates nettls makes, or
+ML-DSA-65 when the program asks for it; ECDSA P-256 does not hold against a quantum computer
+*(0.12.0)*. What remains here is the §6 domain:
 
 ```rust
 #[non_exhaustive]
@@ -2412,11 +2477,11 @@ How the Rust forms read in Python:
 | `Result<T, TlsError>` | `T`, or an exception |
 | `TlsError::Pem`, `TlsError::Params`, … | `PemError`, `ParamsError`, …, all subclasses of `TlsError`, also in `nettls_py.error`. `IoError` has no `path` or `detail` attribute; its message carries them. `TlsError` derives from `Exception`, so `IoError` is not an `OSError`. `RustlsError` is also raised when rustls refuses to start a connection (`Stream`, `TlsConnection`), and `ParamsError` when nettls returns an enum value the binding does not know |
 | `Mode::Rolling`, `ChainState::Idle { attempt_at }`, … | `Mode.Rolling`, `ChainState.Idle(attempt_at=…)`, … — enums with data too |
-| A plain enum: `Alg`, `BrowserSupport` *(0.12.0)*, `CertOrigin`, `Drift`, `Expiry`, `Kem` *(0.12.0)*, `KeyOwner` *(0.12.0)*, `Level`, `Mode`, `PeerState`, `Received`, `SignatureKind` *(0.12.0)*, `TransportCipher`, `TransportGroup`, `TransportVersion` | `int()` is the variant's position from 0, and the variant equals that `int`; hashable; `repr()` is `Class.Variant`; `str(Mode.Rolling)` is `"rolling"`. As an argument only a variant of the class is taken: an `int`, even one equal to a variant, is a `TypeError` |
+| A plain enum: `Alg`, `BrowserSupport` *(0.12.0)*, `CertOrigin`, `Drift`, `Expiry`, `Kem` *(0.12.0)*, `KeyKind` *(0.12.0)*, `KeyOwner` *(0.12.0)*, `Level`, `Mode`, `PeerState`, `Received`, `SignatureKind` *(0.12.0)*, `TransportCipher`, `TransportGroup`, `TransportVersion` | `int()` is the variant's position from 0, and the variant equals that `int`; hashable; `repr()` is `Class.Variant`; `str(Mode.Rolling)` is `"rolling"`, and `str(KeyKind.MlDsa65)` is `"ML-DSA-65"` *(0.12.0)*. As an argument only a variant of the class is taken: an `int`, even one equal to a variant, is a `TypeError` |
 | An enum variant with data | Read-only attributes: a named field by its name, a tuple field as `._0` or `[0]` (`ModeCheck.Agree`, `Deviation.InvalidSignature`, `Recognition.Operator`, `Recognition.Schedule`) |
 | A set (`ChainState::Announced`'s `waiting_for`) | A sorted `list`. `==` compares the list as it stands: a `ChainState.Announced` a program builds itself with the names in another order, or with a name twice, is not equal to the one nettls gives |
-| A struct's `pub` fields | Attributes. `SelfSignedParams::valid_days` is both a field and a builder in Rust; in Python it is the field. Read-only: `OwnMaterial.previous` and `.current` (`current` is `(fingerprint, bytes)`, the key a copy, and `previous` the same or `None`; both raise `ValueError` once the `OwnMaterial` has been given to an `Announcer`), `Report.version`, `Summary.version`. Reading an attribute that holds a list or an object gives a copy (`Context.keys`, a function, is given as it is): changing the copy changes nothing; assign the attribute |
-| `X::new(…)` | `X.new(…)`. `X(…)` too for `AnnouncementJson`, `ReceiptJson`, `HandledJson` *(0.12.0)*, `ApprovalJson`, `KeyChangeJson` *(0.12.0)*, `Context`, `SupportStatement` (deprecated *(0.12.0)*), `Status`, `OwnMaterial`, `Schedule`, `Announcer`, `ClockDrift` and `RotatingResolver`; `SelfSignedParams()` and `TransportPolicy()` give the `Default`. `Status(waiting_for, alarm, seconds_until_stop, previous_key_missing=False)`: the last argument is optional *(0.12.0)* |
+| A struct's `pub` fields | Attributes. `SelfSignedParams::valid_days` and `SelfSignedParams::key` *(0.12.0)* are both fields and builders in Rust; in Python they are the fields. Read-only: `OwnMaterial.previous` and `.current` (`current` is `(fingerprint, bytes)`, the key a copy, and `previous` the same or `None`; both raise `ValueError` once the `OwnMaterial` has been given to an `Announcer`), `Report.version`, `Summary.version`. Reading an attribute that holds a list or an object gives a copy (`Context.keys`, a function, is given as it is): changing the copy changes nothing; assign the attribute |
+| `X::new(…)` | `X.new(…)`. `X(…)` too for `AnnouncementJson`, `ReceiptJson`, `HandledJson` *(0.12.0)*, `ApprovalJson`, `KeyChangeJson` *(0.12.0)*, `Context`, `SupportStatement` (deprecated *(0.12.0)*), `Status`, `OwnMaterial`, `Schedule`, `Announcer`, `ClockDrift` and `RotatingResolver`; `SelfSignedParams()` and `TransportPolicy()` give the `Default`, and `SelfSignedParams(key=…)` the `Default` with that kind of key, `key` given by name only *(0.12.0)*. `Status(waiting_for, alarm, seconds_until_stop, previous_key_missing=False)`: the last argument is optional *(0.12.0)* |
 | `&krypto::SecretBuf`, `krypto::SecretString` taken in | `bytes`, `str`, copied straight into locked memory |
 | `krypto::SecretBuf` handed out (`unlock`, `open`, `anchor_pkcs8`) | `bytes` |
 | `krypto::Alg` | `nettls_py.Alg`: `Aegis256`, `XChaCha20Poly1305`, `Aes256Gcm` |

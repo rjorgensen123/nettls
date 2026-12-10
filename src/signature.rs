@@ -29,9 +29,12 @@
 //! The hybrid signature holds as long as either of its halves does: ML-DSA-65
 //! is designed to stand against a quantum computer, and Ed25519 still holds
 //! against anyone without one. ECDSA P-256 does not hold against a quantum
-//! computer. The announcement is signed with it, with the certificate's key;
-//! the TLS handshake is signed with the certificate's key, which is ECDSA
-//! P-256 for the certificates nettls makes *(0.12.0)*.
+//! computer. The announcement is signed with it, with the certificate's key,
+//! so an announcer whose certificate has an ML-DSA-65 key cannot make one:
+//! `Announcer::prepare` answers [`TlsError::Sign`] *(0.12.0)*. The TLS
+//! handshake is signed with the certificate's key, which is ECDSA P-256 for
+//! the certificates nettls makes, or ML-DSA-65 when the program asks for it
+//! *(0.12.0)*.
 //!
 //! ## The primitives are `krypto`'s
 //!
