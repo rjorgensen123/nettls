@@ -1096,6 +1096,26 @@ def test_a_raising_gate_switches_nothing(tmp_path):
     assert a.roll_if_ready_gated(200, lambda: True) == fp
 
 
+def test_follow_newer_kind_gives_the_answers_of_rust(tmp_path):
+    # 0.12.0: the temporary call for the change from ECDSA P-256 to ML-DSA-65.
+    params = nettls.SelfSignedParams(key=nettls.KeyKind.EcdsaP256)
+    anchor = nettls.TlsMaterial.load(nettls.CertSource.self_signed(params))
+    own = A.OwnMaterial(None, (anchor.fingerprint_sha256(), anchor.anchor_pkcs8()))
+    a = A.Announcer.new(
+        "gw", tmp_path, A.mode2_params("gw", ["gw"]), nettls.RotatingResolver(anchor), own,
+        A.Schedule(["peer"], 10 * A.DAY_S), None,
+    )
+    same = G.Generation.from_der(anchor.cert_chain()[0])
+    assert a.follow_newer_kind(same, 1000) is None
+    newer = G.Generation.from_der(material("peer")[3])
+    t = a.follow_newer_kind(newer, 1000)
+    assert 1000 <= t <= 1300
+    assert a.should_announce(t)
+    assert a.follow_newer_kind(newer, 1000) == t
+    with pytest.raises(nettls.ParamsError):
+        a.follow_newer_kind(newer, 2**63 - 1)
+
+
 # --------------------------------------------------------------------------- #
 # The status report, and the version
 # --------------------------------------------------------------------------- #

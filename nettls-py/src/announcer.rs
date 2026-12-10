@@ -13,6 +13,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyModule};
 
 use crate::announcement::{Announcement, Handled, Receipt};
+use crate::generations::Generation;
 use crate::material::SelfSignedParams;
 use crate::resolver::RotatingResolver;
 use crate::{err, hold, hold_str, lock, reveal};
@@ -577,6 +578,24 @@ impl Announcer {
 
     fn should_announce(&self, now: i64) -> PyResult<bool> {
         self.inner.should_announce(now).map_err(err)
+    }
+
+    /// Temporary (0.12.0): help for the change from ECDSA P-256 to ML-DSA-65;
+    /// it will be removed in a later version. When `peer`, a `Generation` this
+    /// end's receiving side holds, has a newer kind of key than this end's
+    /// current one, the parameters name a newer kind, and no rotation of its
+    /// own is under way, the next attempt is brought forward to within 300
+    /// seconds of `now`. Returns the next attempt after the call, or `None`
+    /// when it does not act. Runs without the GIL.
+    fn follow_newer_kind(
+        &self,
+        py: Python<'_>,
+        peer: &Generation,
+        now: i64,
+    ) -> PyResult<Option<i64>> {
+        let peer = &peer.inner;
+        py.detach(|| self.inner.follow_newer_kind(peer, now))
+            .map_err(err)
     }
 
     fn status(&self, now: i64, expires: i64) -> PyResult<Status> {

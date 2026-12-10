@@ -1517,6 +1517,9 @@ impl Announcer {
         // refused if what lies in `new/` is not the certificate that was announced (0.12.0)
         // refused if that certificate is not valid by the system clock, not `now` (0.12.0)
         // Params before the gate when now + 9 d - 1 s does not fit in an i64 (0.12.0)
+    pub fn follow_newer_kind(&self, peer: &Generation, now: i64) -> Result<Option<i64>, TlsError>;
+        // TEMPORARY (0.12.0): help for the change from ECDSA P-256 to ML-DSA-65; it will be removed in a later version
+        // a peer on a newer kind brings the next attempt to within 300 s of `now`; Some(next attempt) or None
     pub fn should_announce(&self, now: i64) -> Result<bool, TlsError>;
     pub fn status(&self, now: i64, expires: i64) -> Result<Status, TlsError>;   // Params as Schedule::status (0.12.0)
     pub fn pending(&self) -> Result<Option<Announcement>, TlsError>;
@@ -1741,10 +1744,35 @@ removed, or left with what it holds besides; and a removal there that failed. Wh
 something, the error ends with "; before this, " and those sentences, and keeps its class
 *(0.12.0)*.
 
+**Following a peer to a newer kind, temporary** *(0.12.0)*. `follow_newer_kind(peer, now)` is
+temporary help for the change from ECDSA P-256 to ML-DSA-65, and will be removed in a later
+version. `peer` is a certificate of another party as this end's receiving side holds it,
+`Generations::next` or `Generations::current`: something already verified and stored. The program
+calls it where it takes in an announcement, after `Trust::receive` has answered, or in each round of
+its loop, as often as it likes. It acts only when all three hold, and otherwise changes nothing and
+gives `Ok(None)`: the kind of key in `peer`, by `KeyKind::of_certificate`, is newer, in the order of
+`KeyKind`, than the kind of this end's current key, read from the key itself as `prepare` reads it
+(a certificate of a kind nettls does not make is not newer); the kind `params` name is newer than the
+kind this end is on; and no rotation of this end's own is under way: nothing is pending, and the
+schedule is idle. When it acts, the next attempt, the time from which `should_announce` is true, is
+set to a time drawn uniformly from `now` to `now + 300` seconds, five minutes, unless it already lies
+at or before `now + 300`: then it stays. It gives `Ok(Some(t))`, `t` the next attempt as it stands
+after the call. A call changes the next attempt only when it lies later than five minutes after that
+call's `now`, and never to a later time. The call keeps no record of its own: after a restart the
+next call acts again. The rotation itself is made by the program's ordinary loop
+(`should_announce`, `prepare`, the receipts, `roll_if_ready`), with the bounds those calls hold. It
+runs one at a time with the other calls that change the announcer, and refuses where they refuse:
+`Io` in a forked copy or when another announcer holds the directory, `LockPoisoned` for a poisoned
+lock. With nothing pending and a certificate in `peer` of a kind nettls makes, a current key of
+neither kind is `Sign`, as at `prepare`; otherwise the answer is `Ok(None)` before the key is read.
+When it acts and `now + 300` does not fit in an `i64`, it is `Params`, naming the time, and a random
+source that does not answer is `Random`; nothing changes on either.
+
 **One call at a time** *(0.12.0)*. The calls that change an `Announcer`, in memory or on disk
-(`prepare`, `acked`, `acked_handled`, `add_peer`, `remove_peer`, `save_pending`, `roll_if_ready`
-and `roll_if_ready_gated`), run one at a time on one `Announcer`, so it may be shared between
-threads: switches asked for at the same time give one switch, and the others find nothing to do;
+(`prepare`, `acked`, `acked_handled`, `add_peer`, `remove_peer`, `save_pending`, `roll_if_ready`,
+`roll_if_ready_gated` and `follow_newer_kind`), run one at a time on one `Announcer`, so it may be
+shared between threads: switches asked for at the same time give one switch, and the others find
+nothing to do;
 `prepare` asked for at the same time gives every caller the same announcement. The getters do not
 wait for them. The gate of `roll_if_ready_gated` is asked without that lock, so a gate may call the
 announcer; after it has said yes, the switch is checked again, and is not made when another call
@@ -2424,12 +2452,12 @@ pub enum TlsError {
 | `Certificate` | the certificate could not be parsed; also a leaf certificate rustls cannot read when it checks the key against it *(0.12.0)*; also, at a switch or at a start that finishes one, a certificate in `new/` whose validity dates cannot be read *(0.12.0)* |
 | `Generate` | generation failed |
 | `Rustls` | rustls rejected the config |
-| `Params` | invalid parameters the program gives in; the same check on a value read with `from_json` or `verify` is `Proof` *(0.12.0)*; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; also an announcement to verify without a current generation *(0.12.0)*; also a public key given to `Receipt::verify`, `Handled::verify` (and so to `acked` and `acked_handled`) or by an approval's key lookup of neither 1984 bytes (ML-DSA-65 with Ed25519) nor 32 bytes (Ed25519), or one krypto refuses *(0.12.0)*; also a held key given to `KeyChange::verify` of neither length, or one krypto refuses *(0.12.0)*; also `Announcer::prepare`, with nothing pending, when `params` name an older kind of key than the current key's *(0.12.0)* |
+| `Params` | invalid parameters the program gives in; the same check on a value read with `from_json` or `verify` is `Proof` *(0.12.0)*; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`, `follow_newer_kind`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; also an announcement to verify without a current generation *(0.12.0)*; also a public key given to `Receipt::verify`, `Handled::verify` (and so to `acked` and `acked_handled`) or by an approval's key lookup of neither 1984 bytes (ML-DSA-65 with Ed25519) nor 32 bytes (Ed25519), or one krypto refuses *(0.12.0)*; also a held key given to `KeyChange::verify` of neither length, or one krypto refuses *(0.12.0)*; also `Announcer::prepare`, with nothing pending, when `params` name an older kind of key than the current key's *(0.12.0)* |
 | `Fingerprint` | the fingerprint has the wrong shape |
 | `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json` (a `new_cert_pem` that is not exactly one CERTIFICATE block is `Pem`), an announcement `verify` finds naming one certificate twice, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a `pending-rotation.json` that cannot be parsed, not UTF-8 included, with the file's path in the text, in fixed words *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both, or whose `fingerprint`, `current` or `pkcs8` cannot be used, with the file's path in the text *(0.12.0)*; also a previous-key file that carries `cert_pem` when it is not one X.509 certificate, its fingerprint is not `fingerprint`, or `pkcs8` is not its key, at start and when a switch reads the file back, naming the file and the field *(0.12.0)* |
 | `ProofInvalid` | read but does not hold; also a message whose form does not fit the kind of the key held for its sender, and a key change not from the key held or whose new key or signatures do not hold *(0.12.0)*; also an announcement whose new certificate has a key of an older kind than the current certificate's, from `Announcement::new` and `verify` *(0.12.0)*; also a sealed value, the blob in a locked file or *(0.12.0)* the envelope, that starts with krypto's magic but was cut short, or altered so that it no longer authenticates, and an envelope within `krypto::hpke::MAX_HPKE_ENVELOPE_BYTES` but over the limit for the KEM it names *(0.12.0)*; an envelope that names another KEM than the key's, or is over `MAX_HPKE_ENVELOPE_BYTES`, is `Envelope` |
 | `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous), or an approval signed with a key not in the registry |
-| `Sign` | signing failed, with krypto's reason, but for a random source that does not answer as the hybrid or ML-DSA-65 signs, which is `Random` *(0.12.0)*; also a hybrid private key given to `Receipt::new`, `Handled::new` or `Approval::new` that is not 64 bytes, with krypto's text, which gives both lengths *(0.12.0)*; also a private key given to a `new_with` or to `KeyChange::new` that is not of the length its kind takes, with krypto's text *(0.12.0)*; also a certificate key given to `Announcement::new` that is neither a usable ECDSA P-256 key nor a usable ML-DSA-65 key in the seed form, and `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is such a key *(0.12.0)* |
+| `Sign` | signing failed, with krypto's reason, but for a random source that does not answer as the hybrid or ML-DSA-65 signs, which is `Random` *(0.12.0)*; also a hybrid private key given to `Receipt::new`, `Handled::new` or `Approval::new` that is not 64 bytes, with krypto's text, which gives both lengths *(0.12.0)*; also a private key given to a `new_with` or to `KeyChange::new` that is not of the length its kind takes, with krypto's text *(0.12.0)*; also a certificate key given to `Announcement::new` that is neither a usable ECDSA P-256 key nor a usable ML-DSA-65 key in the seed form, and `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is such a key *(0.12.0)*; also `Announcer::follow_newer_kind`, with nothing pending and a peer's certificate of a kind nettls makes, when the current signing key is such a key, with nothing changed *(0.12.0)* |
 | `Negotiation` | a call of the retired signed support statement *(0.12.0)*: `SupportStatement::signed`, `SupportStatement::verify` and `choose` return it, with a text that says nettls does not negotiate an algorithm between its ends and that the program chooses the algorithm in its own code; nothing else in nettls gives it; the message is that text alone, without a prefix |
 | `Envelope` | the sealed envelope or the password lock failed: a locked file too short for its header and salt, wrong format, or a key, derivation or sealing step *(0.11.0)*, except memory for a key or a secret, in the password lock and as an envelope's key pair is made or an envelope sealed or opened, which is `LockedMemory`, and a random source that does not answer, for the nonce of the password lock, a new key pair or a seal, which is `Random` *(0.12.0)*; longer than krypto allows for a blob, or an envelope over `krypto::hpke::MAX_HPKE_ENVELOPE_BYTES` *(0.12.0)*, except a locked file on disk, which is `Io` before it is read *(0.12.0)*; content krypto refuses as too large after opening *(0.12.0)*; an envelope that names another KEM than the key's *(0.12.0)*; an envelope in nettls' own earlier form given to a key that is not X25519, or shorter than its magic and the sender's key, or longer than those and krypto's largest blob *(0.12.0)*; a sealed value cut short, or altered so that it no longer authenticates, and an envelope made longer than the limit for the KEM it names *(0.12.0)*, are `ProofInvalid` |
 | `LockedMemory` | a secret could not be held in locked memory (`mlock`, `RLIMIT_MEMLOCK`) *(0.11.0)*, also while the pair in `new/` is loaded to restore a promised rotation at start *(0.12.0)*; a secret over krypto's size limit is `Params` *(0.12.0)* |

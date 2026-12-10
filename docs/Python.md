@@ -383,6 +383,19 @@ the switch also goes through `an.ROLL_WITHOUT_ACKS_AFTER_S` (14 days) after the 
 first published, with peers still waiting. It is off unless set and is not saved, so set it at
 every start. [Usage: step 5](Usage.md#step-5--if-you-chose-mode-2) says what each choice costs.
 
+When one end rotates to the newer kind of key, every end should. `announcer.follow_newer_kind(peer,
+now)` is temporary *(0.12.0)*: help for the change from ECDSA P-256 to ML-DSA-65; it will be
+removed in a later version. `peer` is a `Generation` the receiving side holds for another party, its
+next or its current; when it has a newer kind of key than this end's current one, the parameters
+name a newer kind, and no rotation of this end's own is under way, the next attempt is brought to
+within five minutes of `now`. It returns the next attempt, or `None` when it does nothing, and the
+ordinary loop makes the rotation. Call it after `trust.receive`, or in each round of the loop:
+
+```python
+held = trust.state()
+announcer.follow_newer_kind(held.next() or held.current(), now)
+```
+
 > **Every `verify` takes the name of the peer you expect, first, and refuses a message about
 > another** *(0.12.0)*: a genuine message for one peer says nothing about another. A recognition
 > takes it as `peer` in `approval.Context(peer, keys, previous_der, current_der)`, and

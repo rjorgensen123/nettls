@@ -97,6 +97,15 @@ rotation to an older kind than the chain is on is refused: `prepare` answers
 `verify` answer `ProofInvalid`, so a receiver stores nothing. A program that
 stays on ECDSA P-256 names it from the start.
 
+### Added — a temporary call that brings a rotation forward when a peer is on a newer kind of key *(2026-12-10)*
+
+`Announcer::follow_newer_kind(peer, now)`, in Python too. When the certificate
+this end holds for a peer has a newer kind of key than its own, its parameters
+name a newer kind than it is on, and no rotation of its own is under way, the
+next attempt is set to a time within five minutes of `now`. The program's
+ordinary loop makes the rotation. The call is temporary help for the change
+from ECDSA P-256 to ML-DSA-65 and will be removed in a later version.
+
 ## [0.12.0-rc2] — 2026-12-09
 
 *A second pre-release, made to test today's code as a whole, end to end, before

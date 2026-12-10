@@ -2608,3 +2608,273 @@ fn an_announcer_on_ml_dsa_65_whose_parameters_name_ecdsa_p256_is_refused_at_prep
     drop(a);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// --------------------------------------------------------------------------- //
+// The temporary call by which an end follows a peer to a newer kind (0.12.0)
+// --------------------------------------------------------------------------- //
+
+/// The time the tests of `follow_newer_kind` call it at.
+const FOLLOW_NOW: i64 = 1_000;
+
+/// Parameters that name `kind`.
+fn params_of(kind: KeyKind) -> SelfSignedParams {
+    SelfSignedParams::new("localhost", ["localhost"]).key(kind)
+}
+
+/// An announcer named `name` over `dir`, anchored in `c0` with no previous,
+/// making its certificates by `params`, waiting for `peer`, with its next
+/// attempt at `attempt_at`.
+fn end_in(
+    name: &str,
+    peer: &str,
+    dir: &std::path::Path,
+    params: SelfSignedParams,
+    c0: &Gen,
+    attempt_at: i64,
+) -> nettls::announcer::Announcer {
+    use nettls::announcer::{Announcer, OwnMaterial, Schedule};
+    Announcer::new(
+        name,
+        dir,
+        params,
+        Arc::new(nettls::RotatingResolver::new(&c0.material).unwrap()),
+        OwnMaterial {
+            previous: None,
+            current: (c0.fp_bar(), c0.key()),
+        },
+        Schedule::new(vec![peer.to_string()], attempt_at).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+/// An announcer on a certificate of the kind `own`, whose parameters name
+/// `params`, with its next attempt ten days away, over a fresh `dir`.
+fn follower(dir: &std::path::Path, own: KeyKind, params: KeyKind) -> nettls::announcer::Announcer {
+    nettls::install_crypto_provider();
+    let c0 = generation_of(own);
+    end_in(
+        "gateway",
+        "service",
+        dir,
+        params_of(params),
+        &c0,
+        10 * nettls::announcer::DAY_S,
+    )
+}
+
+#[test]
+fn follow_newer_kind_brings_the_next_attempt_within_five_minutes_for_a_peer_on_a_newer_kind() {
+    use KeyKind::{EcdsaP256, MlDsa65};
+    let dir = empty_dir("follow-acts");
+    let a = follower(&dir, EcdsaP256, MlDsa65);
+    let peer = held(&generation_of(MlDsa65));
+    assert!(!a.should_announce(FOLLOW_NOW).unwrap());
+    let t = a
+        .follow_newer_kind(&peer, FOLLOW_NOW)
+        .unwrap()
+        .expect("it acts");
+    assert!((FOLLOW_NOW..=FOLLOW_NOW + 300).contains(&t), "{t}");
+    assert!(a.should_announce(t).unwrap());
+    drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_second_call_to_follow_newer_kind_does_not_move_the_next_attempt() {
+    use KeyKind::{EcdsaP256, MlDsa65};
+    let dir = empty_dir("follow-again");
+    let a = follower(&dir, EcdsaP256, MlDsa65);
+    let peer = held(&generation_of(MlDsa65));
+    let t = a.follow_newer_kind(&peer, FOLLOW_NOW).unwrap();
+    assert!(t.is_some());
+    assert_eq!(a.follow_newer_kind(&peer, FOLLOW_NOW).unwrap(), t);
+    assert_eq!(a.follow_newer_kind(&peer, FOLLOW_NOW + 200).unwrap(), t);
+    drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn follow_newer_kind_does_nothing_for_an_end_already_on_the_newer_kind() {
+    use KeyKind::{EcdsaP256, MlDsa65};
+    let dir = empty_dir("follow-on-newer");
+    let a = follower(&dir, MlDsa65, MlDsa65);
+    for kind in [MlDsa65, EcdsaP256] {
+        let peer = held(&generation_of(kind));
+        assert_eq!(a.follow_newer_kind(&peer, FOLLOW_NOW).unwrap(), None);
+    }
+    assert!(!a.should_announce(FOLLOW_NOW + 300).unwrap());
+    drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn follow_newer_kind_does_nothing_when_the_parameters_name_the_older_kind() {
+    use KeyKind::{EcdsaP256, MlDsa65};
+    let dir = empty_dir("follow-stays");
+    let a = follower(&dir, EcdsaP256, EcdsaP256);
+    let peer = held(&generation_of(MlDsa65));
+    assert_eq!(a.follow_newer_kind(&peer, FOLLOW_NOW).unwrap(), None);
+    assert!(!a.should_announce(FOLLOW_NOW + 300).unwrap());
+    drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn follow_newer_kind_does_nothing_for_a_peer_of_the_same_kind_or_a_kind_nettls_does_not_make() {
+    use KeyKind::{EcdsaP256, MlDsa65};
+    let dir = empty_dir("follow-same-or-unknown");
+    let a = follower(&dir, EcdsaP256, MlDsa65);
+    let ed25519 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    let der = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+        .unwrap()
+        .self_signed(&ed25519)
+        .unwrap()
+        .der()
+        .to_vec();
+    let unknown = Generation::from_der(der).unwrap();
+    assert_eq!(KeyKind::of_certificate(unknown.der()).unwrap(), None);
+    for peer in [held(&generation_of(EcdsaP256)), unknown] {
+        assert_eq!(a.follow_newer_kind(&peer, FOLLOW_NOW).unwrap(), None);
+    }
+    assert!(!a.should_announce(FOLLOW_NOW + 300).unwrap());
+    drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A rotation announced on ECDSA P-256 is pending when the program starts
+/// with parameters that name ML-DSA-65: the call waits for that rotation, and
+/// acts on the call after its switch.
+#[test]
+fn follow_newer_kind_waits_for_a_pending_rotation_and_acts_after_its_switch() {
+    use KeyKind::{EcdsaP256, MlDsa65};
+    nettls::install_crypto_provider();
+    let c0 = generation_of(EcdsaP256);
+    let dir = empty_dir("follow-pending");
+    let peer = held(&generation_of(MlDsa65));
+    let a = end_in("gateway", "service", &dir, params_of(EcdsaP256), &c0, 0);
+    a.prepare(FOLLOW_NOW).unwrap();
+    drop(a);
+
+    let a = end_in(
+        "gateway",
+        "service",
+        &dir,
+        params_of(MlDsa65),
+        &c0,
+        10 * nettls::announcer::DAY_S,
+    );
+    assert!(a.pending().unwrap().is_some());
+    assert_eq!(a.follow_newer_kind(&peer, FOLLOW_NOW).unwrap(), None);
+    acknowledge_and_switch(&a, FOLLOW_NOW);
+    let later = FOLLOW_NOW + 1;
+    let t = a
+        .follow_newer_kind(&peer, later)
+        .unwrap()
+        .expect("it acts after the switch");
+    assert!((later..=later + 300).contains(&t), "{t}");
+    drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn follow_newer_kind_is_params_where_five_minutes_after_now_do_not_fit_in_an_i64() {
+    use KeyKind::{EcdsaP256, MlDsa65};
+    nettls::install_crypto_provider();
+    let c0 = generation_of(EcdsaP256);
+    let dir = empty_dir("follow-edge");
+    let a = end_in(
+        "gateway",
+        "service",
+        &dir,
+        params_of(MlDsa65),
+        &c0,
+        i64::MAX,
+    );
+    let peer = held(&generation_of(MlDsa65));
+    let fits = i64::MAX - 300;
+    assert_eq!(a.follow_newer_kind(&peer, fits).unwrap(), Some(i64::MAX));
+    let beyond = fits + 1;
+    let err = a.follow_newer_kind(&peer, beyond).unwrap_err();
+    assert!(matches!(err, nettls::TlsError::Params(_)), "{err:?}");
+    assert!(
+        err.to_string().contains(&format!(
+            "the time {beyond} cannot be used to schedule the next rotation"
+        )),
+        "{err}"
+    );
+    drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two ends on ECDSA P-256 whose parameters name ML-DSA-65: the gateway
+/// rotates to ML-DSA-65, the service calls `follow_newer_kind` with what its
+/// receiving side holds, and its ordinary loop then takes it to ML-DSA-65.
+#[test]
+fn an_end_that_sees_its_peer_on_ml_dsa_65_follows_it_through_its_ordinary_loop() {
+    use KeyKind::{EcdsaP256, MlDsa65};
+    use nettls::generations::Received;
+
+    nettls::install_crypto_provider();
+    let (g0, s0) = (generation_of(EcdsaP256), generation_of(EcdsaP256));
+    let gateway_dir = empty_dir("follow-course-gateway");
+    let service_dir = empty_dir("follow-course-service");
+    let gateway = end_in(
+        "gateway",
+        "service",
+        &gateway_dir,
+        params_of(MlDsa65),
+        &g0,
+        0,
+    );
+    let service = end_in(
+        "service",
+        "gateway",
+        &service_dir,
+        params_of(MlDsa65),
+        &s0,
+        10 * nettls::announcer::DAY_S,
+    );
+    // What each end's receiving side holds for the other.
+    let service_trusts_gateway = Trust::from_approval(held(&g0));
+    let gateway_trusts_service = Trust::from_approval(held(&s0));
+
+    let k = gateway.prepare(FOLLOW_NOW).unwrap();
+    assert_eq!(new_certificate_kind(&k), Some(MlDsa65));
+    assert_eq!(
+        service_trusts_gateway.receive(&k, "gateway").unwrap(),
+        Received::Stored
+    );
+    acknowledge_and_switch(&gateway, FOLLOW_NOW);
+
+    assert!(!service.should_announce(FOLLOW_NOW).unwrap());
+    let held_for_gateway = service_trusts_gateway.state().unwrap();
+    let peer = held_for_gateway
+        .next()
+        .unwrap_or(held_for_gateway.current());
+    let t = service
+        .follow_newer_kind(peer, FOLLOW_NOW)
+        .unwrap()
+        .expect("the service follows");
+
+    // The service's ordinary loop.
+    assert!(service.should_announce(t).unwrap());
+    let k = service.prepare(t).unwrap();
+    assert_eq!(new_certificate_kind(&k), Some(MlDsa65));
+    assert_eq!(
+        gateway_trusts_service.receive(&k, "service").unwrap(),
+        Received::Stored
+    );
+    let (receipt, key) = receipt_for(&service, "gateway");
+    service.acked("gateway", &receipt, &key).unwrap();
+    assert_eq!(service.roll_if_ready(t).unwrap(), Some(s0.fp_bar()));
+    assert_eq!(
+        service.own_trio().unwrap().current_fingerprint,
+        k.new_fingerprint()
+    );
+    assert_eq!(service.follow_newer_kind(peer, t).unwrap(), None);
+
+    drop((gateway, service));
+    let _ = std::fs::remove_dir_all(&gateway_dir);
+    let _ = std::fs::remove_dir_all(&service_dir);
+}

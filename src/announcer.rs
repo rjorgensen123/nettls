@@ -96,6 +96,11 @@ pub fn draw_roll_time(issued: i64) -> Result<i64, TlsError> {
 /// 9 days less a second *(0.12.0)*.
 const LATEST_ROLL_AFTER_S: i64 = (NOMINAL_AGE_DAYS + SPREAD_DAYS) * DAY_S - 1;
 
+/// The most seconds [`Announcer::follow_newer_kind`] puts the next attempt
+/// after `now`: five minutes. Temporary *(0.12.0)*, and removed with that
+/// call.
+const FOLLOW_WITHIN_S: i64 = 300;
+
 /// `issued` plus `after` seconds, the time of the next rotation. A sum that
 /// does not fit in an `i64` is [`TlsError::Params`] *(0.12.0)*.
 fn roll_time(issued: i64, after: i64) -> Result<i64, TlsError> {
@@ -2525,9 +2530,10 @@ pub struct OwnMaterial {
 /// The calls that change it, in memory or on disk ([`prepare`](Self::prepare),
 /// [`acked`](Self::acked), [`acked_handled`](Self::acked_handled),
 /// [`add_peer`](Self::add_peer), [`remove_peer`](Self::remove_peer),
-/// [`save_pending`](Self::save_pending), [`roll_if_ready`](Self::roll_if_ready)
-/// and [`roll_if_ready_gated`](Self::roll_if_ready_gated)), run one at a time,
-/// so one `Announcer` may be shared between threads *(0.12.0)*.
+/// [`save_pending`](Self::save_pending), [`roll_if_ready`](Self::roll_if_ready),
+/// [`roll_if_ready_gated`](Self::roll_if_ready_gated) and
+/// [`follow_newer_kind`](Self::follow_newer_kind)), run one at a time, so one
+/// `Announcer` may be shared between threads *(0.12.0)*.
 ///
 /// One announcer per directory *(0.12.0)*: an `Announcer` holds its directory,
 /// with a lock on the directory itself, for as long as it lives, and a second
@@ -3470,6 +3476,105 @@ impl Announcer {
         // can give is checked here, so the draw cannot fail on it.
         roll_time(now, LATEST_ROLL_AFTER_S)?;
         Ok(Some(p.announcement.new_fingerprint().to_string()))
+    }
+
+    /// Temporary *(0.12.0)*: help for the change from ECDSA P-256 to ML-DSA-65;
+    /// it will be removed in a later version. When a peer is on a newer kind of
+    /// key than this end, it brings this end's next rotation attempt forward.
+    ///
+    /// `peer` is a certificate of another party as this end's receiving side
+    /// holds it, its [`next`](crate::generations::Generations::next) or its
+    /// [`current`](crate::generations::Generations::current): something
+    /// already verified and stored. The program calls it where it takes in an
+    /// announcement, after [`Trust::receive`](crate::generations::Trust::receive)
+    /// has answered, or in each round of its loop, as often as it likes.
+    ///
+    /// It acts only when all of these hold; otherwise it changes nothing and
+    /// answers `Ok(None)`:
+    ///
+    /// 1. the kind of key in `peer`, by
+    ///    [`KeyKind::of_certificate`](crate::KeyKind::of_certificate), is newer,
+    ///    in the order of [`KeyKind`](crate::KeyKind), than the kind of this
+    ///    end's current key, read from the key itself as
+    ///    [`prepare`](Self::prepare) reads it; a certificate of a kind nettls
+    ///    does not make is not newer;
+    /// 2. the kind the parameters name, [`SelfSignedParams::key`], is newer
+    ///    than the kind this end is on;
+    /// 3. no rotation of this end's own is under way: nothing is pending, and
+    ///    the schedule is idle.
+    ///
+    /// When it acts, the next attempt, the time from which
+    /// [`should_announce`](Self::should_announce) is true, is set to a time
+    /// drawn uniformly from `now` to `now + 300` seconds, unless it already
+    /// lies at or before `now + 300`: then it stays. The answer is
+    /// `Ok(Some(t))`, `t` the next attempt as it stands after the call. A call
+    /// changes the next attempt only when it lies later than five minutes
+    /// after that call's `now`, and never to a later time. The call keeps no
+    /// record of its own: after a restart the next call acts again. The
+    /// rotation itself is made by the program's ordinary loop,
+    /// `should_announce`, `prepare`, the receipts and `roll_if_ready`, with
+    /// the bounds those calls hold.
+    ///
+    /// It runs one at a time with the other calls that change the announcer,
+    /// and refuses where they refuse: [`TlsError::Io`] in a forked copy or
+    /// when another announcer holds `dir`, [`TlsError::LockPoisoned`] for a
+    /// poisoned lock. With nothing pending and a certificate in `peer` of a
+    /// kind nettls makes, a current key of neither kind is
+    /// [`TlsError::Sign`], as at `prepare`; otherwise the answer is
+    /// `Ok(None)` before the key is read. When it acts and `now + 300` does
+    /// not fit in an `i64`, it is [`TlsError::Params`], and a random source
+    /// that does not answer is [`TlsError::Random`]; nothing changes on
+    /// either.
+    pub fn follow_newer_kind(
+        &self,
+        peer: &crate::generations::Generation,
+        now: i64,
+    ) -> Result<Option<i64>, TlsError> {
+        // Temporary (0.12.0): help for the change from ECDSA P-256 to
+        // ML-DSA-65. This call and FOLLOW_WITHIN_S will be removed in a later
+        // version.
+        let _one = self.one_at_a_time()?;
+        if self
+            .pending
+            .read()
+            .map_err(|_| TlsError::poisoned("the pending lock"))?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        let Some(peer_kind) = crate::KeyKind::of_certificate(peer.der())? else {
+            return Ok(None);
+        };
+        let own_kind = {
+            let m = self
+                .material
+                .read()
+                .map_err(|_| TlsError::poisoned("the material lock"))?;
+            crate::signature::signing_key_kind(&m.current.1, "the current signing key").map_err(
+                |reason| {
+                    TlsError::Sign(format!(
+                        "{reason}; the kind of key this end is on cannot be told, so the next \
+                         attempt was not moved"
+                    ))
+                },
+            )?
+        };
+        if peer_kind <= own_kind || self.params.key <= own_kind {
+            return Ok(None);
+        }
+        let mut schedule = self
+            .schedule
+            .write()
+            .map_err(|_| TlsError::poisoned("the rotation lock"))?;
+        let ChainState::Idle { attempt_at } = &mut schedule.state else {
+            return Ok(None);
+        };
+        let latest = roll_time(now, FOLLOW_WITHIN_S)?;
+        if *attempt_at > latest {
+            let offset = random_below(FOLLOW_WITHIN_S as u64 + 1)? as i64;
+            *attempt_at = roll_time(now, offset)?;
+        }
+        Ok(Some(*attempt_at))
     }
 
     /// Is it time to announce? A poisoned lock is [`TlsError::LockPoisoned`]

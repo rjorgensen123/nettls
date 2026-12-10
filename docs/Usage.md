@@ -303,7 +303,21 @@ meets it like this:
 What the announcer then does follows its own setting: without a receipt from every peer the
 rotation waits, and the current certificate keeps working; with the switch 14 days after the
 announcement (`Schedule::set_roll_without_acks`) it switches anyway, and an end that cannot
-follow loses the connection. The previous-key file a switch writes carries the certificate of the
+follow loses the connection. When one end rotates to the newer kind, every end should. To help
+that along there is one temporary call *(0.12.0)*, `Announcer::follow_newer_kind`, for the change
+from ECDSA P-256 to ML-DSA-65; it will be removed in a later version. Give it a certificate of the
+peer as your receiving side holds it, its next or its current: when that certificate has a newer
+kind of key than this end's current one, the parameters you gave `Announcer::new` name a newer
+kind, and no rotation of this end's own is under way, it brings this end's next attempt to within
+five minutes, and your ordinary loop then makes the rotation. Make the call where you take in an
+announcement, after `Trust::receive` has answered, or in each round of your loop:
+
+```rust
+let held = trust.state()?;
+announcer.follow_newer_kind(held.next().unwrap_or(held.current()), now)?;
+```
+
+The previous-key file a switch writes carries the certificate of the
 previous generation: nettls 0.12.0-rc2 does not know that field and refuses the file, so a
 program that has switched once on this version cannot be started on 0.12.0-rc2 from the same
 directory; 0.11.0 and 0.12.0-rc1 pass over the field. A program that wants to stay

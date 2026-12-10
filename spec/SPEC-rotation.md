@@ -1,6 +1,6 @@
 # SPEC-rotation (nettls) — how a certificate is replaced and the identity kept
 
-**Spec version:** 0.4 (2026-12-10) · **Applies from:** nettls 0.12.0
+**Spec version:** 0.5 (2026-12-10) · **Applies from:** nettls 0.12.0
 **Status:** the goal and the frame for certificate rotation in nettls: who takes part, what each
 message proves, and what must hold. How it is built is the code's business; this document is the
 frame the code is held against. It is exact only where it has to be: the form of the messages
@@ -13,6 +13,8 @@ and a chain moves from one kind to the other by ordinary rotations (§1, §4, §
 Changes in 0.4: a chain only moves forward, to a newer kind of key and never back to an older one
 (§8, §9); the previous-key file carries the certificate of the previous generation, and a start
 checks the key against it, one check for every kind of key (§9).
+Changes in 0.5: an end that sees a peer on a newer kind of key can bring its own rotation
+forward, by a temporary call (§9).
 
 ## 1. Why this exists
 
@@ -162,7 +164,7 @@ carries nothing either way.
 
 | What | Value |
 |---|---|
-| A rotation is due | after a switch: 7 days later, give or take 2 days, drawn by nettls. At a start: when the program says; nettls does not store that time |
+| A rotation is due | after a switch: 7 days later, give or take 2 days, drawn by nettls. At a start: when the program says; nettls does not store that time. Either can be brought forward by the temporary call of §9 |
 | Switches | at most one in 24 hours. The time of the last switch is read back from the previous-key file at a start, so the limit holds across a restart as long as that file is there |
 | Alarm for missing answers | 12 hours after the first announcement |
 | Repetition of an announcement | every 60 seconds for the first 15 minutes after the first announcement, every 300 seconds until one hour has passed, then every 3600 seconds |
@@ -208,7 +210,10 @@ does not follow the frame is named there:
   change is through, only the new is used. That the old is the weaker one is a weakness of the
   change itself, and it ends with it. A kind of key a chain has entered is not left again for an
   older one: a rotation only moves forward in the order of the kinds, ECDSA P-256 before
-  ML-DSA-65, so staying on the old is stated from the start.
+  ML-DSA-65, so staying on the old is stated from the start. An end that sees a peer on a newer
+  kind than its own, and whose parameters name a newer kind, can bring its own rotation forward,
+  by a temporary call for the change from ECDSA P-256 to ML-DSA-65 that will be removed in a
+  later version.
 - **A fresh start is always possible.** A program that would rather begin again with the new
   kind does so at generation 0, with a new approval.
 
