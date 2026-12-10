@@ -352,8 +352,10 @@ pub enum Rejection {
     /// server queues a `handshake_failure` alert for the client.
     NoCommonGroup,
     /// This end found that the peer offers no cipher suite this end can use
-    /// *(0.12.0)*. rustls finds this on the server side; a nettls (rustls)
-    /// server queues a `handshake_failure` alert for the client.
+    /// with its certificate *(0.12.0)*: none in common, or none for the kind of
+    /// key in the certificate, as when a certificate with an ML-DSA-65 key meets
+    /// a peer on TLS 1.2. rustls finds this on the server side; a nettls
+    /// (rustls) server queues a `handshake_failure` alert for the client.
     NoCommonCipherSuite,
     /// The peer refused the handshake with a `protocol_version` alert: by its
     /// account the two ends share no TLS version *(0.12.0)*.
@@ -392,7 +394,9 @@ impl std::fmt::Display for Rejection {
                 "no key-exchange group in common: the peer offers none that this end can use",
             ),
             Self::NoCommonCipherSuite => {
-                f.write_str("no cipher suite in common: the peer offers none that this end can use")
+                f.write_str(
+                    "no cipher suite in common: the peer offers none that this end can use with its certificate",
+                )
             }
             Self::ProtocolVersionAlert => f.write_str(
                 "the peer refused the handshake with protocol_version: it reports no TLS version \

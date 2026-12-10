@@ -73,6 +73,12 @@ certificates the handshake and the announcement no longer rest on ECDSA P-256.
 What still does is named: a chain still on ECDSA P-256, the first step of a
 change, and a certificate a program keeps on ECDSA P-256.
 
+### Changed — a handshake refused for the kind of key says so *(2026-12-10)*
+
+When a certificate with an ML-DSA-65 key meets a peer on TLS 1.2, the answer
+`NoCommonCipherSuite` reads «no cipher suite in common: the peer offers none
+that this end can use with its certificate». It did not name the certificate.
+
 ## [0.12.0-rc2] — 2026-12-09
 
 *A second pre-release, made to test today's code as a whole, end to end, before

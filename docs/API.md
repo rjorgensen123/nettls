@@ -219,7 +219,8 @@ TLS 1.3 offers it, and completes the handshake with it on TLS 1.3, with each of 
 verifiers; under a policy that allows TLS 1.2 only, a client offers no ML-DSA scheme. A peer
 that negotiates TLS 1.2 is refused: TLS 1.2 has no cipher suite for the key, so the server's error
 is rustls' `PeerIncompatible(NoCipherSuitesInCommon)`, which `pin::classify` reads as
-`NoCommonCipherSuite` though both ends may offer the same cipher, and the client hears
+`NoCommonCipherSuite`: there is no suite for the kind of key in the certificate, though both ends
+may offer the same cipher. The client hears
 `handshake_failure` (`HandshakeFailureAlert`). Against a client that does not offer ML-DSA-65 the
 server's error is `PeerIncompatible(NoSignatureSchemesInCommon)`, `Other` to `classify`, and the
 client hears `handshake_failure`. A server that browsers reach, or whose policy allows TLS 1.2,
@@ -499,8 +500,8 @@ but whose dates cannot be read is refused with rustls' `CertificateError::BadEnc
 **Refused handshakes** *(0.12.0)*. `classify` also names a handshake that failed because the two
 ends have nothing in common, on a client or a server. `NoCommonVersion`, `NoCommonGroup` and
 `NoCommonCipherSuite` are what this end found itself: the peer uses no TLS version this end has
-enabled, or offers no key-exchange group or cipher suite this end can use; rustls finds a missing
-group or suite only on the server side. `ProtocolVersionAlert` and `HandshakeFailureAlert` are the
+enabled, or offers no key-exchange group this end can use, or no cipher suite this end can use
+with its certificate; rustls finds a missing group or suite only on the server side. `ProtocolVersionAlert` and `HandshakeFailureAlert` are the
 alert the peer sent: a nettls (rustls) peer sends `protocol_version` for a missing version and
 `handshake_failure` for a missing group or suite where the code that drives its connection writes
 the alert before closing, as tokio-rustls' `TlsAcceptor` and Python's `Stream` do. In Python,
@@ -2616,7 +2617,7 @@ parentheses *(0.12.0)*. A handshake that
 `classify` names as having no TLS version, key-exchange group or cipher suite in common is a plain
 `OSError` whose message is the `Display` text of its answer with rustls' own text in parentheses,
 such as
-`no cipher suite in common: the peer offers none that this end can use (peer is incompatible: NoCipherSuitesInCommon)`
+`no cipher suite in common: the peer offers none that this end can use with its certificate (peer is incompatible: NoCipherSuitesInCommon)`
 *(0.12.0)*. `classify` names no alert but `handshake_failure` and `protocol_version`: any other
 fatal alert the peer sends is a plain `OSError` whose message is rustls' text alone
 (`received fatal alert: …`), on either end and whatever TLS stack the peer runs. That includes the

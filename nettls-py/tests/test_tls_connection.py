@@ -228,7 +228,7 @@ def test_no_common_cipher_suite_is_named_on_both_ends(server_identity):
         server.receive(client.take_outgoing())
     assert type(e.value) is OSError
     assert str(e.value).startswith(
-        "no cipher suite in common: the peer offers none that this end can use ("
+        "no cipher suite in common: the peer offers none that this end can use with its certificate ("
     )
     with pytest.raises(OSError) as e:
         client.receive(server.take_outgoing())

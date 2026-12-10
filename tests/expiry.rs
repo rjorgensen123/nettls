@@ -259,7 +259,7 @@ fn each_answer_reads_as_one_plain_sentence() {
         ),
         (
             Rejection::NoCommonCipherSuite,
-            "no cipher suite in common: the peer offers none that this end can use",
+            "no cipher suite in common: the peer offers none that this end can use with its certificate",
         ),
         (
             Rejection::ProtocolVersionAlert,
