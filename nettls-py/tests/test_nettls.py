@@ -611,6 +611,7 @@ def test_the_kind_of_key_is_asked_for_and_read_back():
     p256_curve = bytes.fromhex("06082a8648ce3d030107")
     assert k.of_certificate(p256.replace(p256_curve, p256_curve[:-1] + b"\x01")) is None
     assert (str(k.EcdsaP256), str(k.MlDsa65)) == ("ECDSA P-256", "ML-DSA-65")
+    assert k.EcdsaP256 < k.MlDsa65
     with pytest.raises(nettls.CertificateError):
         k.of_certificate(b"not a certificate")
 

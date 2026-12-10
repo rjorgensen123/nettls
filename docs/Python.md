@@ -49,6 +49,9 @@ material = nettls.TlsMaterial.load(nettls.CertSource.auto("/tls", params))
 print(material.key_kind())                         # ECDSA P-256; KeyKind.of_certificate(der) reads any certificate
 ```
 
+`KeyKind` is ordered as in Rust, from older to newer: `KeyKind.EcdsaP256 < KeyKind.MlDsa65`
+*(0.12.0)*.
+
 An ML-DSA-65 certificate is served in TLS 1.3 only, and only to a peer that offers ML-DSA-65, as
 every nettls client whose policy allows TLS 1.3 does; a server that browsers reach, or whose policy
 allows TLS 1.2, names ECDSA P-256, as above, and so does `announcer.mode1_params`.
@@ -325,8 +328,9 @@ nettls makes, or ECDSA P-256 when the program names it *(0.12.0)*. Each signatur
 announcement is verified with the certificate the receiver holds for its key, so a chain moves from
 ECDSA P-256 to ML-DSA-65 by ordinary rotations, and every end must run a nettls that knows
 ML-DSA-65 before the first of them, as [Usage: step 5](Usage.md#step-5--if-you-chose-mode-2)
-says. Signing with an ML-DSA-65 certificate key runs, by krypto's measure, on a thread with a stack
-of 296 KiB in an optimised build and 472 KiB in a debug build; an ECDSA P-256 certificate key needs
+says. A chain does not move back: `prepare()` refuses parameters that name ECDSA P-256 for a chain
+on ML-DSA-65, and a receiver refuses an announcement that goes back *(0.12.0)*. Signing with an
+ML-DSA-65 certificate key runs, by krypto's measure, on a thread with a stack of 296 KiB in an optimised build and 472 KiB in a debug build; an ECDSA P-256 certificate key needs
 krypto's ECDSA P-256 functions alone, which run on one of 36 KiB and 123 KiB. `nettls_py.signature` has
 `mldsa65_public_key`, `sign_mldsa65` and `verify_mldsa65` beside the ECDSA P-256 functions, with
 the same answers as in Rust *(0.12.0)*.

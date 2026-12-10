@@ -1973,22 +1973,228 @@ fn a_previous_key_of_neither_kind_is_refused_at_start() {
     );
 }
 
+/// The previous-key file carries the certificate of the previous generation,
+/// and a start checks the key against it, the same way for every kind: the key
+/// of another certificate of the same kind is refused (0.12.0).
 #[test]
-fn a_previous_ecdsa_p256_key_with_a_changed_scalar_byte_is_refused_at_start() {
-    // 0.12.0: the PKCS#8 carries the public point, which the changed scalar
-    // does not give, so krypto refuses the key.
-    let name = "prev-changed-p256-scalar";
-    let err = restart_after_editing_previous_key_of(name, generation_of(KeyKind::EcdsaP256), |m| {
-        let byte = &mut m["pkcs8"][40];
-        *byte = (byte.as_u64().unwrap() ^ 1).into();
-    })
-    .err()
-    .expect("a changed key is refused");
-    proof_for_previous_key_file(
-        name,
-        err,
-        "`pkcs8`: neither a usable ECDSA P-256 private key",
-    );
+fn a_previous_key_that_is_not_the_key_of_its_certificate_is_refused_at_start() {
+    for kind in [KeyKind::EcdsaP256, KeyKind::MlDsa65] {
+        let name = format!("prev-other-key-{kind:?}");
+        let other = generation_of(kind);
+        let err = restart_after_editing_previous_key_of(&name, generation_of(kind), |m| {
+            m.insert("pkcs8".into(), other.pkcs8.expose(|k| k.to_vec()).into());
+        })
+        .err()
+        .expect("a key that is not the certificate's is refused");
+        proof_for_previous_key_file(
+            &name,
+            err,
+            "`pkcs8` is not the key of the certificate in `cert_pem`",
+        );
+    }
+}
+
+/// A certificate in the previous-key file that is not the one `fingerprint`
+/// names is refused at start, for every kind (0.12.0).
+#[test]
+fn a_certificate_in_the_previous_key_file_of_another_fingerprint_is_refused_at_start() {
+    for kind in [KeyKind::EcdsaP256, KeyKind::MlDsa65] {
+        let name = format!("prev-other-cert-{kind:?}");
+        let other = generation_of(kind);
+        let err = restart_after_editing_previous_key_of(&name, generation_of(kind), |m| {
+            m.insert("cert_pem".into(), other.pem.clone().into());
+        })
+        .err()
+        .expect("a certificate of another fingerprint is refused");
+        proof_for_previous_key_file(
+            &name,
+            err,
+            "the SHA-256 fingerprint of the certificate in `cert_pem` is not `fingerprint`",
+        );
+    }
+}
+
+/// A previous-key file without `cert_pem`, as an earlier nettls writes it, is
+/// read without the check of the certificate, and the next switch writes the
+/// file with the certificate (0.12.0).
+#[test]
+fn a_previous_key_file_without_its_certificate_loads_and_the_next_switch_writes_it() {
+    use nettls::announcer::DAY_S;
+
+    nettls::install_crypto_provider();
+    for kind in [KeyKind::EcdsaP256, KeyKind::MlDsa65] {
+        let c0 = generation_of(kind);
+        let dir = dir_with("prev-without-cert", &c0);
+        let resolver = Arc::new(nettls::RotatingResolver::new(&c0.material).unwrap());
+        let a = announcer_in(&dir, &c0, &resolver);
+        a.prepare(100).unwrap();
+        acknowledge_and_switch(&a, 100);
+        let rolled = a.own_trio().unwrap().current_fingerprint;
+        drop(a);
+
+        let file = dir.join("previous-key.json");
+        let read = || -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap()
+        };
+        let mut json = read();
+        assert!(json.as_object_mut().unwrap().remove("cert_pem").is_some());
+        std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+
+        // A restart builds the resolver from the anchor again.
+        let resolver = Arc::new(nettls::RotatingResolver::new(&c0.material).unwrap());
+        let b = announcer_in(&dir, &c0, &resolver);
+        assert_eq!(
+            b.own_trio().unwrap().previous_fingerprint,
+            Some(c0.fp_bar())
+        );
+        let later = 100 + DAY_S + 1;
+        b.prepare(later).unwrap();
+        acknowledge_and_switch(&b, later);
+        let json = read();
+        assert_eq!(json["fingerprint"].as_str(), Some(rolled.as_str()));
+        let cert_pem = json["cert_pem"]
+            .as_str()
+            .expect("the next switch writes the certificate");
+        assert_eq!(
+            nettls::announcement::fingerprint_from_pem(cert_pem).unwrap(),
+            rolled
+        );
+        drop(b);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The previous-key file a switch writes carries the certificate of the
+/// previous generation, and a restart reads it and signs with its key, without
+/// a password and with one, for every kind (0.12.0).
+#[test]
+fn the_previous_key_file_with_its_certificate_survives_a_switch_and_a_restart() {
+    use nettls::announcer::DAY_S;
+
+    nettls::install_crypto_provider();
+    for kind in [KeyKind::EcdsaP256, KeyKind::MlDsa65] {
+        for password in [None, Some("secret")] {
+            let c0 = generation_of(kind);
+            let dir = empty_dir("prev-cert-restart");
+            let (_, a) = start_in(&dir, &c0, password);
+            a.prepare(100).unwrap();
+            acknowledge_and_switch(&a, 100);
+            drop(a);
+
+            let bytes = std::fs::read(previous_key_file(&dir, password)).unwrap();
+            let json: serde_json::Value = match password {
+                None => serde_json::from_slice(&bytes).unwrap(),
+                Some(p) => {
+                    let p = krypto::SecretString::from_string(p.into()).unwrap();
+                    nettls::lockbox::unlock(&p, &bytes)
+                        .unwrap()
+                        .expose(|b| serde_json::from_slice(b).unwrap())
+                }
+            };
+            let cert_pem = json["cert_pem"].as_str().expect("the certificate");
+            assert_eq!(
+                nettls::announcement::fingerprint_from_pem(cert_pem).unwrap(),
+                c0.fp_bar()
+            );
+
+            let (_, b) = start_in(&dir, &c0, password);
+            assert_eq!(
+                b.own_trio().unwrap().previous_fingerprint,
+                Some(c0.fp_bar())
+            );
+            assert!(!b.prepare(100 + DAY_S + 1).unwrap().is_bootstrap());
+            drop(b);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// The `fingerprint` of `previous-key.json` in `dir`, and the fingerprint of
+/// the certificate it carries as `cert_pem`, `None` when it carries none.
+fn previous_key_file_certificate(dir: &std::path::Path) -> (String, Option<String>) {
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("previous-key.json")).unwrap()).unwrap();
+    let cert = json
+        .get("cert_pem")
+        .map(|pem| nettls::announcement::fingerprint_from_pem(pem.as_str().unwrap()).unwrap());
+    (json["fingerprint"].as_str().unwrap().to_string(), cert)
+}
+
+/// The previous-key file carries the certificate the announcer holds beside
+/// the key, so a program that swaps the resolver itself between two switches
+/// still gets it written at the next switch, for every kind (0.12.0).
+#[test]
+fn a_resolver_the_program_swaps_does_not_keep_the_certificate_out_of_the_previous_key_file() {
+    use nettls::announcer::{DAY_S, OwnMaterial};
+
+    nettls::install_crypto_provider();
+    for kind in [KeyKind::EcdsaP256, KeyKind::MlDsa65] {
+        let c0 = generation_of(kind);
+        let dir = empty_dir("prev-cert-swapped-resolver");
+        let resolver = Arc::new(nettls::RotatingResolver::new(&c0.material).unwrap());
+        let a = announcer_with(
+            &dir,
+            SelfSignedParams::new("localhost", ["localhost"]).key(kind),
+            &resolver,
+            OwnMaterial {
+                previous: None,
+                current: (c0.fp_bar(), c0.key()),
+            },
+        );
+        a.prepare(100).unwrap();
+        acknowledge_and_switch(&a, 100);
+        let rolled = a.own_trio().unwrap().current_fingerprint;
+        resolver.swap(&generation_of(kind).material).unwrap();
+
+        let later = 100 + DAY_S + 1;
+        a.prepare(later).unwrap();
+        acknowledge_and_switch(&a, later);
+        assert_eq!(
+            previous_key_file_certificate(&dir),
+            (rolled.clone(), Some(rolled))
+        );
+        drop(a);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The first switch away from an anchor whose certificate the resolver does not
+/// serve writes the previous-key file without `cert_pem`, and the switch after
+/// it writes the certificate, for every kind (0.12.0).
+#[test]
+fn the_first_switch_from_an_anchor_the_resolver_does_not_serve_writes_no_certificate() {
+    use nettls::announcer::{DAY_S, OwnMaterial};
+
+    nettls::install_crypto_provider();
+    for kind in [KeyKind::EcdsaP256, KeyKind::MlDsa65] {
+        let c0 = generation_of(kind);
+        let dir = empty_dir("prev-cert-anchor-not-served");
+        let other = generation_of(kind);
+        let resolver = Arc::new(nettls::RotatingResolver::new(&other.material).unwrap());
+        let a = announcer_with(
+            &dir,
+            SelfSignedParams::new("localhost", ["localhost"]).key(kind),
+            &resolver,
+            OwnMaterial {
+                previous: None,
+                current: (c0.fp_bar(), c0.key()),
+            },
+        );
+        a.prepare(100).unwrap();
+        acknowledge_and_switch(&a, 100);
+        assert_eq!(previous_key_file_certificate(&dir), (c0.fp_bar(), None));
+        let rolled = a.own_trio().unwrap().current_fingerprint;
+
+        let later = 100 + DAY_S + 1;
+        a.prepare(later).unwrap();
+        acknowledge_and_switch(&a, later);
+        assert_eq!(
+            previous_key_file_certificate(&dir),
+            (rolled.clone(), Some(rolled))
+        );
+        drop(a);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
@@ -2362,56 +2568,43 @@ fn a_program_that_names_ecdsa_p256_stays_on_it_through_a_rotation() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// One changed seed byte in an ML-DSA-65 previous key makes a different key:
-/// the seed form has nothing to check it against, so the start loads it, and a
-/// receiver that holds the previous certificate refuses the next announcement
-/// on `sig_prev`.
+/// A chain only moves forward: an announcer on ML-DSA-65 whose parameters name
+/// ECDSA P-256 is refused at `prepare`, before anything is made or written
+/// (0.12.0).
 #[test]
-fn a_changed_seed_in_an_ml_dsa_65_previous_key_loads_and_receivers_refuse_sig_prev() {
-    use KeyKind::MlDsa65;
-    use nettls::announcer::{DAY_S, OwnMaterial};
-    use nettls::generations::{Generations, Received};
+fn an_announcer_on_ml_dsa_65_whose_parameters_name_ecdsa_p256_is_refused_at_prepare() {
+    use KeyKind::{EcdsaP256, MlDsa65};
+    use nettls::announcer::OwnMaterial;
 
     nettls::install_crypto_provider();
     let c0 = generation_of(MlDsa65);
-    let dir = dir_with("prev-changed-ml-dsa-seed", &c0);
+    let dir = empty_dir("ml-dsa-back-to-p256");
     let resolver = Arc::new(nettls::RotatingResolver::new(&c0.material).unwrap());
-    let start = || {
-        announcer_with(
-            &dir,
-            SelfSignedParams::new("localhost", ["localhost"]).key(MlDsa65),
-            &resolver,
-            OwnMaterial {
-                previous: None,
-                current: (c0.fp_bar(), c0.key()),
-            },
-        )
-    };
-    let mut receiver = Generations::from_approval(held(&c0));
-
-    let a = start();
-    let first = a.prepare(100).unwrap();
-    assert_eq!(
-        receiver.receive(&first, "gateway").unwrap(),
-        Received::Stored
+    let a = announcer_with(
+        &dir,
+        SelfSignedParams::new("localhost", ["localhost"]).key(EcdsaP256),
+        &resolver,
+        OwnMaterial {
+            previous: None,
+            current: (c0.fp_bar(), c0.key()),
+        },
     );
-    acknowledge_and_switch(&a, 100);
-    assert!(receiver.observed(first.new_fingerprint()));
-    drop(a);
-
-    // Byte 40 lies in the 32-byte seed, after the 22 bytes of the prefix.
-    let file = dir.join("previous-key.json");
-    let mut json: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    let byte = &mut json["pkcs8"][40];
-    *byte = (byte.as_u64().unwrap() ^ 1).into();
-    std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
-
-    let a = start();
-    let next = a.prepare(100 + DAY_S + 1).unwrap();
-    let err = receiver.receive(&next, "gateway").unwrap_err();
-    assert!(matches!(err, nettls::TlsError::ProofInvalid(_)), "{err:?}");
-    assert!(err.to_string().contains("sig_prev: "), "{err}");
+    let err = a.prepare(100).unwrap_err();
+    assert!(matches!(err, nettls::TlsError::Params(_)), "{err:?}");
+    assert!(
+        err.to_string().contains(
+            "the parameters name an older kind of key than the chain is on: ECDSA P-256, the \
+             kind of the new key, is older than ML-DSA-65, the kind of the current one, and a \
+             rotation does not go back to an older kind; nothing was made or written"
+        ),
+        "{err}"
+    );
+    assert!(a.pending().unwrap().is_none());
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        0,
+        "prepare wrote something"
+    );
     drop(a);
     let _ = std::fs::remove_dir_all(&dir);
 }

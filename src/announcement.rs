@@ -33,12 +33,14 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::KeyKind;
 use crate::canonical;
 use crate::error::{TlsError, to_hex};
 use crate::fingerprint::same_fingerprint;
 use crate::signature::{
-    SignatureKind, certificate_key_kind, sign_with, sign_with_certificate_key, signature_from_hex,
-    signature_of_kind_from_hex, verify_held, verify_with_certificate,
+    SignatureKind, certificate_key_kind, require_not_older, sign_with, sign_with_certificate_key,
+    signature_from_hex, signature_of_kind_from_hex, signing_key_kind, verify_held,
+    verify_with_certificate,
 };
 use krypto::sha256;
 
@@ -179,6 +181,11 @@ impl Announcement {
     /// 54 bytes, is read as ML-DSA-65 alone, any other as ECDSA P-256 alone. A
     /// key the reader refuses is [`TlsError::Sign`], naming the key, the reader
     /// asked and krypto's reason *(0.12.0)*.
+    ///
+    /// A chain only moves forward: a `new_cert_pem` whose key is of an older
+    /// kind than the current key, read from the key itself, is refused with
+    /// [`TlsError::ProofInvalid`] in the words [`Announcement::verify`] gives,
+    /// before anything is signed *(0.12.0)*.
     pub fn new(
         announcer: &str,
         prev: Option<(&str, &krypto::SecretBuf)>,
@@ -187,12 +194,16 @@ impl Announcement {
         sent_at: i64,
     ) -> Result<Self, TlsError> {
         let new_fp = fingerprint_from_pem(new_cert_pem)?;
-        require_known_kind_new_cert(new_cert_pem)?;
+        let new_kind = require_known_kind_new_cert(new_cert_pem)?;
         let (curr_fp, curr_pkcs8) = curr;
         let prev_fp = prev.map(|(fp, _)| fp.to_string());
 
         let message =
             canonical::rotate_v2(announcer, prev_fp.as_deref(), curr_fp, &new_fp, sent_at)?;
+
+        let curr_kind =
+            signing_key_kind(curr_pkcs8, "the current signing key").map_err(TlsError::Sign)?;
+        require_new_kind_not_older(new_kind, curr_kind)?;
 
         let sig_curr = sign_with_certificate_key(curr_pkcs8, "the current signing key", &message)?;
         let sig_prev = match prev {
@@ -258,6 +269,13 @@ impl Announcement {
     /// that does not verify is [`TlsError::ProofInvalid`] naming its field, and
     /// so is a receiver's certificate whose key is of neither kind *(0.12.0)*.
     ///
+    /// A chain only moves forward: once the current signature holds, a
+    /// `new_cert_pem` whose key is of an older kind, in the order of
+    /// [`KeyKind`], than the key of `curr_cert_der` is refused with
+    /// [`TlsError::ProofInvalid`], its text beginning with
+    /// `new_cert_pem in the announcement:` *(0.12.0)*. The previous
+    /// certificate plays no part in it.
+    ///
     /// Each of the receiver's certificates is at most 1 MiB of DER: one over
     /// the bound is [`TlsError::Params`] naming it, refused at the step that
     /// first hashes it, before it is hashed *(0.12.0)*.
@@ -294,7 +312,7 @@ impl Announcement {
 
         // 1b. The new certificate carries the key the next announcement is
         // signed with, so it must be X.509 with a key of a kind nettls makes.
-        require_known_kind_new_cert(&self.new_cert_pem)?;
+        let new_kind = require_known_kind_new_cert(&self.new_cert_pem)?;
 
         // 2. The announcement must apply to the identity we actually have.
         let actual_curr = receiver_fingerprint("curr_cert_der", curr_cert_der)?;
@@ -314,6 +332,11 @@ impl Announcement {
         // current certificate the receiver holds.
         verify_with_certificate(curr_cert_der, &message, &self.sig_curr)
             .map_err(|e| signature_field("sig_curr", e))?;
+
+        // 3b. A chain only moves forward: the new certificate's kind is not
+        // older than the current certificate's, whose kind the current
+        // signature has just been verified in (0.12.0).
+        require_new_kind_not_older(new_kind, certificate_key_kind(curr_cert_der)?)?;
 
         // 4. The previous signature: required as soon as the receiver HAS a previous.
         match (prev_cert_der, &self.prev_fp, &self.sig_prev) {
@@ -476,18 +499,28 @@ impl Announcement {
 /// signed with. A [`TlsError::Certificate`] or [`TlsError::ProofInvalid`]
 /// carries `new_cert_pem in the announcement:` in front of its text. Both
 /// [`Announcement::new`] and [`Announcement::verify`] check it here *(0.12.0)*.
-fn require_known_kind_new_cert(new_cert_pem: &str) -> Result<(), TlsError> {
-    certificate_key_kind(&der_from_pem(new_cert_pem)?)
-        .map(|_| ())
-        .map_err(|e| match e {
-            TlsError::Certificate(s) => {
-                TlsError::Certificate(format!("new_cert_pem in the announcement: {s}"))
-            }
-            TlsError::ProofInvalid(s) => {
-                TlsError::ProofInvalid(format!("new_cert_pem in the announcement: {s}"))
-            }
-            other => other,
-        })
+/// Returns the kind of the key.
+fn require_known_kind_new_cert(new_cert_pem: &str) -> Result<KeyKind, TlsError> {
+    certificate_key_kind(&der_from_pem(new_cert_pem)?).map_err(|e| match e {
+        TlsError::Certificate(s) => {
+            TlsError::Certificate(format!("new_cert_pem in the announcement: {s}"))
+        }
+        TlsError::ProofInvalid(s) => {
+            TlsError::ProofInvalid(format!("new_cert_pem in the announcement: {s}"))
+        }
+        other => other,
+    })
+}
+
+/// Refuses an announcement whose new certificate has a key of an older kind
+/// than `current`, the kind of the current certificate's key, by
+/// [`require_not_older`]: [`TlsError::ProofInvalid`] with
+/// `new_cert_pem in the announcement:` in front of its text, as the new
+/// certificate's other refusals. Both [`Announcement::new`] and
+/// [`Announcement::verify`] check it here *(0.12.0)*.
+fn require_new_kind_not_older(new: KeyKind, current: KeyKind) -> Result<(), TlsError> {
+    require_not_older(new, current)
+        .map_err(|s| TlsError::ProofInvalid(format!("new_cert_pem in the announcement: {s}")))
 }
 
 /// The fingerprint of the receiver's certificate `der`, given to
@@ -731,8 +764,10 @@ mod tests {
     #[test]
     fn a_new_certificate_of_a_kind_nettls_does_not_make_is_rejected() {
         // 0.12.0: it carries the key the next announcement must be signed with.
-        let c0 = generation("c0");
-        let c1 = generation("c1");
+        // The chain is on ECDSA P-256, so no new certificate here is refused
+        // for going back to an older kind.
+        let c0 = generation_of("c0", crate::KeyKind::EcdsaP256);
+        let c1 = generation_of("c1", crate::KeyKind::EcdsaP256);
         let c2 = generation_of("c2", crate::KeyKind::EcdsaP256);
         let ed25519 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
         let ed25519_cert = rcgen::CertificateParams::new(vec!["c2".to_string()])
@@ -798,6 +833,57 @@ mod tests {
             .unwrap_err();
             assert_eq!(format!("{made:?}"), format!("{refused:?}"));
         }
+    }
+
+    #[test]
+    fn a_receiver_on_ml_dsa_65_refuses_a_new_ecdsa_p256_certificate_and_stores_nothing() {
+        // 0.12.0: a chain only moves forward. `new` refuses such an
+        // announcement, so it is made here from its fields, each signature by
+        // the key of a certificate the receiver holds.
+        use crate::KeyKind::{EcdsaP256, MlDsa65};
+        use crate::generations::{Generation, Generations};
+        let c0 = generation_of("c0", MlDsa65);
+        let c1 = generation_of("c1", MlDsa65);
+        let c2 = generation_of("c2", EcdsaP256);
+        let message = canonical::rotate_v2("gateway", Some(&c0.fp), &c1.fp, &c2.fp, 100).unwrap();
+        let received = Announcement {
+            announcer: "gateway".to_string(),
+            prev_fp: Some(c0.fp.clone()),
+            curr_fp: c1.fp.clone(),
+            new_fp: c2.fp.clone(),
+            new_cert_pem: c2.pem.clone(),
+            sent_at: 100,
+            sig_prev: Some(sign_with_certificate_key(&c0.pkcs8, "prev", &message).unwrap()),
+            sig_curr: sign_with_certificate_key(&c1.pkcs8, "curr", &message).unwrap(),
+        };
+        let mut receiver = Generations::restore(
+            Some(Generation::from_der(c0.der.clone()).unwrap()),
+            Generation::from_der(c1.der.clone()).unwrap(),
+            None,
+        )
+        .unwrap();
+        let refused = receiver.receive(&received, "gateway").unwrap_err();
+        assert!(matches!(refused, TlsError::ProofInvalid(_)), "{refused:?}");
+        assert!(
+            refused.to_string().contains(
+                "new_cert_pem in the announcement: ECDSA P-256, the kind of the new key, is older \
+                 than ML-DSA-65, the kind of the current one, and a rotation does not go back to \
+                 an older kind"
+            ),
+            "{refused}"
+        );
+        assert!(receiver.next().is_none(), "the receiver stored it");
+
+        // The one who makes it is refused with the same class and text.
+        let made = Announcement::new(
+            "gateway",
+            Some((&c0.fp, &c0.pkcs8)),
+            (&c1.fp, &c1.pkcs8),
+            &c2.pem,
+            100,
+        )
+        .unwrap_err();
+        assert_eq!(format!("{made:?}"), format!("{refused:?}"));
     }
 
     #[test]

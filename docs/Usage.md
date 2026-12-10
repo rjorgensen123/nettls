@@ -303,9 +303,15 @@ meets it like this:
 What the announcer then does follows its own setting: without a receipt from every peer the
 rotation waits, and the current certificate keeps working; with the switch 14 days after the
 announcement (`Schedule::set_roll_without_acks`) it switches anyway, and an end that cannot
-follow loses the connection. A program that wants to stay
-on ECDSA P-256 says so with `.key(KeyKind::EcdsaP256)` in the parameters it gives `Announcer::new`,
-and a server that browsers reach names ECDSA P-256. An ML-DSA-65 signature is 3309 bytes, so an
+follow loses the connection. The previous-key file a switch writes carries the certificate of the
+previous generation: nettls 0.12.0-rc2 does not know that field and refuses the file, so a
+program that has switched once on this version cannot be started on 0.12.0-rc2 from the same
+directory; 0.11.0 and 0.12.0-rc1 pass over the field. A program that wants to stay
+on ECDSA P-256 says so from the start, with `.key(KeyKind::EcdsaP256)` in the parameters it gives
+`Announcer::new`, and a server that browsers reach names ECDSA P-256. A chain only moves forward
+*(0.12.0)*: once it has reached ML-DSA-65 it cannot be moved back, and parameters that name ECDSA
+P-256 for it make `prepare()` refuse with `TlsError::Params` before it makes or writes anything; a
+receiver refuses an announcement that goes back. An ML-DSA-65 signature is 3309 bytes, so an
 announcement with two of them and an ML-DSA-65 certificate is about 21 KB of JSON. krypto states
 that signing with an ML-DSA-65 key runs on a thread with a stack of 296 KiB in an optimised build
 and 472 KiB in a debug build; an ECDSA P-256 key is signed with krypto's ECDSA P-256 functions
@@ -455,7 +461,14 @@ announcer and a new anchor, which an operator approves anew with the peers.
 
 **A damaged previous-key file** *(0.12.0)*. A previous-key file whose fingerprint, `current` field
 or key cannot be used fails the start with `TlsError::Proof`, naming the file and the field, before
-anything is written.
+anything is written. The file carries the certificate of the previous generation too, and the start
+checks the key against it, the same way for every kind of key: a certificate the file's fingerprint
+does not name, or a key that is not the certificate's, fails the start the same way. A
+previous-key file is without the certificate in two cases only: an earlier nettls wrote it, or the
+first switch away from your anchor could not take the anchor's certificate from the resolver,
+because the resolver does not serve it, the anchor's key is not its key, or it is over
+`MAX_CERT_PEM_LEN` as PEM. Such a file is read without the check, and the next switch writes it
+with the certificate.
 The ways out are the same two: a good copy of the file back, or starting over.
 
 **The promise file is not protected.** `pending-rotation.json`, which remembers an announced

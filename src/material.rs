@@ -94,7 +94,13 @@ pub enum CertOrigin {
 /// The announcement is signed with the certificates' keys, each in its own
 /// kind, so a chain moves from one kind to the other by ordinary rotations
 /// *(0.12.0)*.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// The kinds are ordered from older to newer, in the order they are declared:
+/// `EcdsaP256 < MlDsa65` *(0.12.0)*. A rotation only moves forward in that
+/// order: the new certificate's kind is never older than the current
+/// certificate's, so a chain that has reached a kind stays on it or moves to a
+/// newer one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum KeyKind {
     /// ECDSA on the curve P-256: an `id-ecPublicKey` key on `prime256v1`.
@@ -709,6 +715,27 @@ impl TlsMaterial {
     /// leave `TlsMaterial`; it is meant to be used in here (the secret-types rule (secrets cross APIs only as krypto types)).
     pub(crate) fn key_der(&self) -> &PrivateKeyDer<'static> {
         &self.key
+    }
+
+    /// Checks that the PKCS#8 key `pkcs8` is the private key of the
+    /// certificate `cert_der` by building the pair as every pair nettls loads
+    /// is built, with [`TlsMaterial::from_der`], and dropping it *(0.12.0)*:
+    /// a key that is not the certificate's is [`TlsError::KeyMismatch`], a
+    /// certificate rustls cannot use [`TlsError::Certificate`], and a key the
+    /// provider cannot load [`TlsError::Pem`]. For the check the key is copied
+    /// into rustls' type, ordinary memory that is wiped when the pair is
+    /// dropped, as for every pair nettls loads.
+    pub(crate) fn require_key_of_certificate(
+        cert_der: &[u8],
+        pkcs8: &krypto::SecretBuf,
+    ) -> Result<(), TlsError> {
+        let key = pkcs8.expose(|k| PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(k.to_vec())));
+        Self::from_der(
+            vec![CertificateDer::from(cert_der.to_vec())],
+            key,
+            CertOrigin::Pem,
+        )
+        .map(|_| ())
     }
 
     /// `ServerConfig` with ALPN `h2, http/1.1` and the default transport

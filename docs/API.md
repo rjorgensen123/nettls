@@ -105,7 +105,7 @@ capital letters `A`–`Z`, digits and single spaces, with no space first or last
 
 | Traits | Types |
 |---|---|
-| `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` | `CertOrigin`, `Received`, `Drift`, `SignatureKind` and `KeyOwner` *(0.12.0)*; `Rejection` with `Display` *(0.12.0)*; `Expiry` with `Default`; `TransportCipher`, `TransportVersion`, `TransportGroup` and `BrowserSupport` *(0.12.0)* with `Hash`; `Level`, `PeerState` with `Serialize`; `Mode` with `Serialize`, `Deserialize` and `Display` (`pinning`, `rolling`); `KeyKind` with `Display` (`ECDSA P-256`, `ML-DSA-65`) *(0.12.0)* |
+| `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` | `CertOrigin`, `Received`, `Drift`, `SignatureKind` and `KeyOwner` *(0.12.0)*; `Rejection` with `Display` *(0.12.0)*; `Expiry` with `Default`; `TransportCipher`, `TransportVersion`, `TransportGroup` and `BrowserSupport` *(0.12.0)* with `Hash`; `Level`, `PeerState` with `Serialize`; `Mode` with `Serialize`, `Deserialize` and `Display` (`pinning`, `rolling`); `KeyKind` with `Display` (`ECDSA P-256`, `ML-DSA-65`) *(0.12.0)*, and with `PartialOrd` and `Ord`, from older to newer *(0.12.0)* |
 | `Debug`, `Clone`, `PartialEq`, `Eq` | `Generations`, `TransportPolicy` (with `Default`), `Announcement`, `Receipt`, `Handled`, `Approval`, `KeyChange` *(0.12.0)*, `Recognition`, `ChainState`, `Status`, `ModeCheck`, `Deviation`, `FallToMode1`, `OwnTrio` |
 | `Debug`, `Clone`, `Serialize`, `Deserialize` | `AnnouncementJson`, `ReceiptJson`, `HandledJson`, `ApprovalJson`, `KeyChangeJson` *(0.12.0)*, `IdentityJson`, `SupportStatement` (deprecated *(0.12.0)*) |
 | `Debug`, `Clone`, `Serialize` | `PeerReport`, `IdentityReport`, `RotationReport`, `Report`, `Summary` |
@@ -204,6 +204,12 @@ carry, and what `of_certificate` and `TlsMaterial::key_kind` read from one. `Ecd
 `id-ecPublicKey` key on the curve P-256. `MlDsa65` is ML-DSA-65 alone (FIPS 204), an
 `id-ml-dsa-65` key (2.16.840.1.101.3.4.3.18) as RFC 9881 puts it in a certificate; the key nettls
 generates for it is PKCS#8 in the seed form. `Display` gives `ECDSA P-256` and `ML-DSA-65`.
+
+The kinds are ordered from older to newer, in the order they are declared: `EcdsaP256 <
+MlDsa65` *(0.12.0)*. A rotation only moves forward in that order: the new certificate's kind is
+never older than the current certificate's. `Announcer::prepare` refuses parameters that name an
+older kind than the current key's, and `Announcement::new` and `verify` refuse an announcement of
+such a certificate.
 
 `of_certificate` gives `Some(EcdsaP256)` for a key `signature::p256_public_key` takes, and
 `Some(MlDsa65)` for an `id-ml-dsa-65` key as RFC 9881 writes it: no parameters in its
@@ -910,6 +916,13 @@ key with its OID; the last two texts begin with `new_cert_pem in the announcemen
 does not check that a fingerprint in `prev` or `curr` belongs to the key beside it: a wrong pair
 makes an announcement that does not verify.
 
+**A chain only moves forward** *(0.12.0)*. A `new_cert_pem` whose key is of an older kind, in the
+order of `KeyKind`, than the current certificate's is `ProofInvalid`, its text beginning with
+`new_cert_pem in the announcement:` and saying that a rotation does not go back to an older kind:
+`verify` takes the current kind from `curr_cert_der`, once the current signature holds, and `new`
+from the current key itself, before anything is signed, with the same class and text. The
+previous certificate plays no part in it. A receiver that refuses stores nothing.
+
 **Each key signs in its own kind** *(0.12.0)*. `new` reads the kind of each key from the key
 itself: an ECDSA P-256 key in PKCS#8 makes an ECDSA P-256 signature, as `sign_p256` does, and an
 ML-DSA-65 key in the seed form an ML-DSA-65 signature, as `sign_mldsa65` does. The key's length
@@ -930,7 +943,8 @@ way.
 The order of the checks in `verify`: the expected announcer and the announcer, `new_fingerprint`
 against `new_cert_pem`, the key in `new_cert_pem`, `curr_cert_der` against `curr_fingerprint`,
 the canonical form (which refuses an announcement that names one certificate twice), the current
-signature, and last what the receiver's previous calls for: with a previous and a double-signed
+signature, the kind of the key in `new_cert_pem` against the kind of `curr_cert_der`'s
+*(0.12.0)*, and last what the receiver's previous calls for: with a previous and a double-signed
 announcement, `prev_cert_der` against `prev_fingerprint` and then the previous signature. Each of
 the receiver's certificates is checked against the 1 MiB bound where it is first hashed, so an
 over-large `curr_cert_der` or `prev_cert_der` is `Params` at its place in that order *(0.12.0)*.
@@ -1484,6 +1498,8 @@ impl Announcer {
         // Io for the previous-key file while the previous key is missing and nothing is pending (0.12.0)
         // Sign, before anything is made or written, when nothing is pending and the current or the
         // previous signing key is neither a usable ECDSA P-256 key nor a usable ML-DSA-65 key (0.12.0)
+        // Params, before anything is made or written, when nothing is pending and `params` name
+        // an older kind of key than the current key's: a chain only moves forward (0.12.0)
     pub fn acked(&self, peer: &str, receipt: &Receipt, pinned_pubkey: &[u8])
         -> Result<(), TlsError>;   // verifies before it strikes; persists (0.12.0)
     pub fn acked_handled(&self, peer: &str, handled: &Handled, pinned_pubkey: &[u8])
@@ -1549,12 +1565,17 @@ it came from, before anything is made or written: one that is neither a usable E
 a usable ML-DSA-65 key in the seed form is `Sign`, naming the key, with the reader asked, read
 from the key's length as `Announcement::new` reads it, and krypto's reason *(0.12.0)*. Each key signs the announcement in its own kind, read from the key itself, and
 the new certificate has a key of the kind `params` names, `KeyKind::MlDsa65` unless the program
-names `KeyKind::EcdsaP256`, whatever the kind of the keys that sign for it *(0.12.0)*. So a chain on
+names `KeyKind::EcdsaP256` *(0.12.0)*. So a chain on
 ECDSA P-256 whose `params` leave the kind at its default moves to ML-DSA-65 by ordinary rotations:
 at the first, the ECDSA P-256 keys already trusted sign for the first ML-DSA-65 certificate; at
 the next, the ML-DSA-65 key signs as current and the ECDSA P-256 key as previous; from the third
 both signatures are ML-DSA-65. No new generation 0 is needed, and a program stays on ECDSA P-256
-through its rotations by naming that kind in `params`. A switch
+through its rotations by naming that kind in `params` from the start. A chain only moves forward
+*(0.12.0)*: with nothing pending, `params` that name an older kind, in the order of `KeyKind`, than
+the current key's, read from the key itself, are `Params`, before anything is made or written; the
+text says that the parameters name an older kind of key than the chain is on and that a rotation
+does not go back to an older kind. The previous key plays no part in it, so a chain that has
+reached ML-DSA-65 stays on ML-DSA-65. A switch
 writes the file with the previous key, then the new pair, and reads them back before anything in
 memory moves: if one of these steps fails, nothing in memory moves and the next call tries again,
 but nothing already written is undone: the file with the previous key may be written, and the new
@@ -1601,12 +1622,23 @@ for it *(0.12.0)*; any of these faults is `Proof`, naming the previous-key file 
 `dir` is loaded or written. The text says that the material was not loaded or written, and that
 an operator must put a good copy of the file back, or start the announcer over with an empty
 directory and a new anchor; what the start had repaired before it follows after "; before this, "
-*(0.12.0)*. What the start can check of the key differs by kind *(0.12.0)*: an ECDSA P-256 key
-that does not hold together, such as one with a changed byte in its scalar, is refused when its
-PKCS#8 carries the public point, as the keys nettls makes and builds do, since krypto's reader
-checks the key against it; an ML-DSA-65 key in the seed form carries nothing to check it against,
-so a changed seed is a different key, the start loads it, and it shows when receivers that hold
-the previous certificate refuse the next announcement on `sig_prev`.
+*(0.12.0)*. The file carries the certificate of the previous generation too, `cert_pem`, one
+CERTIFICATE block, written at the switch together with the key *(0.12.0)*: the certificate the
+announcer holds beside the key of the generation the switch retires, which it has whenever it
+loaded that pair from `dir` at start or made it at a switch. When the generation the switch
+retires is the anchor as the program handed it in, the certificate the resolver serves is written
+if it passes the check below. So a previous-key file is without `cert_pem` in two cases only: one
+an earlier nettls wrote, and one written at the first switch away from an anchor when the
+resolver does not serve the anchor's certificate, the anchor's key is not that certificate's key,
+or that certificate is over `MAX_CERT_PEM_LEN` as PEM. Every read of a file that carries
+`cert_pem`, at start and when a switch reads back what it wrote, makes one check, the same for
+every kind of key, in this order: `cert_pem` is one X.509 certificate, one CERTIFICATE block
+within `MAX_CERT_PEM_LEN` holding one certificate and nothing after it; its SHA-256 fingerprint is
+`fingerprint`; and `pkcs8` is its key, checked as every pair nettls loads is checked, by rustls,
+which refuses a key that is not the certificate's. What does not hold is `Proof`, naming the file
+and the field and saying what did not hold, without key material or the file's content; at start
+it is refused before the pair in `dir` is loaded or written, with the text above. A file without
+`cert_pem` is read without this check, and the next switch writes it with the certificate.
 
 A start without the previous-key file *(0.12.0)*: with no file of the current pair in `dir`, or the
 anchor's own, the anchor is current, as before. The pair of another certificate becomes current,
@@ -1644,7 +1676,7 @@ before the password and before anything on disk is read or written; a value outs
 | In `dir` | Holds | Mode |
 |---|---|---|
 | `material.locked`, or `cert.pem` + `key.pem` without a password | the current pair | 0600; `cert.pem` 0644 |
-| `previous-key.locked`, or `previous-key.json` without a password | the previous key | 0600 |
+| `previous-key.locked`, or `previous-key.json` without a password | the previous key, and the certificate of the previous generation *(0.12.0)* | 0600 |
 | `pending-rotation.json` | the promise; `save_pending` removes it when nothing is pending. Cleartext and not authenticated, also with a password: a known limit (issue #57) | 0600 |
 | `new/` | the announced pair: `material.locked`, or `cert.pem` + `key.pem` | 0700 |
 
@@ -2371,7 +2403,7 @@ pub enum TlsError {
     Rustls(String),
     Params(String),          // invalid consumer input (empty SAN list, valid_days out of range, …); over krypto's size limit (0.12.0)
     Fingerprint(String),
-    Proof(String),           // could not be PARSED — fail-closed; a value read that breaks its rule (0.12.0); also a previous-key file that cannot be parsed, lacks a field, or has a `fingerprint`, `current` or `pkcs8` that cannot be used (0.12.0)
+    Proof(String),           // could not be PARSED — fail-closed; a value read that breaks its rule (0.12.0); also a previous-key file that cannot be parsed, lacks a field, or has a `fingerprint`, `current` or `pkcs8` that cannot be used (0.12.0), or a `cert_pem` its key does not pass the check against (0.12.0)
     ProofInvalid(String),    // read but does NOT hold (signature, wrong identity, replay); a sealed value cut short, or altered so that it no longer authenticates
     Chain(String),           // the chain does not connect — see the table; the system's best-explained error
     Sign(String),
@@ -2392,10 +2424,10 @@ pub enum TlsError {
 | `Certificate` | the certificate could not be parsed; also a leaf certificate rustls cannot read when it checks the key against it *(0.12.0)*; also, at a switch or at a start that finishes one, a certificate in `new/` whose validity dates cannot be read *(0.12.0)* |
 | `Generate` | generation failed |
 | `Rustls` | rustls rejected the config |
-| `Params` | invalid parameters the program gives in; the same check on a value read with `from_json` or `verify` is `Proof` *(0.12.0)*; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; also an announcement to verify without a current generation *(0.12.0)*; also a public key given to `Receipt::verify`, `Handled::verify` (and so to `acked` and `acked_handled`) or by an approval's key lookup of neither 1984 bytes (ML-DSA-65 with Ed25519) nor 32 bytes (Ed25519), or one krypto refuses *(0.12.0)*; also a held key given to `KeyChange::verify` of neither length, or one krypto refuses *(0.12.0)* |
+| `Params` | invalid parameters the program gives in; the same check on a value read with `from_json` or `verify` is `Proof` *(0.12.0)*; also an input krypto refuses as over its size limit: a password, a plaintext, or a private key to be held in locked memory *(0.12.0)*; also a time from which the next rotation (`draw_roll_time`, `rolled`, `roll_if_ready`, `roll_if_ready_gated`), the next retry (`next_retry`) or the countdown (`status`) cannot be computed in an `i64`, with a message that names the time *(0.12.0)*; also an announcement to verify without a current generation *(0.12.0)*; also a public key given to `Receipt::verify`, `Handled::verify` (and so to `acked` and `acked_handled`) or by an approval's key lookup of neither 1984 bytes (ML-DSA-65 with Ed25519) nor 32 bytes (Ed25519), or one krypto refuses *(0.12.0)*; also a held key given to `KeyChange::verify` of neither length, or one krypto refuses *(0.12.0)*; also `Announcer::prepare`, with nothing pending, when `params` name an older kind of key than the current key's *(0.12.0)* |
 | `Fingerprint` | the fingerprint has the wrong shape |
-| `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json` (a `new_cert_pem` that is not exactly one CERTIFICATE block is `Pem`), an announcement `verify` finds naming one certificate twice, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a `pending-rotation.json` that cannot be parsed, not UTF-8 included, with the file's path in the text, in fixed words *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both, or whose `fingerprint`, `current` or `pkcs8` cannot be used, with the file's path in the text *(0.12.0)* |
-| `ProofInvalid` | read but does not hold; also a message whose form does not fit the kind of the key held for its sender, and a key change not from the key held or whose new key or signatures do not hold *(0.12.0)*; also a sealed value, the blob in a locked file or *(0.12.0)* the envelope, that starts with krypto's magic but was cut short, or altered so that it no longer authenticates, and an envelope within `krypto::hpke::MAX_HPKE_ENVELOPE_BYTES` but over the limit for the KEM it names *(0.12.0)*; an envelope that names another KEM than the key's, or is over `MAX_HPKE_ENVELOPE_BYTES`, is `Envelope` |
+| `Proof` | the proof/message could not be parsed; also a value that is read, not given by the program, and breaks its rule, with the text the check gives: a field read with `from_json` (a `new_cert_pem` that is not exactly one CERTIFICATE block is `Pem`), an announcement `verify` finds naming one certificate twice, and `new_cert_pem` in the pending file *(0.12.0)*; also `Announcer::new` for a `pending-rotation.json` that cannot be parsed, not UTF-8 included, with the file's path in the text, in fixed words *(0.12.0)*; also `Announcer::new` for a previous-key file that cannot be parsed, or lacks `current`, `rolled_at` or both, or whose `fingerprint`, `current` or `pkcs8` cannot be used, with the file's path in the text *(0.12.0)*; also a previous-key file that carries `cert_pem` when it is not one X.509 certificate, its fingerprint is not `fingerprint`, or `pkcs8` is not its key, at start and when a switch reads the file back, naming the file and the field *(0.12.0)* |
+| `ProofInvalid` | read but does not hold; also a message whose form does not fit the kind of the key held for its sender, and a key change not from the key held or whose new key or signatures do not hold *(0.12.0)*; also an announcement whose new certificate has a key of an older kind than the current certificate's, from `Announcement::new` and `verify` *(0.12.0)*; also a sealed value, the blob in a locked file or *(0.12.0)* the envelope, that starts with krypto's magic but was cut short, or altered so that it no longer authenticates, and an envelope within `krypto::hpke::MAX_HPKE_ENVELOPE_BYTES` but over the limit for the KEM it names *(0.12.0)*; an envelope that names another KEM than the key's, or is over `MAX_HPKE_ENVELOPE_BYTES`, is `Envelope` |
 | `Chain` | the chain does not connect: fingerprints that do not fit together (an announcement for another current or previous), or an approval signed with a key not in the registry |
 | `Sign` | signing failed, with krypto's reason, but for a random source that does not answer as the hybrid or ML-DSA-65 signs, which is `Random` *(0.12.0)*; also a hybrid private key given to `Receipt::new`, `Handled::new` or `Approval::new` that is not 64 bytes, with krypto's text, which gives both lengths *(0.12.0)*; also a private key given to a `new_with` or to `KeyChange::new` that is not of the length its kind takes, with krypto's text *(0.12.0)*; also a certificate key given to `Announcement::new` that is neither a usable ECDSA P-256 key nor a usable ML-DSA-65 key in the seed form, and `Announcer::prepare` with nothing pending, before anything is made or written, when the current or the previous signing key is such a key *(0.12.0)* |
 | `Negotiation` | a call of the retired signed support statement *(0.12.0)*: `SupportStatement::signed`, `SupportStatement::verify` and `choose` return it, with a text that says nettls does not negotiate an algorithm between its ends and that the program chooses the algorithm in its own code; nothing else in nettls gives it; the message is that text alone, without a prefix |

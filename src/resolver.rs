@@ -106,6 +106,21 @@ impl RotatingResolver {
             .map_err(|_| TlsError::poisoned("the RotatingResolver lock"))
     }
 
+    /// The leaf certificate being served right now, in DER *(0.12.0)*: the
+    /// announcer writes it into the previous-key file at a switch, beside the
+    /// key it belongs to. A poisoned lock is [`TlsError::LockPoisoned`].
+    pub(crate) fn certificate_der(&self) -> Result<Vec<u8>, TlsError> {
+        let current = self
+            .current
+            .read()
+            .map_err(|_| TlsError::poisoned("the RotatingResolver lock"))?;
+        current
+            .key
+            .end_entity_cert()
+            .map(|c| c.as_ref().to_vec())
+            .map_err(|_| TlsError::Certificate("the resolver holds no certificate".to_string()))
+    }
+
     /// `ServerConfig` with this resolver, ALPN `h2, http/1.1` and the default
     /// transport policy (**TLS 1.3, X25519MLKEM768 and AES-256-GCM, each
     /// alone** *(0.12.0)*, see

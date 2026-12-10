@@ -53,10 +53,12 @@ impl CertOrigin {
 }
 
 /// `nettls::KeyKind`: the kind of key in a certificate (0.12.0). `str()` is
-/// Rust's `Display`.
+/// Rust's `Display`. Ordered as in Rust, from older to newer:
+/// `EcdsaP256 < MlDsa65` (0.12.0).
 #[pyclass(
     eq,
     eq_int,
+    ord,
     frozen,
     hash,
     str,
@@ -64,7 +66,7 @@ impl CertOrigin {
     module = "nettls_py.material",
     name = "KeyKind"
 )]
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum KeyKind {
     EcdsaP256,
     MlDsa65,

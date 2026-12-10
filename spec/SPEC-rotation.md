@@ -1,6 +1,6 @@
 # SPEC-rotation (nettls) — how a certificate is replaced and the identity kept
 
-**Spec version:** 0.3 (2026-12-10) · **Applies from:** nettls 0.12.0
+**Spec version:** 0.4 (2026-12-10) · **Applies from:** nettls 0.12.0
 **Status:** the goal and the frame for certificate rotation in nettls: who takes part, what each
 message proves, and what must hold. How it is built is the code's business; this document is the
 frame the code is held against. It is exact only where it has to be: the form of the messages
@@ -10,6 +10,9 @@ receipt and the handled message, and the key change message (§4).
 Changes in 0.3: the announcement is signed with each certificate's key in the kind of that key,
 ECDSA P-256 or ML-DSA-65; a new certificate is ML-DSA-65 unless the program names ECDSA P-256,
 and a chain moves from one kind to the other by ordinary rotations (§1, §4, §8, §9, §10).
+Changes in 0.4: a chain only moves forward, to a newer kind of key and never back to an older one
+(§8, §9); the previous-key file carries the certificate of the previous generation, and a start
+checks the key against it, one check for every kind of key (§9).
 
 ## 1. Why this exists
 
@@ -173,6 +176,7 @@ carries nothing either way.
 | An announcement from another announcer than expected, with a fingerprint that does not match its certificate, with a signature that does not hold in the kind of the certificate the receiver holds for its key (the other kind, or the wrong length for the kind, included), or with one signature where the receiver holds a previous certificate | refused as a proof that does not hold |
 | An announcement made for another current certificate than the one the receiver holds, or, where the receiver holds a previous certificate, for another previous one | refused as a break in the chain |
 | A new certificate whose key is neither ECDSA P-256 nor ML-DSA-65 | refused as a proof that does not hold; a new certificate whose text is not exactly one certificate block, with nothing but white space around it, or that cannot be read as one certificate, is refused for that, as an encoding or a certificate fault. The one who rotates refuses the same certificate in the same words before it signs the announcement |
+| A new certificate whose key is of an older kind than the current certificate's, such as ECDSA P-256 after ML-DSA-65 | refused as a proof that does not hold; the previous certificate plays no part in it. The one who rotates refuses parameters that name such a kind before it makes anything, and refuses to sign such an announcement in the words a receiver gives |
 | A message in a version nettls does not know | refused before any signature is verified |
 | A signature or a key whose length does not fit its kind | the approval, the receipt, the handled message and the key change: a signature, and the new key a key change carries, that is not exactly the length of its kind is refused when the message is read, and a key the program holds of neither length before any signature is verified. The announcement: `sig_prev` or `sig_curr` longer than an ML-DSA-65 signature, the longer kind, is refused when it is read; one whose length is not that of the kind of the certificate held for its key is refused when it is verified, as a signature that does not hold |
 | A message whose form does not fit the kind of key held for its sender: the earlier form against a hybrid key, or the newest against an Ed25519 key | refused as a proof that does not hold, before any signature is verified |
@@ -202,7 +206,9 @@ does not follow the frame is named there:
   holds the new key; until then the program either brings the new key to it, with the old key
   vouching for it or by the operator's hand, or states that it stays on the old. When the
   change is through, only the new is used. That the old is the weaker one is a weakness of the
-  change itself, and it ends with it.
+  change itself, and it ends with it. A kind of key a chain has entered is not left again for an
+  older one: a rotation only moves forward in the order of the kinds, ECDSA P-256 before
+  ML-DSA-65, so staying on the old is stated from the start.
 - **A fresh start is always possible.** A program that would rather begin again with the new
   kind does so at generation 0, with a new approval.
 
@@ -212,8 +218,8 @@ Where each thing stands:
 |---|---|---|---|
 | The approval, the receipt and the handled message | the newest form and the one before it | the newest, with the hybrid signature | the earlier form, by a constructor that names Ed25519 |
 | The sealed envelope | krypto's HPKE envelope, and nettls' own earlier form with the X25519 key it was sealed to | krypto's HPKE envelope with X-Wing | an X25519 recipient key, in the newest form |
-| The announcement and the certificates | one form; certificates with an ECDSA P-256 or an ML-DSA-65 key, each signature in the kind of the certificate held for its key | the announcement's one form; a new certificate with an ML-DSA-65 key, signed for by the keys already trusted, each in its own kind, so a chain on ECDSA P-256 moves to ML-DSA-65 by ordinary rotations, with no new generation 0 | an ECDSA P-256 certificate, by parameters that name that kind; a chain stays on ECDSA P-256 through its rotations that way |
-| The announcer's own files | the form nettls writes, with a certificate and a key of either kind, the kind of the previous key read from the key itself; a previous-key file that lacks what a start needs is refused; a promise that does not name the peers counted as answered is read by the peers it names as waited for, and every other peer on the list counts as answered | the same | none |
+| The announcement and the certificates | one form; certificates with an ECDSA P-256 or an ML-DSA-65 key, each signature in the kind of the certificate held for its key | the announcement's one form; a new certificate with an ML-DSA-65 key, signed for by the keys already trusted, each in its own kind, so a chain on ECDSA P-256 moves to ML-DSA-65 by ordinary rotations, with no new generation 0 | an ECDSA P-256 certificate, by parameters that name that kind; a chain stays on ECDSA P-256 through its rotations that way when it names it from the start: a chain that has reached ML-DSA-65 does not go back |
+| The announcer's own files | the form nettls writes, with a certificate and a key of either kind, the kind of the previous key read from the key itself; the previous-key file carries the certificate of the previous generation, and every start checks that the certificate is the one the file names and that the key is its key, one check for every kind of key; it is without that certificate only when an earlier nettls wrote it, or when it was written at the first switch away from an anchor whose certificate the announcer could not take from what the program gave it; such a file is read without that check, and the next switch writes it with the certificate; a previous-key file that lacks what a start needs is refused; a promise that does not name the peers counted as answered is read by the peers it names as waited for, and every other peer on the list counts as answered | the same | none |
 
 A signing key is replaced by the operator handing out the new one, or, by choice, by a key
 change message in which the old key vouches for the new one.

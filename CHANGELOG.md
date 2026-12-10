@@ -79,6 +79,24 @@ When a certificate with an ML-DSA-65 key meets a peer on TLS 1.2, the answer
 `NoCommonCipherSuite` reads «no cipher suite in common: the peer offers none
 that this end can use with its certificate». It did not name the certificate.
 
+### ⚠ Changed — the previous key is checked against its certificate at start, the same for every kind of key *(2026-12-10)*
+
+The previous-key file carries the certificate of the previous generation
+(`cert_pem`), written at the switch. When the file is read, the certificate
+must have the fingerprint the file names, and the key must be its key, by the
+check the current pair gets; what does not hold is `Proof` naming the file. A
+file without the certificate is read without the check, and the next switch
+writes it with the certificate. ⚠ nettls 0.12.0-rc2 refuses a file that
+carries the certificate; 0.11.0 and 0.12.0-rc1 pass over the field.
+
+### ⚠ Changed — a chain only moves to a newer kind of key *(2026-12-10)*
+
+`KeyKind` is ordered from older to newer, ECDSA P-256 before ML-DSA-65. A
+rotation to an older kind than the chain is on is refused: `prepare` answers
+`Params` before anything is made or written, and `Announcement::new` and
+`verify` answer `ProofInvalid`, so a receiver stores nothing. A program that
+stays on ECDSA P-256 names it from the start.
+
 ## [0.12.0-rc2] — 2026-12-09
 
 *A second pre-release, made to test today's code as a whole, end to end, before

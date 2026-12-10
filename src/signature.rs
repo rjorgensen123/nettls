@@ -683,6 +683,21 @@ pub(crate) fn certificate_key_kind(cert_der: &[u8]) -> Result<KeyKind, TlsError>
     }
 }
 
+/// The rule that a chain only moves forward *(0.12.0)*: a rotation from a
+/// certificate whose key is of the kind `current` to one whose key is of the
+/// kind `new` holds when `new` is not older than `current` in the order of
+/// [`KeyKind`]. When it does not hold, the error says so in words the caller
+/// puts in its own error. The previous certificate plays no part in it.
+pub(crate) fn require_not_older(new: KeyKind, current: KeyKind) -> Result<(), String> {
+    if new < current {
+        return Err(format!(
+            "{new}, the kind of the new key, is older than {current}, the kind of the current \
+             one, and a rotation does not go back to an older kind"
+        ));
+    }
+    Ok(())
+}
+
 /// Verifies `signature` over `message` with the key of the certificate
 /// `cert_der`, in the kind of that key *(0.12.0)*: ECDSA P-256 as
 /// [`verify_p256`] does, ML-DSA-65 as [`verify_mldsa65`] does. The certificate

@@ -604,7 +604,8 @@ impl Announcer {
         })
     }
 
-    /// Persist the **previous generation's key** — the one announcements are signed with.
+    /// Persist the **previous generation's key** — the one announcements are
+    /// signed with — and its certificate.
     ///
     /// Only `previous`'s key is stored here; `current`'s lives in the material
     /// (`material.locked` / `cert.pem`+`key.pem`). The file also names the
@@ -615,6 +616,15 @@ impl Announcer {
     /// It is called at a switch, so there is always a previous key: the branch
     /// for "none yet" that removed the file and ignored a failure is gone
     /// *(0.11.0)*.
+    ///
+    /// `previous` is the current generation, the one the switch retires. The
+    /// file carries its certificate too, as `cert_pem`, one CERTIFICATE block
+    /// *(0.12.0)*: the certificate the announcer holds beside the key, when it
+    /// loaded or made that pair itself. When the current generation is the
+    /// anchor as the program handed it in, the certificate the resolver serves
+    /// is taken by [`Announcer::anchor_certificate`] when it passes the check
+    /// a start makes of the file, and otherwise the file is written without
+    /// `cert_pem`; the next switch writes it with the certificate.
     fn save_previous(
         &self,
         previous: &(String, krypto::SecretBuf),
@@ -623,9 +633,18 @@ impl Announcer {
     ) -> Result<(), TlsError> {
         let path = self.previous_path();
         let (fp, pkcs8) = previous;
+        let held = self
+            .current_cert_pem
+            .read()
+            .map_err(|_| TlsError::poisoned("the certificate lock"))?
+            .clone();
+        let cert_pem = match held {
+            Some(pem) => Some(pem),
+            None => self.anchor_certificate(fp, pkcs8)?,
+        };
         // The key is serialized from where it lies in locked memory, straight
         // into a locked buffer of the length of the JSON, counted first
-        // *(0.12.0)*. The bytes are the ones the file has always had.
+        // *(0.12.0)*.
         let secret = pkcs8.expose(|key| {
             json_in_locked_memory(
                 "the previous key",
@@ -634,6 +653,7 @@ impl Announcer {
                     pkcs8: key,
                     current: Some(current),
                     rolled_at: Some(rolled_at),
+                    cert_pem: cert_pem.as_deref(),
                 },
             )
         })?;
@@ -646,6 +666,27 @@ impl Announcer {
             }
             // Written straight from locked memory, with no copy beside it.
             None => secret.expose(|b| files::write(&path, WHAT, MAX_STATE_FILE_LEN, b, 0o600)),
+        }
+    }
+
+    /// For the anchor as the program handed it in, whose certificate the
+    /// announcer does not hold: the certificate the resolver serves, as PEM,
+    /// when it is the certificate of the generation `fingerprint` whose key is
+    /// `pkcs8`, by [`check_previous_certificate`]; `None` when it is not
+    /// *(0.12.0)*. An error that is not about the certificate or the key, such
+    /// as memory that cannot be had, is returned as it is.
+    fn anchor_certificate(
+        &self,
+        fingerprint: &str,
+        pkcs8: &krypto::SecretBuf,
+    ) -> Result<Option<String>, TlsError> {
+        let der = self.resolver.certificate_der()?;
+        let pem = String::from_utf8(crate::pem::encode("CERTIFICATE", &der)?)
+            .map_err(|e| TlsError::Pem(e.to_string()))?;
+        match check_previous_certificate(&pem, fingerprint, pkcs8) {
+            Ok(()) => Ok(Some(pem)),
+            Err(TlsError::Proof(_)) => Ok(None),
+            Err(e) => Err(e),
         }
     }
 
@@ -689,11 +730,15 @@ impl Announcer {
     /// [`canonical::require_fingerprint`](crate::canonical::require_fingerprint),
     /// and its `pkcs8` a private key krypto can sign with, of either kind: an
     /// ECDSA P-256 key, or an ML-DSA-65 key in the seed form. The file has no
-    /// field for the kind; it is read from the key itself *(0.12.0)*. Any of
-    /// these faults is [`TlsError::Proof`], with the file's path in the text,
-    /// refused before the material in the directory is loaded or written;
-    /// only what [`Announcer::settle_at_start`] settled may have changed
-    /// before, and the error says what that was *(0.12.0)*.
+    /// field for the kind; it is read from the key itself *(0.12.0)*. When the
+    /// file carries `cert_pem`, the certificate of the previous generation,
+    /// the key is then checked against it by [`check_previous_certificate`],
+    /// the same check for every kind; a file without it is read without that
+    /// check *(0.12.0)*. Any of these faults is
+    /// [`TlsError::Proof`], with the file's path in the text, refused before
+    /// the material in the directory is loaded or written; only what
+    /// [`Announcer::settle_at_start`] settled may have changed before, and the
+    /// error says what that was *(0.12.0)*.
     fn restore_material(&mut self) -> Result<bool, TlsError> {
         let Some(mut read_back) = self.read_previous()? else {
             return Ok(false);
@@ -728,6 +773,16 @@ impl Announcer {
         // `hold` zeroizes the deserialized Vec as it moves it into the lock.
         let previous_key = crate::secret::hold(std::mem::take(&mut *read_back.pkcs8))?;
         require_signing_key(&previous_key, "`pkcs8`").map_err(|r| previous_unusable(&path, &r))?;
+        // The same check of the key against its certificate for every kind,
+        // when the file carries the certificate (0.12.0).
+        if let Some(cert_pem) = read_back.cert_pem.as_deref() {
+            check_previous_certificate(cert_pem, &read_back.fingerprint, &previous_key).map_err(
+                |e| match e {
+                    TlsError::Proof(reason) => previous_unusable(&path, &reason),
+                    other => other,
+                },
+            )?;
+        }
 
         // `current` is derived from the material actually on disk — that is
         // the single truth about what we are running now. A switch that
@@ -769,6 +824,7 @@ impl Announcer {
         };
         let der = material.leaf_der()?.to_vec();
         let current_pkcs8 = crate::pkcs8::pkcs8_p256(material.key_der(), &der)?;
+        let current_cert_pem = certificate_pem(&material)?;
 
         if same_fingerprint(&read_back.fingerprint, &current_fp) {
             return Err(TlsError::Io {
@@ -807,6 +863,10 @@ impl Announcer {
             previous: Some((std::mem::take(&mut read_back.fingerprint), previous_key)),
             current: (current_fp, current_pkcs8),
         };
+        *self
+            .current_cert_pem
+            .get_mut()
+            .map_err(|_| TlsError::poisoned("the certificate lock"))? = Some(current_cert_pem);
         Ok(true)
     }
 
@@ -838,6 +898,7 @@ impl Announcer {
             return Ok(false);
         }
         let pkcs8 = crate::pkcs8::pkcs8_p256(material.key_der(), &der)?;
+        let cert_pem = certificate_pem(&material)?;
         self.resolver.swap(&material)?;
         *self
             .material
@@ -846,6 +907,10 @@ impl Announcer {
             previous: None,
             current: (fp, pkcs8),
         };
+        *self
+            .current_cert_pem
+            .write()
+            .map_err(|_| TlsError::poisoned("the certificate lock"))? = Some(cert_pem);
         Ok(true)
     }
 
@@ -1107,18 +1172,39 @@ impl Announcer {
     }
 
     /// Reads back what a switch wrote and checks it (0.10.0).
+    ///
+    /// When the previous-key file carries `cert_pem`, its key is checked
+    /// against it by [`check_previous_certificate`], as at start; a check that
+    /// does not hold is [`TlsError::Proof`] naming the file and the field
+    /// *(0.12.0)*.
     fn verify_switch(&self, current: &str, previous: &str) -> Result<(), TlsError> {
         let m = self.load(&self.dir)?;
         let on_disk = to_hex(
             "the certificate fingerprint",
             &krypto::sha256(m.leaf_der()?),
         )?;
-        let chain_ok = self.read_previous()?.is_some_and(|p| {
+        let read_back = self.read_previous()?;
+        let chain_ok = read_back.as_ref().is_some_and(|p| {
             same_fingerprint(&p.fingerprint, previous)
                 && p.current
                     .as_deref()
                     .is_some_and(|c| same_fingerprint(c, current))
         });
+        if let Some(mut p) = read_back
+            && let Some(cert_pem) = p.cert_pem.as_deref()
+        {
+            let path = self.previous_path();
+            // `hold` zeroizes the deserialized Vec as it moves it into the lock.
+            let key = crate::secret::hold(std::mem::take(&mut *p.pkcs8))?;
+            check_previous_certificate(cert_pem, &p.fingerprint, &key).map_err(|e| match e {
+                TlsError::Proof(reason) => TlsError::Proof(format!(
+                    "the previous-key file {} does not read back as written: {reason}; nothing \
+                     has been switched",
+                    path.display()
+                )),
+                other => other,
+            })?;
+        }
         if same_fingerprint(&on_disk, current) && chain_ok {
             return Ok(());
         }
@@ -1171,6 +1257,66 @@ const MAX_STATE_FILE_LEN: usize = 1024 * 1024;
 /// krypto's reason, for the caller to put in its own error *(0.12.0)*.
 fn require_signing_key(pkcs8: &krypto::SecretBuf, field: &str) -> Result<(), String> {
     crate::signature::signing_key_kind(pkcs8, field).map(|_| ())
+}
+
+/// The leaf certificate of `material` as PEM, one CERTIFICATE block, for the
+/// announcer to hold beside the key of that pair *(0.12.0)*.
+fn certificate_pem(material: &TlsMaterial) -> Result<String, TlsError> {
+    String::from_utf8(crate::pem::encode("CERTIFICATE", material.leaf_der()?)?)
+        .map_err(|e| TlsError::Pem(e.to_string()))
+}
+
+/// Checks `cert_pem`, the certificate of the previous generation in the
+/// previous-key file, against the file's `fingerprint` and its key `pkcs8`,
+/// the same way for every kind of key *(0.12.0)*, in this order: `cert_pem` is
+/// one X.509 certificate, one CERTIFICATE block within
+/// [`MAX_CERT_PEM_LEN`](crate::announcement::MAX_CERT_PEM_LEN) as
+/// [`der_from_pem`](crate::announcement::der_from_pem) reads it, holding one
+/// certificate and nothing after it; its SHA-256 fingerprint is
+/// `fingerprint`; and `pkcs8` is its key, by the check every pair nettls loads
+/// passes, [`TlsMaterial::require_key_of_certificate`].
+///
+/// A check that does not hold is [`TlsError::Proof`] whose text names the
+/// field and says what did not hold, with no part of the key or of the file,
+/// for the caller to put in its own error. Any other error, such as memory
+/// that cannot be had, is returned as it is.
+fn check_previous_certificate(
+    cert_pem: &str,
+    fingerprint: &str,
+    pkcs8: &krypto::SecretBuf,
+) -> Result<(), TlsError> {
+    let der = crate::announcement::der_from_pem(cert_pem)
+        .and_then(|der| {
+            crate::material::read_certificate(&der)?;
+            Ok(der)
+        })
+        .map_err(|e| match e {
+            TlsError::Params(s) | TlsError::Pem(s) | TlsError::Certificate(s) => {
+                TlsError::Proof(format!(
+                    "`cert_pem` is not one X.509 certificate within the bounds nettls reads one \
+                     in: {s}"
+                ))
+            }
+            other => other,
+        })?;
+    let actual = to_hex("the certificate fingerprint", &krypto::sha256(&der))?;
+    if !same_fingerprint(&actual, fingerprint) {
+        return Err(TlsError::Proof(
+            "the SHA-256 fingerprint of the certificate in `cert_pem` is not `fingerprint`".into(),
+        ));
+    }
+    TlsMaterial::require_key_of_certificate(&der, pkcs8).map_err(|e| match e {
+        TlsError::KeyMismatch(_) => {
+            TlsError::Proof("`pkcs8` is not the key of the certificate in `cert_pem`".into())
+        }
+        TlsError::Certificate(_) => TlsError::Proof(
+            "the certificate in `cert_pem` cannot be used as the certificate of a key pair".into(),
+        ),
+        TlsError::Pem(_) => {
+            TlsError::Proof("`pkcs8` cannot be loaded as the key of a certificate".into())
+        }
+        other => other,
+    })
 }
 
 /// The kind of fault in `e`, an error from reading JSON, and where it was
@@ -1323,18 +1469,28 @@ struct PreviousOnDisk {
     /// and such a file is refused at start *(0.12.0)*.
     #[serde(default)]
     rolled_at: Option<i64>,
+    /// The certificate of the previous generation, one CERTIFICATE block,
+    /// which `pkcs8` is the key of *(0.12.0)*. When it is there, every read
+    /// of the file checks it by [`check_previous_certificate`]. A file
+    /// without it is read without that check: one an earlier nettls wrote,
+    /// and one written at the first switch away from an anchor whose
+    /// certificate [`Announcer::anchor_certificate`] did not give.
+    #[serde(default)]
+    cert_pem: Option<String>,
 }
 
 /// The previous generation's key, as it is written to disk: the fields of
 /// [`PreviousOnDisk`] in the same order, borrowed, so the key is serialized
 /// from where it lies *(0.12.0)*. A `&[u8]` is written as a `Vec<u8>` is, as a
-/// list of numbers.
+/// list of numbers. A `cert_pem` of `None` is left out *(0.12.0)*.
 #[derive(serde::Serialize)]
 struct PreviousToDisk<'a> {
     fingerprint: &'a str,
     pkcs8: &'a [u8],
     current: Option<&'a str>,
     rolled_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cert_pem: Option<&'a str>,
 }
 
 /// Counts the bytes written to it and keeps none: the length a serialization
@@ -2348,8 +2504,9 @@ pub struct OwnMaterial {
     /// missing and served another certificate from `dir`, until the next
     /// switch *(0.12.0)*. [`Announcer::new`] checks the form of its fingerprint as it
     /// checks `current`'s, and the fingerprint and the key in the
-    /// previous-key file it restores; [`Announcer::prepare`] checks the key
-    /// before it signs with it *(0.12.0)*.
+    /// previous-key file it restores, the key against the certificate the
+    /// file carries *(0.12.0)*; [`Announcer::prepare`] checks the key before
+    /// it signs with it *(0.12.0)*.
     pub previous: Option<(String, krypto::SecretBuf)>,
     /// Current: fingerprint (bare hex) and PKCS#8. [`Announcer::new`] refuses a
     /// fingerprint that is not 64 lowercase hex characters *(0.12.0)*.
@@ -2392,6 +2549,12 @@ pub struct Announcer {
     params: SelfSignedParams,
     resolver: Arc<RotatingResolver>,
     material: Arc<RwLock<OwnMaterial>>,
+    /// The certificate of the current generation, as PEM, when the announcer
+    /// loaded or made that pair itself: the pair in `dir` at start, or the
+    /// new pair at a switch *(0.12.0)*. `None` while the current generation is
+    /// the anchor as the program handed it in. The next switch writes it into
+    /// the previous-key file beside the key.
+    current_cert_pem: RwLock<Option<String>>,
     schedule: Arc<RwLock<Schedule>>,
     /// The announcement awaiting acknowledgement, with its key material.
     pending: Arc<RwLock<Option<Pending>>>,
@@ -2443,7 +2606,11 @@ impl Announcer {
     ///    previous-key file whose fingerprint, `current` field or key cannot
     ///    be used is refused too, with [`TlsError::Proof`] naming the file,
     ///    before the material in `dir` is loaded or written; what the start
-    ///    settled before, it says in the error *(0.12.0)*.
+    ///    settled before, it says in the error *(0.12.0)*. So is one that
+    ///    carries the certificate of the previous generation, `cert_pem`, when
+    ///    the certificate is not one X.509 certificate, its fingerprint is not
+    ///    the file's `fingerprint`, or the key is not its key: one check for
+    ///    every kind of key *(0.12.0)*.
     /// 3. The previous-key file is missing, and `dir` holds the material of
     ///    another certificate than the anchor → that certificate becomes
     ///    current, with no previous, and is put into the resolver; material
@@ -2556,6 +2723,7 @@ impl Announcer {
             params,
             resolver,
             material: Arc::new(RwLock::new(anchor)),
+            current_cert_pem: RwLock::new(None),
             schedule: Arc::new(RwLock::new(schedule)),
             pending: Arc::new(RwLock::new(None)),
             repaired: Vec::new(),
@@ -2811,10 +2979,13 @@ impl Announcer {
     /// serves, but cannot rotate *(0.12.0)*.
     ///
     /// The new certificate has a key of the kind `params` names,
-    /// [`SelfSignedParams::key`], whatever the kind of the current and the
-    /// previous key: a chain on ECDSA P-256 whose `params` name ML-DSA-65
-    /// moves to it at its next rotation, the ECDSA P-256 keys signing for the
-    /// first ML-DSA-65 certificate *(0.12.0)*.
+    /// [`SelfSignedParams::key`]: a chain on ECDSA P-256 whose `params` name
+    /// ML-DSA-65 moves to it at its next rotation, the ECDSA P-256 keys
+    /// signing for the first ML-DSA-65 certificate *(0.12.0)*. A chain only
+    /// moves forward: with nothing pending, `params` that name an older kind,
+    /// in the order of [`KeyKind`](crate::KeyKind), than the current key's,
+    /// read from the key itself, are [`TlsError::Params`], before anything is
+    /// made or written; the previous key plays no part in it *(0.12.0)*.
     ///
     /// The announcer's first save of its material, here, creates `dir` when
     /// it is not there, and `new/` in it. When the announcer does not hold
@@ -2857,10 +3028,22 @@ impl Announcer {
                 .material
                 .read()
                 .map_err(|_| TlsError::poisoned("the material lock"))?;
-            require_signing_key(&m.current.1, "the current signing key").map_err(unusable)?;
+            let current_kind =
+                crate::signature::signing_key_kind(&m.current.1, "the current signing key")
+                    .map_err(unusable)?;
             if let Some((_, key)) = &m.previous {
                 require_signing_key(key, "the previous signing key").map_err(unusable)?;
             }
+            // A chain only moves forward: the kind `params` names for the new
+            // certificate is not older than the current key's (0.12.0).
+            crate::signature::require_not_older(self.params.key, current_kind).map_err(
+                |reason| {
+                    TlsError::Params(format!(
+                        "the parameters name an older kind of key than the chain is on: \
+                         {reason}; nothing was made or written"
+                    ))
+                },
+            )?;
         }
 
         let fresh = TlsMaterial::load(&CertSource::self_signed(self.params.clone()))?;
@@ -3213,6 +3396,9 @@ impl Announcer {
         // checked, built before anything is written (0.12.0).
         let der = fresh.leaf_der()?.to_vec();
         let new_pkcs8 = crate::pkcs8::pkcs8_p256(fresh.key_der(), &der)?;
+        // Held beside that key, for the previous-key file of the next switch
+        // (0.12.0).
+        let new_cert_pem = certificate_pem(&fresh)?;
         self.save_previous(&previous, &new_fp, now)?;
         // From here the previous-key file names the new certificate as
         // current; a failure says what is in place and what comes next
@@ -3239,6 +3425,10 @@ impl Announcer {
             previous: Some(previous),
             current: (new_fp.clone(), new_pkcs8),
         };
+        *self
+            .current_cert_pem
+            .write()
+            .map_err(|_| TlsError::poisoned("the certificate lock"))? = Some(new_cert_pem);
         *self
             .pending
             .write()
@@ -4670,16 +4860,18 @@ mod bound_tests {
     }
 
     #[test]
-    fn the_previous_key_file_is_written_byte_for_byte_as_it_always_was() {
+    fn the_previous_key_file_written_in_place_is_the_json_of_its_fields() {
         // 0.12.0: the key is serialized from locked memory straight into a
         // locked buffer, and the bytes on disk are those `serde_json::to_vec`
-        // gives for the owned struct with a `Vec<u8>`.
+        // gives for the owned struct with a `Vec<u8>`; the certificate is the
+        // one the resolver serves, the anchor's.
         #[derive(serde::Serialize)]
         struct AsBefore {
             fingerprint: String,
             pkcs8: Vec<u8>,
             current: Option<String>,
             rolled_at: Option<i64>,
+            cert_pem: Option<String>,
         }
         let d = scratch("previous-bytes");
         let anchor = anchor();
@@ -4692,11 +4884,16 @@ mod bound_tests {
             200,
         )
         .unwrap();
+        let cert_pem = String::from_utf8(
+            crate::pem::encode("CERTIFICATE", anchor.leaf_der().unwrap()).unwrap(),
+        )
+        .unwrap();
         let before = AsBefore {
             fingerprint: fp,
             pkcs8: key.expose(|b| b.to_vec()),
             current: Some(current.clone()),
             rolled_at: Some(200),
+            cert_pem: Some(cert_pem),
         };
         assert_eq!(
             std::fs::read(d.join(Announcer::PREVIOUS_CLEARTEXT_FILE)).unwrap(),
@@ -5808,7 +6005,8 @@ mod bound_tests {
         let mut p = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
         p.not_before = ahead;
         p.not_after = ahead + time::Duration::days(30);
-        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        // The anchor's kind, ML-DSA-65, since a chain only moves forward.
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let cert = p.self_signed(&key).unwrap();
         let future = TlsMaterial::load(&CertSource::pem(cert.pem(), key.serialize_pem())).unwrap();
         future.save_pem(&d.join("new")).unwrap();
