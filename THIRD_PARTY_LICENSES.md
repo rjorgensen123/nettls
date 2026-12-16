@@ -70,7 +70,6 @@ binding is built on the library, so what the library uses, the binding uses too)
 | ff | MIT/Apache-2.0 | nettls and nettls-py |
 | fiat-crypto | MIT OR Apache-2.0 OR BSD-1-Clause | nettls and nettls-py |
 | find-msvc-tools | MIT OR Apache-2.0 | tests and build only |
-| fs_extra | MIT | tests and build only |
 | getrandom | MIT OR Apache-2.0 | nettls and nettls-py |
 | ghash | Apache-2.0 OR MIT | nettls and nettls-py |
 | group | MIT/Apache-2.0 | nettls and nettls-py |

@@ -10,6 +10,14 @@ and the project follows [Semantic Versioning](https://semver.org/).
 
 ## [0.12.0] — not yet released
 
+### ⚠ Changed — nettls builds on krypto 0.10.0 *(2026-12-16)*
+
+The requirement is exact (`=0.10.0`), so a program that names krypto's types
+must depend on that version; nothing nettls uses has changed since 0.10.0-rc4.
+`Cargo.lock` moves to the newest versions, among them rustls 0.23.49 and
+aws-lc-rs 1.20.0. With rustls 0.23.49, `provider()` lists secp384r1 before
+X25519; the configs nettls builds keep the order of their transport policy.
+
 ## [0.12.0-rc3] — 2026-12-10
 
 *A third pre-release. A certificate can carry an ML-DSA-65 key, and that is the

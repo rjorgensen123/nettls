@@ -686,8 +686,8 @@ impl Inner {
         // that flag. Once this end has sent its own close_notify, bytes from the
         // peer that rustls cannot open or read as a record therefore make it
         // panic. Only a build with debug assertions has the check. Seen on
-        // 2026-12-08, when no released rustls had changed it: 0.23.47 and
-        // 0.23.48 carry the same code. The catch is put around every call in
+        // 2026-12-08, when no released rustls had changed it: 0.23.47 to
+        // 0.23.49 carry the same code. The catch is put around every call in
         // which rustls takes in or opens the peer's bytes and holds for any
         // panic in it; the panic's payload is dropped unread.
         panic::catch_unwind(AssertUnwindSafe(call)).map_err(|_| {

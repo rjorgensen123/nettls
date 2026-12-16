@@ -51,8 +51,8 @@ fn provider_gives_aws_lc_rs_suites_and_same_arc_every_time() {
         .collect();
     assert_eq!(
         groups,
-        ["X25519MLKEM768", "X25519", "secp256r1", "secp384r1"],
-        "the kx-groups must be X25519MLKEM768, X25519, secp256r1, secp384r1 in this order: \
+        ["X25519MLKEM768", "secp384r1", "X25519", "secp256r1"],
+        "the kx-groups must be X25519MLKEM768, secp384r1, X25519, secp256r1 in this order: \
          the post-quantum hybrid first, because the first group is the most preferred one; \
          the classical groups after it for peers without the hybrid"
     );

@@ -12,18 +12,18 @@
 #         VIRTUAL_ENV=.venv .venv/bin/maturin develop --locked -m nettls-py/Cargo.toml
 #         .venv/bin/pytest nettls-py/tests -q
 anyio==4.16.0
-certifi==2026.10.23
+certifi==2026.11.20
 click==8.5.1
 h11==0.16.0
 httpcore==1.0.9
-httpx==0.28.1
-idna==3.20
-iniconfig==2.3.0
-krypto-py==0.10.0rc4
+httpx==0.29.0
+idna==3.22
+iniconfig==2.3.1
+krypto-py==0.10.0
 maturin==1.16.0
-packaging==26.3
-pluggy==1.6.0
-Pygments==2.20.0
-pytest==9.1.1
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.2.0
 typing_extensions==4.16.0
-uvicorn==0.54.0
+uvicorn==0.58.0

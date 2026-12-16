@@ -19,7 +19,7 @@ nothing more (below, under `stream`) *(0.12.0)*.
 
 Some signatures name types from the `krypto` crate: `krypto::SecretBuf`, `krypto::SecretString`,
 `krypto::Alg` and *(0.12.0)* `krypto::hpke::Kem`. They are the types of krypto 0.10 *(0.12.0)*, so a caller that names them
-depends on `krypto = "=0.10.0-rc4"` itself for now.
+depends on krypto 0.10 itself; nettls requires exactly 0.10.0.
 
 Two normative rules bind whoever *changes* the surface:
 
