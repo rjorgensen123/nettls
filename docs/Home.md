@@ -179,7 +179,7 @@ Design, architecture and structure; the security model and what it means to fail
 contracts the crate presents outwards; and the decisions about what it does and deliberately
 does not do. 
 
-The code is written by Claude AI (Opus and Fable).
+The code is written by Claude AI (Opus and Fable) and Mistral Vibe.
 
 
 ## License

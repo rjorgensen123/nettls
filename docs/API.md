@@ -333,7 +333,7 @@ is in place, its key is left in `key.tmp`, and the error says so. If only the la
 the error says that the files are in place. What an interrupted save left is settled before
 every save, before `auto` loads the pair, and when an `Announcer` starts: `cert.tmp`,
 with or without `key.tmp`, means nothing was put in place, and both are removed; `key.tmp` alone
-is given mode 0600 and put in place when it belongs to the certificate in place, by the same
+is given mode 0600, synced and put in place when it belongs to the certificate in place, by the same
 check `load` makes. A `key.tmp` alone that does not belong to it, or has no certificate beside
 it, is `Io` naming it: the save cannot explain it, so it is left untouched, since it may be the
 only copy of a key, and removing it is the operator's. A temp file that is a symbolic link is
@@ -621,12 +621,14 @@ refused.
   list or a repeated entry in any of the three; TLS 1.2 without a classical group, or without a
   cipher that has a TLS 1.2 form (`Aes256Gcm`, `ChaCha20Poly1305`); `X25519Mlkem768` or
   `Aegis256` when TLS 1.3 is not allowed, since both are TLS 1.3 only. TLS 1.2 alone is allowed.
-- **What the orders mean** *(0.12.0)*. Groups: a client sends its key share for the first group in
-  its list, and an X25519 share as well when that group is `X25519Mlkem768` and `X25519` is also in
-  the list; a server takes the first group in the client's list that it allows, so a server's
-  group order has no effect and a client that puts a classical group first ends on it against a
-  server that allows it. Versions: TLS 1.3 is used whenever both ends allow it, whatever order
-  the list is written in. A config carries only the suites of its ciphers for its versions.
+- **What the orders mean** *(0.12.0)*. Groups: a client sends a key share for the first group in
+  its list with ML-KEM (`X25519Mlkem768`) and one for the first classical group in it; a server
+  takes, of the groups in the client's list that it allows, `X25519Mlkem768` first, then
+  `secp384r1`, then `X25519` or `secp256r1`, whichever the client lists first, so a server's group
+  order has no effect and a client that puts a classical group first still ends on
+  `X25519Mlkem768` against a server that allows it. Versions: TLS 1.3 is used whenever both ends
+  allow it, whatever order the list is written in. A config carries only the suites of its ciphers
+  for its versions.
 - **AES-256-GCM, the default cipher** (decided 2026-09-04) — the one AEAD every party in the
   party speaks: rustls, OpenSSL, every browser since 2014. Up to 0.8.2 the configs
   offered ring's full list (nine suites, AES-128 included); that list is gone.
@@ -713,8 +715,9 @@ keep the one they were made with. A poisoned lock is `LockPoisoned`, and nothing
 a `swap` *(0.12.0)*: the leaf as DER, the same as one CERTIFICATE block made with `pem::encode`
 (the form `IdentityJson::new` and `TlsMaterial` take), and its `notAfter` as unix time. Its kind of
 key is `KeyKind::of_certificate(&resolver.certificate_der()?)`. Each fails with `LockPoisoned` for
-a poisoned lock; `certificate_pem` also as `pem::encode` does, and `not_after` with the reader's
-own error when the certificate cannot be read.
+a poisoned lock, and with `Certificate` when the resolver holds no certificate; `certificate_pem`
+also as `pem::encode` does, and `not_after` with the reader's own error when the certificate
+cannot be read.
 
 ---
 
@@ -1360,6 +1363,8 @@ impl Schedule {
 
 pub fn draw_roll_time(issued: i64) -> Result<i64, TlsError>;   // issued + 7 d ± 2 d (CSPRNG)
                                        // Params when the drawn time does not fit in an i64 (0.12.0)
+                                       // Random when the random source does not answer, or
+                                       // (0.12.0) gives another number of bytes than asked
 pub fn interval_after(elapsed_s: i64) -> i64;                  // retry cadence: tight, then sparser
 ```
 
@@ -1689,7 +1694,9 @@ that file, saying the password setup has changed, the promise stands and nothing
 *(0.12.0)*. One while it finishes a stopped switch is passed through as the load gives
 it *(0.12.0)*. A start without a password that finds `material.locked` in `dir` is `Io` naming that
 file, saying the password setup has changed and nothing was changed: only an announcer with a
-password writes it *(0.12.0)*. It
+password writes it *(0.12.0)*. It comes before the pair in `dir` is loaded, and after the
+previous-key file, when there is one, is read and checked: a fault in that file is refused first
+*(0.12.0)*. It
 checks the announcer's `name`, which must be a component name, and the fingerprints in `anchor`
 (`current`, and `previous` when there is one), which must be 64 lowercase hex characters, first,
 before the password and before anything on disk is read or written; a value outside its rule is
@@ -2937,7 +2944,7 @@ before it takes anything *(0.12.0)*.
 | | Rust | Python |
 |---|---|---|
 | Private keys the crate holds (`TlsMaterial`, `Announcer`, `RecipientKey`) | `Announcer` and `RecipientKey`: in krypto's locked memory, kept out of core dumps on Linux, wiped on drop. `TlsMaterial`: rustls' `PrivateKeyDer` in `Zeroizing`, wiped on drop, ordinary heap, not locked; rustls holds its own parsed copy for as long as a config or resolver built from it lives, the resolver an `Announcer` switches included | The same: the objects hold Rust memory |
-| What goes in | `SecretBuf`, `SecretString` | Copied in. The `bytes` or `str` passed stays as Python keeps it, neither locked nor wiped. A key given inside a tuple (`Announcement.new`, `OwnMaterial(…)`) passes through an ordinary buffer made by PyO3, which is wiped as the key is taken into locked memory *(0.12.0)*. It is not wiped when the call is refused before that because an argument cannot be converted, and any other copy PyO3 makes while converting is not nettls's to wipe. `lockbox.lock`, `lock_with` and `unlock` check the password's length, then the plaintext or the file with the Rust `lockbox::check_plaintext` or `check_locked_file`, and only then take the password into locked memory: a plaintext over the bound is `ParamsError`, and a file too short for the header and the salt, without nettls's header, too long, or whose content after the salt is not a krypto blob is `EnvelopeError`, as from Rust, also when memory cannot be locked; memory that cannot be locked for the password is `LockedMemoryError` *(0.12.0)* |
+| What goes in | `SecretBuf`, `SecretString` | Copied in. The `bytes` or `str` passed stays as Python keeps it, neither locked nor wiped. A key given inside a tuple (`Announcement.new`, `OwnMaterial(…)`) passes through an ordinary buffer made by PyO3, which is wiped as the key is taken into locked memory *(0.12.0)*. It is not wiped when the call is refused before that because an argument cannot be converted, and any other copy PyO3 makes while converting is not nettls's to wipe. `lockbox.lock`, `lock_with` and `unlock` check the password's length, then the plaintext or the file with the Rust `lockbox::check_plaintext` or `check_locked_file`, and only then take the password into locked memory: a plaintext over the bound is `ParamsError`, and a file too short for the header and the salt, without nettls's header, too long, or whose content after the salt is not a krypto blob is `EnvelopeError`, and one whose blob header krypto refuses otherwise is `ProofInvalidError`, as from Rust, also when memory cannot be locked; memory that cannot be locked for the password is `LockedMemoryError` *(0.12.0)* |
 | What comes out | `SecretBuf` | `bytes`: a copy Python holds, neither locked nor wiped |
 | Locked memory | Counted against `RLIMIT_MEMLOCK` of the process | The same, in the Python process |
 | `fork` | The child's copies of locked pages are not locked | The same |

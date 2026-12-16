@@ -229,11 +229,12 @@ impl BrowserSupport {
 /// and AES-256-GCM *(0.12.0)*.
 ///
 /// The orders mean different things *(0.12.0)*. Ciphers: a server picks the
-/// first in its own list the client also offers. Groups: a client sends its key
-/// share for the first group in its list, and an X25519 share as well when that
-/// group is X25519MLKEM768 and X25519 is also in the list; a server takes the
-/// first group in the client's list that it allows, so a server's group order
-/// has no effect.
+/// first in its own list the client also offers. Groups: a client sends a key
+/// share for the first group in its list with ML-KEM (X25519MLKEM768) and one
+/// for the first classical group in it; a server takes, of the groups in the
+/// client's list that it allows, X25519MLKEM768 first, then secp384r1, then
+/// X25519 or secp256r1, whichever the client lists first, so a server's group
+/// order has no effect.
 /// Versions: TLS 1.3 is used whenever both ends allow it, whatever order the
 /// list is written in.
 ///

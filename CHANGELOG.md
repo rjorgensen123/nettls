@@ -8,7 +8,23 @@ and the project follows [Semantic Versioning](https://semver.org/).
 > marked with the version it applies from, so a reader sees what holds for their version
 > without guessing.
 
-## [0.12.0] — not yet released
+## [0.12.0] — 2026-12-17
+
+*nettls 0.12.0 takes in the three pre-releases below, 0.12.0-rc1 to 0.12.0-rc3,
+and the entries here. Against 0.11.0: Python libraries that take an
+`ssl.SSLContext` can run on nettls's TLS. Nothing is negotiated between nettls
+ends: TLS 1.3, X25519MLKEM768 and AES-256-GCM, each alone, by default. A
+certificate carries an ML-DSA-65 key by default, and the TLS 1.3 handshake and
+the rotation announcement are signed with it; a chain on ECDSA P-256 moves
+there by its ordinary rotations and never back, and every end must run this
+version before the first of them. The sealed envelope is krypto's HPKE
+envelope with X-Wing, and the approval, the receipt and the handled message
+carry krypto's hybrid signature. One file layer handles every file nettls
+owns, and `spec/` holds the first parts of nettls's specification. nettls
+builds on krypto 0.10.0. Since 0.12.0-rc3, what the independent review of
+2026-12-07 pointed out is handled, and the resolver gives the certificate it
+serves. The entries marked ⚠ say what can break a user; where an entry of a
+pre-release differs from a later one, the later one holds.*
 
 ### ⚠ Changed — nettls builds on krypto 0.10.0 *(2026-12-16)*
 
@@ -95,6 +111,22 @@ before the key is derived from the password.
 `not_after()`, in Python too: the certificate being served now, also after a
 rotation, and its expiry for `Announcer::status`. The kind of its key is
 `KeyKind::of_certificate` on the DER.
+
+### ⚠ Changed — nettls requires rustls 0.23.49, which picks the key-exchange group by strength *(2026-12-17)*
+
+A server takes, of the groups a client offers and its policy allows,
+X25519MLKEM768 first, then secp384r1, then X25519 or secp256r1; a client that
+lists a classical group first still ends on the hybrid. With an older rustls
+the client's first group decided, so the requirement is raised from 0.23.43
+and every build behaves alike. Two nettls ends on the default policy are not
+affected.
+
+### Changed — `docs/API.md` checked against the code, and the README names who wrote the code *(2026-12-17)*
+
+For what changed since the last pre-release, one sentence was corrected, the
+one on how the key-exchange group is picked, and five things the code has
+were added. `README.md` and `docs/Home.md` say that the code is written by
+Claude AI (Opus and Fable) and Mistral Vibe. No behaviour changed.
 
 ## [0.12.0-rc3] — 2026-12-10
 
