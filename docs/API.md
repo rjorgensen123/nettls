@@ -1806,7 +1806,8 @@ it. A start that does not find its directory reads and changes nothing in it, al
 directory comes into being while the start runs.
 A child started as a new program does not keep the hold. A forked copy of the process, made
 without starting a new program, shares it for as long as it lives, and must not use the
-announcer: every call that changes it refuses there with `Io` naming the directory, "this
+announcer: every call that changes it, and `own_trio`, `should_announce`, `status` and `pending`,
+refuses there, before it takes any lock, with `Io` naming the directory, "this
 announcer was made in another process, and a forked copy must not use it, so nothing was read or
 changed; make a new announcer in the process that is to run it". On a file system that does not support
 locking, and on non-unix, the announcer goes on without it. Any other error from the lock call

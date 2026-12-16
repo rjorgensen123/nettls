@@ -363,7 +363,8 @@ directory raises `IoError` *(0.12.0)*. To start again on it in the same process,
 object first (`del announcer`), and keep no other reference to it: a list, another variable or a
 traceback that holds the object holds the directory too. A child process made with `os.fork()`, or
 by `multiprocessing` with the fork start method, shares the hold for as long as it lives, and must
-not use the announcer: every call that changes it raises `IoError` there. Make the announcer in the
+not use the announcer: every call that changes it, and `own_trio`, `should_announce`, `status` and
+`pending`, raises `IoError` there. Make the announcer in the
 process that runs it *(0.12.0)*.
 
 The rhythm is yours, as in Rust: nothing happens unless you call it. `announcer.acked` verifies the

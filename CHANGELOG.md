@@ -71,6 +71,12 @@ input and an equal `rust-version` in the two manifests are tested.
 `SECURITY.md` no longer says fingerprints are compared in variable time, and
 `DEVELOPMENT.md` names what `transport` holds. No code is changed.
 
+### ⚠ Changed — the announcer's read calls refuse in a forked copy *(2026-12-16)*
+
+`own_trio`, `should_announce`, `status` and `pending` answer `Io` in another
+process than the one the announcer was made in, as the calls that change it
+do. They answered from the copy's memory before.
+
 ## [0.12.0-rc3] — 2026-12-10
 
 *A third pre-release. A certificate can carry an ML-DSA-65 key, and that is the

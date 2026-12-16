@@ -2685,7 +2685,10 @@ impl Announcer {
     /// announcer is dropped, or when the process ends. A child started as a
     /// new program does not keep it; a forked copy of the process shares it for
     /// as long as that copy lives, and must not use the announcer: every call
-    /// that changes it refuses there with [`TlsError::Io`] *(0.12.0)*. Where
+    /// that changes it, and [`own_trio`](Self::own_trio),
+    /// [`should_announce`](Self::should_announce), [`status`](Self::status)
+    /// and [`pending`](Self::pending), refuses there with [`TlsError::Io`]
+    /// *(0.12.0)*. Where
     /// the file system does not support locking, and on non-unix, there is no
     /// hold. Any other error from the lock call refuses the announcer: the
     /// start, or the call that would take the hold, is [`TlsError::Io`] naming
@@ -2885,19 +2888,14 @@ impl Announcer {
         Ok(())
     }
 
-    /// The guard every call that changes the announcer, in memory or on disk,
-    /// takes first, before it changes anything *(0.12.0)*. It makes such calls
-    /// run one at a time. It refuses in another process than the one the
-    /// announcer was made in, such as a forked copy, which shares the hold.
-    /// And it makes sure this announcer holds `dir` before anything in it is
-    /// written or removed: when `dir` is there and nothing is held yet, the
-    /// hold is taken now, and `dir` counts as set up from then on. Another
-    /// announcer that holds `dir` is
-    /// [`TlsError::Io`] naming it, and nothing has been changed. A poisoned
-    /// lock is [`TlsError::LockPoisoned`].
-    fn one_at_a_time(&self) -> Result<std::sync::MutexGuard<'_, ()>, TlsError> {
-        // The process is checked before the lock is taken: in a forked copy
-        // the lock may be held by a thread that does not exist there.
+    /// Refuses in another process than the one the announcer was made in,
+    /// such as a forked copy, which shares the hold, with [`TlsError::Io`]
+    /// naming `dir` *(0.12.0)*. Every call that changes the announcer, and
+    /// [`own_trio`](Self::own_trio), [`should_announce`](Self::should_announce),
+    /// [`status`](Self::status) and [`pending`](Self::pending), checks this
+    /// first, before it takes any lock: in a forked copy a lock may be held by
+    /// a thread that does not exist there.
+    fn same_process(&self) -> Result<(), TlsError> {
         if std::process::id() != self.pid {
             return Err(TlsError::Io {
                 path: Some(self.dir.clone()),
@@ -2907,6 +2905,23 @@ impl Announcer {
                     .to_string(),
             });
         }
+        Ok(())
+    }
+
+    /// The guard every call that changes the announcer, in memory or on disk,
+    /// takes first, before it changes anything *(0.12.0)*. It makes such calls
+    /// run one at a time. It refuses in another process than the one the
+    /// announcer was made in, such as a forked copy, which shares the hold, by
+    /// [`same_process`](Self::same_process), as the calls that read the
+    /// announcer do, before it takes the lock.
+    /// And it makes sure this announcer holds `dir` before anything in it is
+    /// written or removed: when `dir` is there and nothing is held yet, the
+    /// hold is taken now, and `dir` counts as set up from then on. Another
+    /// announcer that holds `dir` is
+    /// [`TlsError::Io`] naming it, and nothing has been changed. A poisoned
+    /// lock is [`TlsError::LockPoisoned`].
+    fn one_at_a_time(&self) -> Result<std::sync::MutexGuard<'_, ()>, TlsError> {
+        self.same_process()?;
         let one = self
             .operation
             .lock()
@@ -2941,7 +2956,12 @@ impl Announcer {
     /// `current` is what we serve; `next` is an announced successor awaiting
     /// acknowledgement, if any. The crate tells what it knows — it never hands
     /// out private material.
+    ///
+    /// Like the calls that change the announcer, it refuses in another process
+    /// than the one the announcer was made in, such as a forked copy, with
+    /// [`TlsError::Io`] naming `dir`, before it reads anything *(0.12.0)*.
     pub fn own_trio(&self) -> Result<OwnTrio, TlsError> {
+        self.same_process()?;
         let m = self
             .material
             .read()
@@ -3594,8 +3614,12 @@ impl Announcer {
     }
 
     /// Is it time to announce? A poisoned lock is [`TlsError::LockPoisoned`]
-    /// *(0.12.0)*, so that a fault is not read as "not yet".
+    /// *(0.12.0)*, so that a fault is not read as "not yet". Like the calls
+    /// that change the announcer, it refuses in another process than the one
+    /// the announcer was made in, such as a forked copy, with [`TlsError::Io`]
+    /// naming `dir`, before it reads anything *(0.12.0)*.
     pub fn should_announce(&self, now: i64) -> Result<bool, TlsError> {
+        self.same_process()?;
         Ok(self
             .schedule
             .read()
@@ -3612,7 +3636,12 @@ impl Announcer {
     /// missing and nothing is pending: after a start that took the certificate
     /// in `dir` as current without a previous, until a switch gives the
     /// announcer one *(0.12.0)*.
+    ///
+    /// Like the calls that change the announcer, it refuses in another process
+    /// than the one the announcer was made in, such as a forked copy, with
+    /// [`TlsError::Io`] naming `dir`, before it reads anything *(0.12.0)*.
     pub fn status(&self, now: i64, expires: i64) -> Result<Status, TlsError> {
+        self.same_process()?;
         let mut status = self
             .schedule
             .read()
@@ -3623,8 +3652,12 @@ impl Announcer {
     }
 
     /// The pending announcement, if one exists. A poisoned lock is
-    /// [`TlsError::LockPoisoned`] *(0.12.0)*.
+    /// [`TlsError::LockPoisoned`] *(0.12.0)*. Like the calls that change the
+    /// announcer, it refuses in another process than the one the announcer
+    /// was made in, such as a forked copy, with [`TlsError::Io`] naming `dir`,
+    /// before it reads anything *(0.12.0)*.
     pub fn pending(&self) -> Result<Option<Announcement>, TlsError> {
+        self.same_process()?;
         Ok(self
             .pending
             .read()
@@ -4722,6 +4755,57 @@ mod poisoned_tests {
             !dir.join("new").exists(),
             "prepare wrote a new certificate before it met the poisoned lock"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod another_process_tests {
+    use super::*;
+
+    /// In another process than the one the announcer was made in, the calls
+    /// that read it give the error the calls that change it give (0.12.0).
+    #[test]
+    fn the_read_calls_refuse_in_another_process_as_the_changing_calls_do() {
+        let dir = std::env::temp_dir().join(format!("nettls-another-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let params = SelfSignedParams::new("localhost", ["localhost"]);
+        let material = TlsMaterial::load(&CertSource::self_signed(params.clone())).unwrap();
+        let mut announcer = Announcer::new(
+            "gateway",
+            &dir,
+            params,
+            Arc::new(RotatingResolver::new(&material).unwrap()),
+            OwnMaterial {
+                previous: None,
+                current: (
+                    material.fingerprint_sha256(),
+                    material.anchor_pkcs8().unwrap(),
+                ),
+            },
+            Schedule::new(vec!["service".to_string()], 0).unwrap(),
+            None,
+        )
+        .unwrap();
+        announcer.pid = std::process::id().wrapping_add(1);
+
+        let changing = announcer.save_pending().unwrap_err();
+        assert!(matches!(changing, TlsError::Io { .. }), "{changing:?}");
+        let expected = changing.to_string();
+        assert!(expected.contains("made in another process"), "{expected}");
+
+        let errors = [
+            announcer.own_trio().map(|_| ()).unwrap_err(),
+            announcer.should_announce(100).map(|_| ()).unwrap_err(),
+            announcer.status(100, 200).map(|_| ()).unwrap_err(),
+            announcer.pending().map(|_| ()).unwrap_err(),
+        ];
+        for err in errors {
+            assert!(matches!(err, TlsError::Io { .. }), "{err:?}");
+            assert_eq!(err.to_string(), expected);
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
