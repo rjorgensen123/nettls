@@ -944,6 +944,24 @@ def announcer_in(path, anchor, peers=("peer",)):
     )
 
 
+def test_the_resolver_gives_the_certificate_it_serves_after_a_swap():
+    # 0.12.0: another kind and another lifetime, so each getter tells the two apart.
+    old = nettls.TlsMaterial.load(
+        nettls.CertSource.self_signed(nettls.SelfSignedParams(key=nettls.KeyKind.EcdsaP256))
+    )
+    params = nettls.SelfSignedParams(key=nettls.KeyKind.MlDsa65)
+    params.valid_days = 30
+    new = nettls.TlsMaterial.load(nettls.CertSource.self_signed(params))
+    resolver = nettls.RotatingResolver(old)
+    resolver.swap(new)
+
+    der = resolver.certificate_der()
+    assert der == new.cert_chain()[0]
+    assert nettls.KeyKind.of_certificate(der) == new.key_kind()
+    assert nettls.announcement.der_from_pem(resolver.certificate_pem()) == der
+    assert resolver.not_after() == new.not_after()
+
+
 def test_peers_can_be_added_and_removed_while_running(tmp_path):
     anchor = anchor_material()
     a = announcer_in(tmp_path, anchor, ["peer", "gone"])

@@ -106,10 +106,11 @@ impl RotatingResolver {
             .map_err(|_| TlsError::poisoned("the RotatingResolver lock"))
     }
 
-    /// The leaf certificate being served right now, in DER *(0.12.0)*: the
-    /// announcer writes it into the previous-key file at a switch, beside the
-    /// key it belongs to. A poisoned lock is [`TlsError::LockPoisoned`].
-    pub(crate) fn certificate_der(&self) -> Result<Vec<u8>, TlsError> {
+    /// The leaf certificate being served right now, in DER *(0.12.0)*: the one
+    /// new handshakes get, also after a [`RotatingResolver::swap`]. Its kind of
+    /// key is [`KeyKind::of_certificate`](crate::KeyKind::of_certificate) on
+    /// this DER. A poisoned lock is [`TlsError::LockPoisoned`].
+    pub fn certificate_der(&self) -> Result<Vec<u8>, TlsError> {
         let current = self
             .current
             .read()
@@ -119,6 +120,26 @@ impl RotatingResolver {
             .end_entity_cert()
             .map(|c| c.as_ref().to_vec())
             .map_err(|_| TlsError::Certificate("the resolver holds no certificate".to_string()))
+    }
+
+    /// The certificate [`RotatingResolver::certificate_der`] gives, as PEM: one
+    /// `CERTIFICATE` block made with [`pem::encode`](crate::pem::encode), in the
+    /// form [`IdentityJson::new`](crate::announcement::IdentityJson::new) takes
+    /// *(0.12.0)*. It fails as `certificate_der` does, and as `pem::encode`
+    /// does.
+    pub fn certificate_pem(&self) -> Result<String, TlsError> {
+        String::from_utf8(crate::pem::encode("CERTIFICATE", &self.certificate_der()?)?)
+            .map_err(|e| TlsError::Pem(e.to_string()))
+    }
+
+    /// The `notAfter` of the certificate [`RotatingResolver::certificate_der`]
+    /// gives, as unix time *(0.12.0)*: the expiry of the certificate being served
+    /// now, not of the material the resolver was started with. It fails as
+    /// `certificate_der` does, and with the reader's own error when the
+    /// certificate cannot be read.
+    pub fn not_after(&self) -> Result<i64, TlsError> {
+        let (_, not_after) = crate::material::validity(&self.certificate_der()?)?;
+        Ok(not_after)
     }
 
     /// `ServerConfig` with this resolver, ALPN `h2, http/1.1` and the default

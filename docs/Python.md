@@ -504,10 +504,11 @@ The free-text rule holds for a peer's name in the report and for an approval's `
 the five letters without case, U+01BB and U+01C0 to U+01C3), an ASCII digit, the space U+0020 or
 printable ASCII punctuation (U+0021 to U+007E); no space first or last.
 
-With an announcer, give `announcer.status(now, expires)` in place of `None`, where `expires` is the
-`not_after` of the running certificate, `material.not_after()`. Its `seconds_until_stop` comes into
-the report as `report.rotation.seconds_until_stop` and decides nothing: the expiry level and
-headline come from `material` and `now` alone *(0.12.0)*. Its `previous_key_missing`,
+With an announcer, give `announcer.status(now, expires)` in place of `None`, where `expires` is
+`resolver.not_after()`, the `not_after` of the certificate being served, not of the material
+loaded at start *(0.12.0)*. Its `seconds_until_stop` comes into the report as
+`report.rotation.seconds_until_stop` and decides nothing: the expiry level and headline come
+from `material` and `now` alone *(0.12.0)*. Its `previous_key_missing`,
 `report.rotation.previous_key_missing` in the report, is `True` while the announcer has no previous
 key and nothing is pending, after a start that found no previous-key file and took the certificate
 in the directory, another than the anchor, as current. The node then cannot rotate: the report is

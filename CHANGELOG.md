@@ -89,6 +89,13 @@ the anchor when the previous-key file was missing.
 the blob without a key. `unlock` answers as before; the answer now comes
 before the key is derived from the password.
 
+### Added — the resolver gives the certificate it serves *(2026-12-16)*
+
+`RotatingResolver` has `certificate_der()`, `certificate_pem()` and
+`not_after()`, in Python too: the certificate being served now, also after a
+rotation, and its expiry for `Announcer::status`. The kind of its key is
+`KeyKind::of_certificate` on the DER.
+
 ## [0.12.0-rc3] — 2026-12-10
 
 *A third pre-release. A certificate can carry an ML-DSA-65 key, and that is the

@@ -6,10 +6,10 @@ use std::sync::Arc;
 use pyo3::prelude::*;
 use pyo3::types::PyModule;
 
-use crate::err;
 use crate::material::TlsMaterial;
 use crate::stream::ServerConfig;
 use crate::transport::TransportPolicy;
+use crate::{Bytes, bytes, err};
 
 /// `nettls::RotatingResolver`. A `server_config` from it follows every swap,
 /// also the ones the `Announcer` it is given to makes.
@@ -38,6 +38,18 @@ impl RotatingResolver {
 
     fn fingerprint_sha256(&self) -> PyResult<String> {
         self.inner.fingerprint_sha256().map_err(err)
+    }
+
+    fn certificate_der(&self) -> PyResult<Bytes> {
+        self.inner.certificate_der().map(bytes).map_err(err)
+    }
+
+    fn certificate_pem(&self) -> PyResult<String> {
+        self.inner.certificate_pem().map_err(err)
+    }
+
+    fn not_after(&self) -> PyResult<i64> {
+        self.inner.not_after().map_err(err)
     }
 
     fn server_config(&self) -> PyResult<ServerConfig> {

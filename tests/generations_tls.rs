@@ -2878,3 +2878,32 @@ fn an_end_that_sees_its_peer_on_ml_dsa_65_follows_it_through_its_ordinary_loop()
     let _ = std::fs::remove_dir_all(&gateway_dir);
     let _ = std::fs::remove_dir_all(&service_dir);
 }
+
+/// After a swap, the resolver gives the certificate it now serves, not the one
+/// it was started with: as DER, as PEM, and its `notAfter` (0.12.0).
+#[test]
+fn the_resolver_gives_the_certificate_it_serves_after_a_swap() {
+    nettls::install_crypto_provider();
+    let old = generation_of(KeyKind::EcdsaP256);
+    // Another kind and another lifetime, so each getter tells the two apart.
+    let new = generation_from(
+        SelfSignedParams::new("localhost", ["localhost"])
+            .key(KeyKind::MlDsa65)
+            .valid_days(30),
+    );
+    let resolver = nettls::RotatingResolver::new(&old.material).unwrap();
+    resolver.swap(&new.material).unwrap();
+
+    let der = resolver.certificate_der().unwrap();
+    assert_eq!(der, new.material.cert_chain()[0].as_ref());
+    assert_eq!(
+        KeyKind::of_certificate(&der).unwrap(),
+        new.material.key_kind().unwrap()
+    );
+    let pem = resolver.certificate_pem().unwrap();
+    assert_eq!(nettls::announcement::der_from_pem(&pem).unwrap(), der);
+    assert_eq!(
+        Some(resolver.not_after().unwrap()),
+        new.material.not_after()
+    );
+}

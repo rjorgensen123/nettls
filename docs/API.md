@@ -694,6 +694,9 @@ impl RotatingResolver {
     pub fn swap(&self, material: &TlsMaterial) -> Result<String, TlsError>;  // → the old fingerprint
     pub fn fingerprint_sha256(&self) -> Result<String, TlsError>;            // what is served NOW
         // a poisoned lock is `LockPoisoned` (0.12.0)
+    pub fn certificate_der(&self) -> Result<Vec<u8>, TlsError>;      // the leaf served NOW, DER (0.12.0)
+    pub fn certificate_pem(&self) -> Result<String, TlsError>;       // the same, one CERTIFICATE block (0.12.0)
+    pub fn not_after(&self) -> Result<i64, TlsError>;                // its notAfter, unix time (0.12.0)
     pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError>;   // default transport policy, ALPN h2+http/1.1
     pub fn server_config_with_alpn(&self, alpn: &[Vec<u8>]) -> Result<Arc<ServerConfig>, TlsError>;
     pub fn server_config_with(&self, alpn: &[Vec<u8>], transport: &TransportPolicy)
@@ -705,6 +708,13 @@ on it. `Clone` shares state. `swap` validates before switching: a rejected pair 
 or `Certificate` or `Pem` for a certificate or a key rustls cannot use *(0.12.0)*) never replaces
 one that works. `swap` changes the certificate for new handshakes only; connections already open
 keep the one they were made with. A poisoned lock is `LockPoisoned`, and nothing is swapped.
+
+`certificate_der`, `certificate_pem` and `not_after` give the certificate served now, also after
+a `swap` *(0.12.0)*: the leaf as DER, the same as one CERTIFICATE block made with `pem::encode`
+(the form `IdentityJson::new` and `TlsMaterial` take), and its `notAfter` as unix time. Its kind of
+key is `KeyKind::of_certificate(&resolver.certificate_der()?)`. Each fails with `LockPoisoned` for
+a poisoned lock; `certificate_pem` also as `pem::encode` does, and `not_after` with the reader's
+own error when the certificate cannot be read.
 
 ---
 
@@ -1102,9 +1112,10 @@ impl IdentityJson {
 }
 ```
 
-Read `fingerprint`/`cert_pem` **from what is actually served** (the resolver), never from a
-cached startup value. `new` fails with `TlsError::Encode` when the announcement's signatures cannot
-be encoded as hex *(0.12.0)*, and with `Params` for a `cert_pem` over `MAX_CERT_PEM_LEN`
+Read `fingerprint`/`cert_pem` **from what is actually served** (the resolver's
+`fingerprint_sha256()` and `certificate_pem()` *(0.12.0)*), never from a cached startup value.
+`new` fails with `TlsError::Encode` when the announcement's signatures cannot be encoded as hex
+*(0.12.0)*, and with `Params` for a `cert_pem` over `MAX_CERT_PEM_LEN`
 *(0.12.0)*. A `cert_pem` that is not exactly one CERTIFICATE block, by the rule of `der_from_pem`,
 is `Pem`, as `Announcement::new` refuses it; `new` does not read the block as an X.509
 certificate *(0.12.0)*. It also fails with `Params`, before anything is stored, for a
@@ -2625,7 +2636,7 @@ How the Rust forms read in Python:
 | `krypto::Alg` | `nettls_py.Alg`: `Aegis256`, `XChaCha20Poly1305`, `Aes256Gcm` |
 | `krypto::hpke::Kem` | `nettls_py.Kem`: `XWing`, `X25519` *(0.12.0)* |
 | A closure (`roll_if_ready_gated`, an approval's key lookup) | A function. An exception it raises fails the call closed, and is raised afterwards. The gate must return a `bool` (PyO3 also takes NumPy's), and a key lookup `None` or what a `Vec<u8>` argument takes; anything else fails the call closed the same way, with the `TypeError` (or `OverflowError`) the conversion gives: nothing is switched, and the key counts as unknown |
-| A value taken by value (`OwnMaterial` into `Announcer::new`) | The `OwnMaterial` is taken; using it afterwards is a `ValueError`. It is taken before `Announcer::new` runs, so a constructor that then fails leaves it used up. A password the binding refuses (over `krypto::password::MAX_PASSWORD_BYTES`, `ParamsError`; memory that cannot be locked for it, `LockedMemoryError`) and a `Schedule` whose lock is poisoned are refused before the `OwnMaterial` is taken, so it stays usable *(0.12.0)*. A `Schedule` given to `Announcer.new` and `Generations` given to `Trust.from_state` are copied and stay usable. The `RotatingResolver` given to `Announcer.new` is shared, not copied, as the `Arc` is in Rust: the certificate the announcer restores or switches to is what that object, its `fingerprint_sha256()` and every server config made from it give. Every other object a call takes by value is copied in |
+| A value taken by value (`OwnMaterial` into `Announcer::new`) | The `OwnMaterial` is taken; using it afterwards is a `ValueError`. It is taken before `Announcer::new` runs, so a constructor that then fails leaves it used up. A password the binding refuses (over `krypto::password::MAX_PASSWORD_BYTES`, `ParamsError`; memory that cannot be locked for it, `LockedMemoryError`) and a `Schedule` whose lock is poisoned are refused before the `OwnMaterial` is taken, so it stays usable *(0.12.0)*. A `Schedule` given to `Announcer.new` and `Generations` given to `Trust.from_state` are copied and stay usable. The `RotatingResolver` given to `Announcer.new` is shared, not copied, as the `Arc` is in Rust: the certificate the announcer restores or switches to is what that object, its `fingerprint_sha256()`, `certificate_der()`, `certificate_pem()` and `not_after()` *(0.12.0)* and every server config made from it give. Every other object a call takes by value is copied in |
 | `serde_json` on the JSON types and the status report | `x.dumps()`, and `X.loads(s)` where Rust can read it back. What serde refuses in `loads`, the fingerprint check of `IdentityJson` included, is `ValueError("invalid JSON: …")`. A text over 1 MiB is a `ValueError` too, refused before it is parsed *(0.12.0)* |
 | `Debug` | `repr()`: the Rust `Debug` text, keys `[REDACTED]` as in Rust (`TlsMaterial`, `CertSource`, `RecipientKey`). `ClientConfig`, `ServerConfig` and `Stream` give a short name of their own, a plain enum `Class.Variant`. `OwnMaterial`, `Announcer`, `TlsConnection`, `Context` and the enums with data (`ChainState`, `ModeCheck`, `Deviation`, `Recognition`) have Python's default |
 | `PartialEq` | `==` by value for `Announcement`, `Receipt`, `Handled`, `Approval`, `KeyChange` *(0.12.0)*, `Recognition`, `Generation`, `Generations`, `TransportPolicy` (whether it was made by `browsers` counts *(0.12.0)*), `Status`, `ChainState`, `ModeCheck`, `Deviation`, `FallToMode1` and `OwnTrio`, which are therefore not hashable. Other classes, the plain enums aside, compare by identity |
