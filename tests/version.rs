@@ -32,15 +32,15 @@ fn version_constant_mirrors_cargo_toml() {
     assert_eq!(nettls::VERSION, env!("CARGO_PKG_VERSION"));
 }
 
-/// The `version` in the `[package]` table of a Cargo manifest.
-fn package_version(manifest: &str) -> Option<&str> {
+/// The quoted value of `wanted` in the `[package]` table of a Cargo manifest.
+fn package_value<'a>(manifest: &'a str, wanted: &str) -> Option<&'a str> {
     let mut in_package = false;
     for line in manifest.lines().map(str::trim) {
         if line.starts_with('[') {
             in_package = line == "[package]";
         } else if in_package
             && let Some((key, value)) = line.split_once('=')
-            && key.trim() == "version"
+            && key.trim() == wanted
         {
             return value.trim().strip_prefix('"')?.strip_suffix('"');
         }
@@ -73,7 +73,7 @@ fn the_binding_has_the_crates_version() {
     let manifest =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/nettls-py/Cargo.toml"))
             .expect("nettls-py/Cargo.toml must exist");
-    let binding = package_version(&manifest)
+    let binding = package_value(&manifest, "version")
         .expect("nettls-py/Cargo.toml must have a quoted version in [package]");
     assert_eq!(
         binding,
@@ -81,5 +81,26 @@ fn the_binding_has_the_crates_version() {
         "nettls-py/Cargo.toml has version {binding}, Cargo.toml has {} — the Python \
          package would carry another version than the crate",
         env!("CARGO_PKG_VERSION")
+    );
+}
+
+/// `nettls-py/Cargo.toml` writes `rust-version` a second time, so the binding
+/// must need the same Rust as the crate.
+#[test]
+fn the_binding_has_the_crates_rust_version() {
+    if skip_without_binding() {
+        return;
+    }
+    let manifest =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/nettls-py/Cargo.toml"))
+            .expect("nettls-py/Cargo.toml must exist");
+    let binding = package_value(&manifest, "rust-version")
+        .expect("nettls-py/Cargo.toml must have a quoted rust-version in [package]");
+    assert_eq!(
+        binding,
+        env!("CARGO_PKG_RUST_VERSION"),
+        "nettls-py/Cargo.toml has rust-version {binding}, Cargo.toml has {} — the binding \
+         would need another Rust than the crate",
+        env!("CARGO_PKG_RUST_VERSION")
     );
 }

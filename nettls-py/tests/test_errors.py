@@ -166,5 +166,6 @@ def test_outgoing_hex_is_rejected(value):
 
 
 def test_outgoing_approval_rejects_invalid_key_id():
-    with pytest.raises(nettls.TlsError):
-        approval.Approval.new("gateway", VALID_FP, "operator", 1, LF, bytes(32))
+    # A 64-byte key, which the signing takes, so only the key_id check refuses.
+    with pytest.raises(nettls.TlsError, match="key_id"):
+        approval.Approval.new("gateway", VALID_FP, "operator", 1, LF, bytes(64))

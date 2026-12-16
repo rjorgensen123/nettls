@@ -12,10 +12,8 @@ separately at three consecutive versions, and the crate was cross-checked agains
 Those passes found real things. One was a defect and is fixed: a state file was
 written with a plain `fs::write` — not replaced atomically, and without restrictive
 permissions — so a crash mid-write could leave corrupt material behind. Others were examined and
-deliberately left as they are, with the reasoning written down: fingerprint
-comparisons that run in variable time because the values compared are public and
-travel in cleartext during the handshake anyway, and a fingerprint parser that
-tolerates separators a human would paste in.
+deliberately left as they are, with the reasoning written down, such as a fingerprint
+parser that tolerates separators a human would paste in.
 
 That is not a claim that nothing is left. A review that finds things is evidence that
 reviews find things, not that the next one will come up empty. Real findings are

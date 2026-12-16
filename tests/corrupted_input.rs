@@ -21,7 +21,8 @@ use nettls::announcer::{Announcer, Mode, OwnMaterial, PENDING_FILE, Schedule};
 use nettls::approval::{Approval, ApprovalJson};
 use nettls::envelope::{self, RecipientKey};
 use nettls::generations::Generation;
-use nettls::signature::from_hex;
+use nettls::keychange::{KeyChange, KeyChangeJson, KeyOwner};
+use nettls::signature::{SignatureKind, from_hex};
 use nettls::{CertSource, RotatingResolver, SelfSignedParams, TlsMaterial, lockbox, pem};
 
 /// The seed the generator starts from in every call of [`feed`].
@@ -200,6 +201,29 @@ fn a_corrupted_approval_never_panics() {
         json::<ApprovalJson>(t)
             .and_then(|j| Approval::from_json(&j).ok())
             .is_some_and(|a| a.verify("gateway", &keys).is_ok())
+    }));
+}
+
+#[test]
+fn a_corrupted_key_change_never_panics() {
+    let b = baseline();
+    let pk = from_hex(field(&b, "public_key")).unwrap();
+    let signing_key = SecretBuf::from_vec(from_hex(field(&b, "signing_key")).unwrap()).unwrap();
+    let new_signing_key = SecretBuf::from_vec(vec![7u8; 64]).unwrap();
+    let change = KeyChange::new(
+        KeyOwner::Component,
+        "service",
+        1_700_000_000,
+        &signing_key,
+        SignatureKind::MlDsa65Ed25519,
+        &new_signing_key,
+    )
+    .unwrap();
+    let text = serde_json::to_vec(&change.to_json().unwrap()).unwrap();
+    no_panics(feed_all("key change", &text, ITERATIONS, |t| {
+        json::<KeyChangeJson>(t)
+            .and_then(|j| KeyChange::from_json(&j).ok())
+            .is_some_and(|k| k.verify(KeyOwner::Component, "service", &pk).is_ok())
     }));
 }
 

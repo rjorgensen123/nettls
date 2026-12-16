@@ -63,6 +63,14 @@ classified as the rustls error. It was `Other`.
 When the next load finishes a save that stopped between its two renames, the
 key file is synced after it gets its mode and before it is renamed.
 
+### Changed — four guard tests and two documents *(2026-12-16)*
+
+The `key_id` test of an approval and the guard that keeps file-system calls
+in `files` now fail when what they guard is taken out; corrupted `KeyChange`
+input and an equal `rust-version` in the two manifests are tested.
+`SECURITY.md` no longer says fingerprints are compared in variable time, and
+`DEVELOPMENT.md` names what `transport` holds. No code is changed.
+
 ## [0.12.0-rc3] — 2026-12-10
 
 *A third pre-release. A certificate can carry an ML-DSA-65 key, and that is the

@@ -1686,15 +1686,36 @@ mod tests {
         "pem_file_iter",
     ];
 
-    /// Whether `code` imports `fs` in a group, as in `use std::{fs, io}`.
+    /// Whether `code` imports `fs` in a group of a `use`, whatever the root
+    /// and the nesting, as in `use std::{fs, io}` or
+    /// `use std::{collections::{BTreeMap}, fs as f}`.
     fn imports_fs_in_a_group(code: &str) -> bool {
-        code.match_indices("std::{").any(|(at, open)| {
-            let group = &code[at + open.len()..];
-            let group = &group[..group.find('}').unwrap_or(group.len())];
-            group
-                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-                .any(|word| word == "fs")
+        let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+        code.match_indices("use").any(|(at, word)| {
+            let after = &code[at + word.len()..];
+            if code[..at].chars().next_back().is_some_and(ident) || after.starts_with(ident) {
+                return false;
+            }
+            let item = &after[..after.find(';').unwrap_or(after.len())];
+            item.find('{').is_some_and(|open| {
+                item[open..]
+                    .split(|ch: char| !ident(ch))
+                    .any(|name| name == "fs")
+            })
         })
+    }
+
+    #[test]
+    fn a_group_import_of_fs_is_seen_whatever_the_root_and_the_nesting() {
+        for code in [
+            "use std::{collections::{BTreeMap}, fs as f};",
+            "use tokio::{fs, io};",
+            "use std::os::unix::{fs, io};",
+            "use std::{\n    collections::{BTreeMap},\n    fs,\n};",
+        ] {
+            assert!(imports_fs_in_a_group(code), "{code}");
+        }
+        assert!(!imports_fs_in_a_group("use std::{ffs_like, io};"));
     }
 
     /// `code` with every call through this module, `files::name`, taken out.
