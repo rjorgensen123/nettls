@@ -454,6 +454,9 @@ pub(crate) fn verify_kind(
 ///
 /// The bytes must be exactly one certificate, nothing after it, and the key's
 /// parameters must name the curve P-256 (OID 1.2.840.10045.3.1.7) *(0.12.0)*.
+/// The key's BIT STRING must have no unused bits, as RFC 5480 writes it: one
+/// that has some is [`TlsError::ProofInvalid`], refused before the length of
+/// the point is looked at, as [`mldsa65_public_key`] does *(0.12.0)*.
 /// The point must lie on that curve: one that does not is
 /// [`TlsError::ProofInvalid`] *(0.12.0)*.
 /// More than 1 MiB of DER is [`TlsError::Params`], refused before it is parsed
@@ -490,6 +493,7 @@ pub fn p256_public_key(cert_der: &[u8]) -> Result<Vec<u8>, TlsError> {
         )));
     }
 
+    refuse_unused_bits(&spki.subject_public_key, "P-256", "RFC 5480")?;
     let point = spki.subject_public_key.data.as_ref();
     if point.len() != 65 || point[0] != 0x04 {
         return Err(TlsError::ProofInvalid(format!(
@@ -501,6 +505,25 @@ pub fn p256_public_key(cert_der: &[u8]) -> Result<Vec<u8>, TlsError> {
     }
     check_on_p256_curve(point)?;
     Ok(point.to_vec())
+}
+
+/// Refuses a certificate key whose BIT STRING has unused bits, with
+/// [`TlsError::ProofInvalid`] *(0.12.0)*. `kind` names the key and `rfc` the
+/// RFC that writes it with none: RFC 5480 for P-256, RFC 9881 for ML-DSA-65.
+/// Both [`p256_public_key`] and [`mldsa65_public_key`] check this before they
+/// look at the key's length.
+fn refuse_unused_bits(
+    key: &x509_parser::asn1_rs::BitString<'_>,
+    kind: &str,
+    rfc: &str,
+) -> Result<(), TlsError> {
+    if key.unused_bits != 0 {
+        return Err(TlsError::ProofInvalid(format!(
+            "the certificate's {kind} key has {} unused bits, where {rfc} has none",
+            key.unused_bits
+        )));
+    }
+    Ok(())
 }
 
 /// A well-formed ECDSA signature (r = 1, s = 1, ASN.1 DER) that
@@ -602,12 +625,7 @@ pub fn mldsa65_public_key(cert_der: &[u8]) -> Result<Vec<u8>, TlsError> {
         ));
     }
     let key = &spki.subject_public_key;
-    if key.unused_bits != 0 {
-        return Err(TlsError::ProofInvalid(format!(
-            "the certificate's ML-DSA-65 key has {} unused bits, where RFC 9881 has none",
-            key.unused_bits
-        )));
-    }
+    refuse_unused_bits(key, "ML-DSA-65", "RFC 9881")?;
     let expected = krypto::sign::MLDSA65_PUBLIC_LEN;
     if key.data.len() != expected {
         return Err(TlsError::ProofInvalid(format!(
@@ -839,6 +857,31 @@ mod tests {
             format!("{err}").contains("is not a point on the curve P-256"),
             "{err}"
         );
+    }
+
+    /// A P-256 key whose BIT STRING has an unused bit is refused before its
+    /// point is looked at, as an ML-DSA-65 key is (0.12.0).
+    #[test]
+    fn p256_key_with_an_unused_bit_is_refused() {
+        let (der, _) = cert_and_pkcs8();
+        let point = p256_public_key(&der).unwrap();
+        let at = der
+            .windows(point.len())
+            .position(|w| w == point.as_slice())
+            .expect("the point in the certificate");
+        // One unused bit, the point's last bit cleared as DER wants it.
+        let mut unused = der.clone();
+        assert_eq!(unused[at - 1], 0x00);
+        unused[at - 1] = 0x01;
+        unused[at + point.len() - 1] &= 0xfe;
+        let err = p256_public_key(&unused).unwrap_err();
+        assert!(matches!(err, TlsError::ProofInvalid(_)), "{err:?}");
+        assert!(
+            format!("{err}")
+                .contains("the certificate's P-256 key has 1 unused bits, where RFC 5480 has none"),
+            "{err}"
+        );
+        assert_eq!(KeyKind::of_certificate(&unused).unwrap(), None);
     }
 
     #[test]

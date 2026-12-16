@@ -871,7 +871,7 @@ pub(crate) fn read_temp(
 
 /// Puts the temp file `tmp`, which [`temp_file`] found as `seen`, in place as
 /// `target`: it is given `mode` through the file that was opened and checked,
-/// renamed, and the directory is synced.
+/// synced, renamed, and the directory is synced.
 pub(crate) fn place_temp(
     tmp: &Path,
     seen: &fs::Metadata,
@@ -882,6 +882,7 @@ pub(crate) fn place_temp(
     let f = fs::File::open(tmp).map_err(|e| TlsError::io(tmp, e))?;
     same_file(&f, seen, tmp, NOT_PLACED)?;
     set_mode(&f, tmp, mode)?;
+    f.sync_all().map_err(|e| TlsError::io(tmp, e))?;
     drop(f);
     fs::rename(tmp, target).map_err(|e| TlsError::Io {
         path: Some(target.to_path_buf()),

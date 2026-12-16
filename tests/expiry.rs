@@ -153,6 +153,16 @@ fn classify_reads_a_rustls_error_and_calls_the_rest_other() {
 }
 
 #[test]
+fn classify_finds_a_rustls_error_in_two_io_errors() {
+    // 0.12.0: each `io::Error` is followed through `get_ref()`.
+    use nettls::rustls::{CertificateError, Error};
+    let rustls = || Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure);
+    let e = std::io::Error::other(std::io::Error::other(rustls()));
+    assert_eq!(classify(&e), classify(&rustls()));
+    assert_eq!(classify(&e), Rejection::Untrusted);
+}
+
+#[test]
 fn classify_names_a_handshake_with_nothing_in_common() {
     use nettls::rustls::{AlertDescription as A, Error, PeerIncompatible as P};
     let cases = [

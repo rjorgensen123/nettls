@@ -215,8 +215,8 @@ such a certificate.
 `Some(MlDsa65)` for an `id-ml-dsa-65` key as RFC 9881 writes it: no parameters in its
 AlgorithmIdentifier, no unused bits in the key's BIT STRING, and a key of 1952 bytes. It gives
 `None` for any other key: RSA, Ed25519, EC on another curve, ML-DSA of another level, an
-`id-ml-dsa-65` key that breaks one of those three rules, and an EC key on P-256 whose point
-`p256_public_key` refuses. Bytes that are not exactly one
+`id-ml-dsa-65` key that breaks one of those three rules, and an EC key on P-256 whose unused bits
+or point `p256_public_key` refuses. Bytes that are not exactly one
 certificate are `Certificate`, and more than 1 MiB is `Params`, refused before it is parsed.
 
 **An ML-DSA-65 certificate is served in TLS 1.3 only, and only to a peer that offers ML-DSA-65**
@@ -496,7 +496,9 @@ certificate is refused as untrusted whatever its dates. The short forms always c
 `Expiry::Ignore` in the `_with` forms turns the date check off, as an explicit choice. The same
 holds for `Trust`. `classify` takes the error a connection returned — a `rustls::Error`, the
 `io::Error` tokio-rustls gives, or any error with one in its `source()` chain — and says whether it
-was untrusted, expired or not yet valid, with the dates in Unix seconds. The server side does not
+was untrusted, expired or not yet valid, with the dates in Unix seconds. It follows an `io::Error`
+to the error it wraps through `get_ref()`, at every layer, so a `rustls::Error` in an `io::Error`
+in another `io::Error` is found *(0.12.0)*. The server side does not
 check its own dates: it serves what it has, and the status report warns. The `Announcer`'s switch
 does check the certificate it is about to install, against the system clock, and refuses one that
 is not valid yet or has expired; the status report is `Alert` for a certificate that is not valid
@@ -2113,9 +2115,11 @@ pub fn verify_mldsa65(cert_der: &[u8], message: &[u8], signature: &[u8]) -> Resu
 name the curve P-256 (OID 1.2.840.10045.3.1.7) *(0.12.0)*; a key whose parameters name another
 curve, or none, is `ProofInvalid` *(0.12.0)*. It needs an EC key (id-ecPublicKey)
 with an uncompressed point of 65 bytes: another key kind is `ProofInvalid`, and bytes that are not
-exactly one certificate are `Certificate`. A point of that form that does not lie on the curve
-P-256 is `ProofInvalid` *(0.12.0)*. More than 1 MiB of DER is `Params`, refused before it
-is parsed *(0.12.0)*. `verify_p256` reads the key the same way.
+exactly one certificate are `Certificate`. A key whose BIT STRING has unused bits, which RFC 5480
+leaves out, is `ProofInvalid`, refused before the length of the point is looked at, as
+`mldsa65_public_key` refuses one under RFC 9881 *(0.12.0)*. A point of that form that does not lie
+on the curve P-256 is `ProofInvalid` *(0.12.0)*. More than 1 MiB of DER is `Params`, refused
+before it is parsed *(0.12.0)*. `verify_p256` reads the key the same way.
 
 `from_hex` refuses with `Proof`, also a value the program gives: an empty text, a text
 `krypto::hex::decode` refuses (an odd length, a character outside `[0-9a-f]`, more than twice

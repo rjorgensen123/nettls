@@ -144,7 +144,7 @@ impl KeyKind {
             ID_EC_PUBLIC_KEY => match crate::signature::p256_public_key(cert_der) {
                 Ok(_) => Ok(Some(KeyKind::EcdsaP256)),
                 // The certificate was read above, so a refusal is about the
-                // key: another curve, or not a P-256 point.
+                // key: another curve, unused bits, or not a P-256 point.
                 Err(TlsError::ProofInvalid(_)) => Ok(None),
                 Err(e) => Err(e),
             },
@@ -984,7 +984,8 @@ pub(crate) fn load_own_pair(dir: &Path) -> Result<Option<TlsMaterial>, TlsError>
 /// - Only a temp key: the save stopped between the two renames, so the new
 ///   certificate is in place and its key is not. If the temp key belongs to the
 ///   certificate in place, by the check every load of a pair makes, it is
-///   given mode 0600 and renamed into place, and the directory is synced. If it
+///   given mode 0600, synced and renamed into place, and the directory is
+///   synced. If it
 ///   does not, or no certificate is in place, the save cannot explain it: it is
 ///   an error that names it, and it is left untouched, since it may be the only
 ///   copy of a key.
@@ -1189,25 +1190,25 @@ pub(crate) fn read_certificate(
 }
 
 /// `notBefore` and `notAfter` of a certificate, as Unix seconds — what the
-/// client verifiers check the peer's certificate against *(0.11.0)*.
+/// client verifiers check the peer's certificate against *(0.11.0)*. The
+/// certificate is read with [`read_certificate`] *(0.12.0)*.
 pub(crate) fn validity(der: &[u8]) -> Result<(i64, i64), TlsError> {
-    let (_rest, cert) = x509_parser::certificate::X509Certificate::from_der(der)
-        .map_err(|e| TlsError::Certificate(e.to_string()))?;
+    let cert = read_certificate(der)?;
     Ok((
         cert.validity().not_before.timestamp(),
         cert.validity().not_after.timestamp(),
     ))
 }
 
-/// Extracts the validity window, SAN list and subject from the leaf DER.
+/// Extracts the validity window, SAN list and subject from the leaf DER, read
+/// with [`read_certificate`] *(0.12.0)*.
 ///
 /// A SAN extension that cannot be read, and a control character in the
 /// subject or in a SAN, are errors: both end up in logs and on screens. Only
 /// control characters are refused here, not the stricter rules for names
 /// nettls generates itself, so certificates made by others keep loading.
 fn inspect(leaf: &CertificateDer<'_>) -> Result<(i64, i64, Vec<String>, String), TlsError> {
-    let (_rest, cert) = x509_parser::certificate::X509Certificate::from_der(leaf.as_ref())
-        .map_err(|e| TlsError::Certificate(e.to_string()))?;
+    let cert = read_certificate(leaf.as_ref())?;
 
     let not_before = cert.validity().not_before.timestamp();
     let not_after = cert.validity().not_after.timestamp();
@@ -1908,6 +1909,22 @@ mod tests {
         let at = find(&other_length, &spki_44).unwrap();
         other_length[at + 12] = 0x12;
         assert_eq!(KeyKind::of_certificate(&other_length).unwrap(), None);
+    }
+
+    #[test]
+    fn validity_refuses_a_byte_after_the_certificate() {
+        // 0.12.0: the certificate is read through `read_certificate`.
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let p = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        let mut der = p.self_signed(&key).unwrap().der().to_vec();
+        assert!(validity(&der).is_ok());
+        der.push(0);
+        let err = validity(&der).unwrap_err();
+        assert!(matches!(err, TlsError::Certificate(_)), "{err:?}");
+        assert!(
+            format!("{err}").contains("there is data after the certificate (1 of"),
+            "{err}"
+        );
     }
 
     #[test]

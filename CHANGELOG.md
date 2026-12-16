@@ -41,6 +41,28 @@ was `None`.
 Where the announcer draws a random delay, an answer from krypto that is not
 8 bytes is `TlsError::Random`. It was a panic that no input could reach.
 
+### ⚠ Fixed — a P-256 certificate key with unused bits is refused *(2026-12-16)*
+
+`p256_public_key` answers `ProofInvalid` for a key whose BIT STRING has unused
+bits, by the same check as `mldsa65_public_key`, and `KeyKind::of_certificate`
+gives `None` for it. Such a key was accepted when its point was on the curve.
+
+### Fixed — a certificate's dates and facts are read by the common reader *(2026-12-16)*
+
+The date check of the pinning verifiers and the facts `TlsMaterial` takes
+from its certificate go through the reader every other certificate does: one
+over 1 MiB, or with bytes after it, is refused there too.
+
+### Fixed — `classify` finds a rustls error in several `io::Error`s *(2026-12-16)*
+
+A `rustls::Error` wrapped in an `io::Error` inside another `io::Error` is
+classified as the rustls error. It was `Other`.
+
+### Fixed — a key put in place after an interrupted save is synced *(2026-12-16)*
+
+When the next load finishes a save that stopped between its two renames, the
+key file is synced after it gets its mode and before it is renamed.
+
 ## [0.12.0-rc3] — 2026-12-10
 
 *A third pre-release. A certificate can carry an ML-DSA-65 key, and that is the

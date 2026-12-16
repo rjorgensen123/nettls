@@ -421,7 +421,10 @@ impl std::fmt::Display for Rejection {
 ///
 /// Give it the error the connection returned: a `rustls::Error`, the
 /// `io::Error` tokio-rustls returns, or any error with one of them in its
-/// `source()` chain. "Untrusted" and "expired" are different situations — the
+/// `source()` chain. An `io::Error` does not list the error it wraps in
+/// `source()`, so `classify` follows it through `get_ref()`, at every layer: a
+/// `rustls::Error` in an `io::Error` in another `io::Error` is found *(0.12.0)*.
+/// "Untrusted" and "expired" are different situations — the
 /// first may be an attack, the second is a certificate someone forgot to
 /// renew — and this is how a consumer tells them apart. A client learns of a
 /// missing group or suite only from the peer's alert. A nettls (rustls) server
@@ -435,15 +438,14 @@ pub fn classify(err: &(dyn std::error::Error + 'static)) -> Rejection {
         if let Some(r) = e.downcast_ref::<Error>() {
             return from_rustls(r);
         }
-        // `io::Error` does not list the error it wraps in `source()`.
-        if let Some(r) = e
-            .downcast_ref::<std::io::Error>()
-            .and_then(|io| io.get_ref())
-            .and_then(|inner| inner.downcast_ref::<Error>())
-        {
-            return from_rustls(r);
-        }
-        cur = e.source();
+        // `io::Error` does not list the error it wraps in `source()`, so the
+        // error it wraps is followed through `get_ref()`, at every layer.
+        cur = match e.downcast_ref::<std::io::Error>() {
+            Some(io) => io
+                .get_ref()
+                .map(|inner| inner as &(dyn std::error::Error + 'static)),
+            None => e.source(),
+        };
     }
     Rejection::Other
 }
