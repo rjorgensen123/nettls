@@ -100,10 +100,10 @@ met; a failure that is known but cannot be handled is written down as that.
 | A temporary file is left from an interrupted write | Settled at the next start, or at the next save |
 | A save of files that belong together was interrupted | Completed or cleaned up at the next start, by the stated rule |
 | A file that should be there is missing or was removed | Reported as missing, with the path; where absence is a valid state it is that state, not an error |
-| The directory is missing | Created where nettls is asked to set a directory up. Where a file is to be written into a directory nettls already uses, the directory is reported as missing and nothing is created. Where something is to be read it is the same as the files being absent |
+| The directory is missing | Created where nettls is asked to set a directory up. Where a file is to be written into a directory nettls already uses, one that was there at start, that a later call found there, or that nettls set up, the directory is reported as missing and nothing is created. Where something is to be read it is the same as the files being absent |
 | The content is cut short, damaged or not what the file should hold | Found by the check that belongs to the content, and reported with the path |
 | The content was changed by someone else | Found where nettls has something to hold it against: a locked file is authenticated, a key must belong to its certificate, and files that belong together must agree. Reported with the path; never repaired by guessing |
-| A removal fails | Reported with the path and what is still there |
+| A removal fails | Reported with the path and what is still there. Where a start removes what nettls wrote in a `new/` no promise names, the start goes on, every removal is still tried, and each failure is listed with what was removed |
 
 Known, and not handled:
 

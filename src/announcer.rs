@@ -124,7 +124,11 @@ fn random_below(bound: u64) -> Result<u64, TlsError> {
     let limit = u64::MAX - (u64::MAX % bound);
     for _ in 0..64 {
         let b = krypto::random_bytes(8).map_err(|e| TlsError::Random(e.to_string()))?;
-        let x = u64::from_le_bytes(b.try_into().expect("random_bytes(8) is 8 bytes"));
+        let got = b.len();
+        let b: [u8; 8] = b.try_into().map_err(|_| {
+            TlsError::Random(format!("the generator gave {got} bytes where 8 were asked"))
+        })?;
+        let x = u64::from_le_bytes(b);
         if x < limit {
             return Ok(x % bound);
         }
@@ -2571,9 +2575,9 @@ pub struct Announcer {
     /// `dir`, another certificate than the anchor, as current *(0.12.0)*.
     /// Read through [`Announcer::previous_key_missing`].
     adopted_without_previous: bool,
-    /// Whether the announcer's directory has been there for it: at start, or
-    /// since its first save made it *(0.12.0)*. Only that first save creates
-    /// the directory.
+    /// Whether the announcer's directory has been there for it: at start,
+    /// when a later call found it and took the hold, or since its first save
+    /// made it *(0.12.0)*. Only that first save creates the directory.
     dir_set_up: AtomicBool,
     /// Held for the whole of every call that reads and then changes the
     /// announcer's state, in memory or on disk, so that such calls run one at
@@ -2779,9 +2783,10 @@ impl Announcer {
     /// cleanup stopped after it. It runs only once the material is restored
     /// and found consistent and the promise is handled, so a start that fails,
     /// such as one that finds a stopped switch without its promise, leaves
-    /// `new/` as it is. What was done is listed by [`Announcer::repaired`]; a
-    /// `new/` that cannot be removed does not stop the start, and is listed
-    /// too, saying why.
+    /// `new/` as it is. What was done is listed by [`Announcer::repaired`]. A
+    /// removal that fails stops neither the start nor the removals after it:
+    /// every file and directory is tried, each failure is listed, saying why,
+    /// and what was removed is listed too.
     fn remove_unpromised_new(&mut self) -> Result<(), TlsError> {
         if self
             .pending
@@ -2796,9 +2801,10 @@ impl Announcer {
             return Ok(());
         }
         // Only what nettls itself puts in `new/` is removed; a removal that
-        // fails does not stop the start, and is said.
+        // fails does not stop the start or the removals after it, and is said.
         const STILL_THERE: &str = "no promise names it, so the start goes on";
         let mut removed = Vec::new();
+        let mut failed = false;
         for name in [
             crate::material::CERT_FILE,
             crate::material::KEY_FILE,
@@ -2812,8 +2818,8 @@ impl Announcer {
                 Ok(true) => removed.push(path.display().to_string()),
                 Ok(false) => {}
                 Err(e) => {
+                    failed = true;
                     self.repaired.push(e.to_string());
-                    return Ok(());
                 }
             }
         }
@@ -2822,8 +2828,8 @@ impl Announcer {
             Ok(true) => removed.push(staging.display().to_string()),
             Ok(false) => {}
             Err(e) => {
+                failed = true;
                 self.repaired.push(e.to_string());
-                return Ok(());
             }
         }
         match files::remove_dir_if_empty(&new_dir, STILL_THERE) {
@@ -2832,8 +2838,16 @@ impl Announcer {
                  already done, and the next prepare would replace it",
                 new_dir.display()
             )),
+            // What could not be removed is listed above, saying why.
+            Ok(false) if removed.is_empty() && failed => {}
             Ok(false) if removed.is_empty() => self.repaired.push(format!(
                 "left {}, which no promise names, since nettls did not write what is in it",
+                new_dir.display()
+            )),
+            Ok(false) if failed => self.repaired.push(format!(
+                "removed {} from {}, which no promise names: it was never announced, or its \
+                 switch is already done",
+                removed.join(" and "),
                 new_dir.display()
             )),
             Ok(false) => self.repaired.push(format!(
@@ -2877,7 +2891,8 @@ impl Announcer {
     /// announcer was made in, such as a forked copy, which shares the hold.
     /// And it makes sure this announcer holds `dir` before anything in it is
     /// written or removed: when `dir` is there and nothing is held yet, the
-    /// hold is taken now. Another announcer that holds `dir` is
+    /// hold is taken now, and `dir` counts as set up from then on. Another
+    /// announcer that holds `dir` is
     /// [`TlsError::Io`] naming it, and nothing has been changed. A poisoned
     /// lock is [`TlsError::LockPoisoned`].
     fn one_at_a_time(&self) -> Result<std::sync::MutexGuard<'_, ()>, TlsError> {
@@ -2898,6 +2913,7 @@ impl Announcer {
             .map_err(|_| TlsError::poisoned("the operation lock"))?;
         if files::dir_is_there(&self.dir)? {
             self.hold_dir()?;
+            self.dir_set_up.store(true, Ordering::SeqCst);
         }
         Ok(one)
     }
@@ -2997,9 +3013,9 @@ impl Announcer {
     /// it is not there, and `new/` in it. When the announcer does not hold
     /// `dir` yet, it takes the hold here, before anything is written; a `dir`
     /// another announcer holds is [`TlsError::Io`] naming it, and nothing is
-    /// written *(0.12.0)*. A `dir` that was there at start, or
-    /// was made by that first save, and is gone now is [`TlsError::Io`]
-    /// naming it, and nothing is created *(0.12.0)*.
+    /// written *(0.12.0)*. A `dir` that was there at start, that a later call
+    /// found there, or that was made by that first save, and is gone now is
+    /// [`TlsError::Io`] naming it, and nothing is created *(0.12.0)*.
     pub fn prepare(&self, now: i64) -> Result<Announcement, TlsError> {
         let _one = self.one_at_a_time()?;
         // A poisoned lock is an error here, before anything is written
@@ -3660,6 +3676,9 @@ pub struct ClockDrift {
     last: Option<i64>,
     /// The largest absolute deviation we have seen. For status.
     max: i64,
+    /// The jump of the last observation from the deviation before it, 0 at
+    /// the first *(0.12.0)*. For the message.
+    jump: i64,
 }
 
 impl ClockDrift {
@@ -3686,6 +3705,7 @@ impl ClockDrift {
             .unwrap_or(0);
         self.last = Some(deviation);
         self.max = self.max.max(size);
+        self.jump = jump;
 
         if size > DRIFT_WARNING_S || jump > DRIFT_JUMP_S {
             Drift::Warning
@@ -3720,6 +3740,14 @@ impl ClockDrift {
     /// `i64::MAX` and "seconds or less" after `i64::MIN`, which is true whether
     /// the value is exact or not.
     ///
+    /// When the last observation gave [`Drift::Warning`] for its jump alone,
+    /// the size of the deviation at most [`DRIFT_WARNING_S`] and the jump over
+    /// [`DRIFT_JUMP_S`], the message says the jump *(0.12.0)*: "clock jump
+    /// against {peer}: the deviation moved {jump} seconds since the previous
+    /// observation and is now {s} seconds.", then the same last sentences,
+    /// with " or more" after the jump when it is `i64::MAX`. A deviation over
+    /// [`DRIFT_WARNING_S`] gives the drift message, whatever the jump.
+    ///
     /// `peer` is shown as it is when it is a free-text name of 1 to 64
     /// characters, by [`canonical::require_name`](crate::canonical::require_name),
     /// and by its length otherwise, as `(a name of N bytes, not shown)`
@@ -3727,7 +3755,18 @@ impl ClockDrift {
     pub fn message(&self, peer: &str) -> Option<String> {
         let s = self.last?;
         if s.saturating_abs() <= DRIFT_WARNING_S {
-            return None;
+            if self.jump <= DRIFT_JUMP_S {
+                return None;
+            }
+            let peer = shown_name(peer);
+            let jump = self.jump;
+            let bound = if jump == i64::MAX { " or more" } else { "" };
+            return Some(format!(
+                "clock jump against {peer}: the deviation moved {jump} seconds{bound} since the \
+                 previous observation and is now {s} seconds. Traffic continues as normal — the \
+                 clock is not load-bearing for the rotation (§6.7b) — but drift is rarely the \
+                 only thing that is wrong."
+            ));
         }
         let peer = shown_name(peer);
         let bound = match s {
@@ -3782,6 +3821,23 @@ mod clock_tests {
             k.observe(1020, 1000),
             Drift::Warning,
             "a jump of 20 s must warn even though 20 < 30"
+        );
+    }
+
+    #[test]
+    fn a_jump_alone_is_said_in_the_message() {
+        // 0.12.0: a jump within the threshold has a message of its own.
+        let mut k = ClockDrift::new();
+        k.observe(0, 0);
+        assert_eq!(k.observe(100, 120), Drift::Warning);
+        assert_eq!(
+            k.message("gateway").as_deref(),
+            Some(
+                "clock jump against gateway: the deviation moved 20 seconds since the previous \
+                 observation and is now -20 seconds. Traffic continues as normal — the clock is \
+                 not load-bearing for the rotation (§6.7b) — but drift is rarely the only thing \
+                 that is wrong."
+            )
         );
     }
 
@@ -5294,6 +5350,30 @@ mod bound_tests {
     }
 
     #[test]
+    fn a_directory_a_later_call_found_and_that_vanished_is_found_and_not_made_again() {
+        // 0.12.0: the announcer started before its directory was there; the
+        // call that found it took the hold, so `prepare` finds it gone.
+        let root = scratch("vanished-after-found");
+        let d = root.join("announcer");
+        let a = announcer(&d, &anchor(), None).unwrap();
+        std::fs::create_dir(&d).unwrap();
+        a.save_pending().unwrap();
+        std::fs::remove_dir(&d).unwrap();
+        let err = a.prepare(100).unwrap_err();
+        match &err {
+            TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(d.as_path())),
+            other => panic!("expected Io, got {other:?}"),
+        }
+        assert!(
+            err.to_string()
+                .contains("it is not there; nothing was written"),
+            "{err}"
+        );
+        assert!(!d.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_switch_that_fails_after_the_previous_key_file_says_what_is_in_place() {
         // 0.12.0: the material cannot be saved; the next call finishes.
         let d = scratch("switch-fails");
@@ -5625,6 +5705,41 @@ mod bound_tests {
                 .ends_with("and the rest in it were left, since nettls did not write them"),
             "{:?}",
             b.repaired()
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_removal_in_a_new_directory_no_promise_names_that_fails_lets_the_rest_go_on() {
+        // 0.12.0: a directory where `cert.pem` goes cannot be removed as a
+        // file; the key after it is removed all the same, and both are listed.
+        let d = scratch("unpromised-new-fails");
+        let anchor = anchor();
+        announcer(&d, &anchor, None).unwrap().prepare(100).unwrap();
+        std::fs::remove_file(d.join(PENDING_FILE)).unwrap();
+        let new_dir = d.join(NEW_DIR);
+        let cert = new_dir.join(crate::material::CERT_FILE);
+        let key = new_dir.join(crate::material::KEY_FILE);
+        std::fs::remove_file(&cert).unwrap();
+        std::fs::create_dir(&cert).unwrap();
+        let b = announcer(&d, &anchor, None).unwrap();
+        assert!(cert.is_dir());
+        assert!(!key.exists());
+        assert_eq!(b.repaired().len(), 2, "{:?}", b.repaired());
+        assert!(
+            b.repaired()[0].contains(&cert.display().to_string())
+                && b.repaired()[0].ends_with("no promise names it, so the start goes on"),
+            "{:?}",
+            b.repaired()
+        );
+        assert_eq!(
+            b.repaired()[1],
+            format!(
+                "removed {} from {}, which no promise names: it was never announced, or its \
+                 switch is already done",
+                key.display(),
+                new_dir.display()
+            )
         );
         let _ = std::fs::remove_dir_all(&d);
     }

@@ -1715,6 +1715,8 @@ with any missing parent, when it is not there, and `prepare` creates `new/` in i
 reached through a symbolic link. Any
 other write into a directory that is not there, as when it vanished while the announcer was
 running, is `Io` naming the directory, saying it is not there, and nothing is created *(0.12.0)*.
+So is `prepare` when `dir` was there at start, a later call found it there, or the first save made
+it, and it is gone now *(0.12.0)*.
 The material
 save, the previous-key save and `save_pending` each refuse content over the bound the file is read
 back with as `Params`, and write nothing *(0.12.0)*. The files in the table, the pair in `new/` and
@@ -1737,7 +1739,8 @@ the promise is handled, what nettls writes in a `new/` that no promise names is 
 in either form, their temp files and the old staging directory), and `new/` itself when nothing
 else is in it: it was never announced, as when `prepare` stopped before its promise was written,
 or its switch is already done. Anything else in `new/` is left, with `new/`. A removal that fails
-does not stop the start; it is listed, saying that the file is still there, or why it was left.
+does not stop the start or the removals after it; it is listed, saying that the file is still
+there, or why it was left.
 A start that fails does not make this removal; each repair it completed in `new/` before it failed is
 named in its error, after "; before this, " *(0.12.0)*. `repaired()` lists what the start repaired, one plain sentence each with the path: what was
 done, and why it was the only right answer: a temp file removed; a symbolic link where a temp
@@ -1867,8 +1870,11 @@ Pure diagnostics — clock drift steers nothing.
 (0 at the first): `Warning` when the deviation's size is over `DRIFT_WARNING_S` (30 s) or the jump
 is over `DRIFT_JUMP_S` (10 s); otherwise `Log` from `DRIFT_NORMAL_S` (5 s); otherwise `Normal`.
 `last()` is `None` before the first observation, and `max()` is the largest size seen, 0 before the
-first. `message` is `None` before the first observation and while the size of the last deviation is
-at most 30 seconds, so a jump alone gives `Warning` from `observe` and no message.
+first. `message` is `None` before the first observation, and when the last observation gave no
+`Warning`. When it gave `Warning` for its jump alone, the size of the deviation at most 30 seconds
+and the jump over 10, `message` says the jump *(0.12.0)*: `clock jump against <peer>: the deviation
+moved 20 seconds since the previous observation and is now -20 seconds.`, the rest of the text as
+for drift, with ` or more` after the jump when it is `i64::MAX`.
 
 `observe` takes any two times, and its arithmetic saturates *(0.12.0)*: a deviation beyond `i64`
 is kept as `i64::MAX` or `i64::MIN`, and its size, or a jump between two deviations, beyond `i64`

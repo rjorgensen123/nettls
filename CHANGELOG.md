@@ -18,6 +18,29 @@ must depend on that version; nothing nettls uses has changed since 0.10.0-rc4.
 aws-lc-rs 1.20.0. With rustls 0.23.49, `provider()` lists secp384r1 before
 X25519; the configs nettls builds keep the order of their transport policy.
 
+### Fixed — a directory the announcer found after its start is not made again *(2026-12-16)*
+
+An announcer started before its directory was there, where a later call
+found the directory and took the hold on it, answers `Io` at `prepare` when
+the directory is gone. It made a new directory, which nothing held.
+
+### Fixed — the removal of an unpromised `new/` goes on after a failure *(2026-12-16)*
+
+At a start, every file is tried even when one cannot be removed; each failure
+is listed by `repaired()`, and so is what was removed. The removal stopped at
+the first failure.
+
+### Changed — `ClockDrift::message` says an abrupt jump *(2026-12-16)*
+
+When `observe` gave `Warning` for a jump alone, with the deviation within
+30 seconds, `message` returns a text that names the jump, in Python too. It
+was `None`.
+
+### Changed — a random answer of the wrong length is `Random` *(2026-12-16)*
+
+Where the announcer draws a random delay, an answer from krypto that is not
+8 bytes is `TlsError::Random`. It was a panic that no input could reach.
+
 ## [0.12.0-rc3] — 2026-12-10
 
 *A third pre-release. A certificate can carry an ML-DSA-65 key, and that is the
