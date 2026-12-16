@@ -722,6 +722,10 @@ impl Announcer {
     /// error of that read is returned, naming the promise file *(0.12.0)*. A
     /// state that is not recognised is treated as before.
     ///
+    /// Without a password, a `material.locked` in the directory refuses the
+    /// start before the material is loaded, by
+    /// [`Announcer::refuse_locked_without_password`] *(0.12.0)*.
+    ///
     /// Returns `true` if a chain was restored, `false` if there is no
     /// previous-key file: we have never rolled, or the file is missing, and
     /// [`Announcer::restore_without_previous`] then reads the directory
@@ -797,6 +801,7 @@ impl Announcer {
         // the single truth about what we are running now. A switch that
         // stopped before it wrote the material is finished first, and what it
         // wrote is checked below as any material is.
+        self.refuse_locked_without_password()?;
         let (material, current_fp) = match self.load(&self.dir) {
             Ok(m) => {
                 let fp = to_hex(
@@ -888,8 +893,11 @@ impl Announcer {
     /// and is put into the resolver, and the answer is `true`. The 24-hour cap
     /// is not restored, since the time of the last switch stood in the file
     /// that is missing. Material that cannot be loaded is the load's own
-    /// error.
+    /// error. Without a password, a `material.locked` in the directory
+    /// refuses the start first, by
+    /// [`Announcer::refuse_locked_without_password`] *(0.12.0)*.
     fn restore_without_previous(&self) -> Result<bool, TlsError> {
+        self.refuse_locked_without_password()?;
         if self.no_material()? {
             return Ok(false);
         }
@@ -1159,6 +1167,33 @@ impl Announcer {
                     ),
                 });
             }
+        }
+        Ok(())
+    }
+
+    /// Refuses the start of an announcer without a password when
+    /// `material.locked` is in its directory *(0.12.0)*. Only an announcer
+    /// with a password writes that file, so the password setup has changed
+    /// since it was saved; the error is [`TlsError::Io`] naming the file, and
+    /// nothing is changed. A `material.locked` that is not a regular file, or
+    /// cannot be looked at, is the error `files::exists` gives. An announcer
+    /// with a password is not refused here.
+    fn refuse_locked_without_password(&self) -> Result<(), TlsError> {
+        if self.password.is_some() {
+            return Ok(());
+        }
+        let path = self.dir.join(Self::LOCKED_FILE);
+        if files::exists(&path)? {
+            return Err(TlsError::Io {
+                path: Some(path.clone()),
+                detail: format!(
+                    "the announcer's material is stored as {} but the announcer is configured \
+                     WITHOUT a password. The password setup has changed since it was saved; \
+                     nothing was changed. An operator must set the password setup back to what \
+                     it was",
+                    path.display()
+                ),
+            });
         }
         Ok(())
     }
@@ -2654,6 +2689,11 @@ impl Announcer {
     /// current another certificate than the previous, and the promise cannot
     /// be read, the start fails with the error of that read, naming the
     /// promise file *(0.12.0)*.
+    ///
+    /// An announcer without a password that finds `material.locked` in `dir`
+    /// is refused with [`TlsError::Io`] naming that file, and nothing is
+    /// changed *(0.12.0)*: only an announcer with a password writes it, so the
+    /// password setup has changed since it was saved.
     ///
     /// Before anything is read, what an interrupted write left in `dir` and
     /// `new/` is settled *(0.12.0)*: temp files are removed, and `cert.tmp`
@@ -6529,6 +6569,35 @@ mod bound_tests {
         // With the password setup set back, the file is read and the start goes on.
         let b = announcer(&d, &anchor, Some("secret")).unwrap();
         assert_switched(&b, &d, &anchor, &new_fp);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn locked_material_without_a_password_is_io_for_it_and_changes_nothing() {
+        // 0.12.0: with the previous-key file gone, the start does not fall
+        // back on the anchor.
+        let d = scratch("locked-material-without-password");
+        let anchor = anchor();
+        stop_switch_after_previous_key(&d, &anchor, Some("secret"));
+        drop(announcer(&d, &anchor, Some("secret")).unwrap());
+        let locked = d.join(Announcer::LOCKED_FILE);
+        assert!(locked.exists(), "the switch wrote no material.locked");
+        std::fs::remove_file(d.join(Announcer::PREVIOUS_LOCKED_FILE)).unwrap();
+        let before = files(&d);
+
+        let err = refused(announcer(&d, &anchor, None));
+        match &err {
+            TlsError::Io { path, .. } => assert_eq!(path.as_deref(), Some(locked.as_path())),
+            other => panic!("expected Io, got {other:?}"),
+        }
+        assert!(
+            err.to_string().contains(
+                "is configured WITHOUT a password. The password setup has changed since it was \
+                 saved; nothing was changed"
+            ),
+            "{err}"
+        );
+        assert_eq!(files(&d), before, "something on disk changed");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

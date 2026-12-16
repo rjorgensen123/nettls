@@ -1676,7 +1676,9 @@ the start succeeds once the cause is gone. When the pair is missing in the form 
 but there in the other form, as after a change of the password setup, the start is `Io` naming
 that file, saying the password setup has changed, the promise stands and nothing was changed
 *(0.12.0)*. One while it finishes a stopped switch is passed through as the load gives
-it *(0.12.0)*. It
+it *(0.12.0)*. A start without a password that finds `material.locked` in `dir` is `Io` naming that
+file, saying the password setup has changed and nothing was changed: only an announcer with a
+password writes it *(0.12.0)*. It
 checks the announcer's `name`, which must be a component name, and the fingerprints in `anchor`
 (`current`, and `previous` when there is one), which must be 64 lowercase hex characters, first,
 before the password and before anything on disk is read or written; a value outside its rule is

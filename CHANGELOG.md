@@ -77,6 +77,12 @@ input and an equal `rust-version` in the two manifests are tested.
 process than the one the announcer was made in, as the calls that change it
 do. They answered from the copy's memory before.
 
+### ⚠ Fixed — an announcer without a password refuses `material.locked` in its directory *(2026-12-16)*
+
+Only an announcer with a password writes that file, so the start is `Io`
+naming it and saying that the password setup has changed. It went on with
+the anchor when the previous-key file was missing.
+
 ## [0.12.0-rc3] — 2026-12-10
 
 *A third pre-release. A certificate can carry an ML-DSA-65 key, and that is the
