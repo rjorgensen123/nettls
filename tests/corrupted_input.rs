@@ -313,7 +313,8 @@ fn a_corrupted_envelope_never_panics() {
 
 /// Before `unlock` derives a key from the password, it checks that the file
 /// holds the 8-byte header and the 32-byte salt, that it starts with the
-/// header, and that it is no longer than krypto's largest blob allows. The test
+/// header, that it is no longer than krypto's largest blob allows, and that
+/// krypto reads the content after the salt as a blob. The test
 /// touches the first two: replacements, insertions and repeated slices fall in
 /// the header, and cuts in the first 40 bytes. An instance that would still
 /// pass both is not handed to `unlock`, so no key is derived from a corrupted

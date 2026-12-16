@@ -123,9 +123,10 @@ fn lock_held(
 /// *(0.12.0)* A password over `krypto::password::MAX_PASSWORD_BYTES` is
 /// [`TlsError::Params`], checked first. A file longer than header, salt and
 /// krypto's largest blob is [`TlsError::Envelope`], refused before a key is
-/// derived from the password; so is a blob that is not a krypto blob, and
-/// content krypto refuses as too large once unlocked. Unlocked content that
-/// cannot be held in locked memory is [`TlsError::LockedMemory`].
+/// derived from the password; so is a blob that is not a krypto blob. Content
+/// krypto refuses as too large once unlocked is [`TlsError::Envelope`] too.
+/// Unlocked content that cannot be held in locked memory is
+/// [`TlsError::LockedMemory`].
 pub fn unlock(password: &SecretString, file: &[u8]) -> Result<SecretBuf, TlsError> {
     check_password_len(password)?;
     check_locked_file(file)?;
@@ -138,6 +139,15 @@ pub fn unlock(password: &SecretString, file: &[u8]) -> Result<SecretBuf, TlsErro
         krypto::Error::Hardening(_) | krypto::Error::LockedMemory(_) => {
             TlsError::not_held("the unlocked content", e)
         }
+        _ => blob_not_accepted(e),
+    })
+}
+
+/// A blob krypto refuses, as [`unlock`] and [`check_locked_file`] report it:
+/// `Format`, not a krypto blob, is [`TlsError::Envelope`] with krypto's text;
+/// any other refusal is [`TlsError::ProofInvalid`] *(0.12.0)*.
+fn blob_not_accepted(e: krypto::Error) -> TlsError {
+    match e {
         krypto::Error::Format(_) => {
             TlsError::Envelope(format!("the locked file was not accepted: {e}"))
         }
@@ -146,15 +156,18 @@ pub fn unlock(password: &SecretString, file: &[u8]) -> Result<SecretBuf, TlsErro
              (We store no verification hash, so this is the AEAD speaking up.)"
                 .into(),
         ),
-    })
+    }
 }
 
 /// Refuses a locked file [`unlock`] refuses before it uses the password, with
 /// the same [`TlsError::Envelope`] it gives, in the same order: too short for
 /// the header and the salt, a header that is not nettls's, and longer than the
-/// header, the salt and krypto's largest blob *(0.12.0)*. A caller can check
-/// the file before it holds the password in locked memory; [`unlock`] calls
-/// it.
+/// header, the salt and krypto's largest blob *(0.12.0)*. Then krypto reads the
+/// header of the blob after the salt, without a key: a content that is not a
+/// krypto blob is [`TlsError::Envelope`], and a blob header krypto refuses
+/// otherwise is [`TlsError::ProofInvalid`], as [`unlock`] gives them, before a
+/// key is derived from the password *(0.12.0)*. A caller can check the file
+/// before it holds the password in locked memory; [`unlock`] calls it.
 pub fn check_locked_file(file: &[u8]) -> Result<(), TlsError> {
     if file.len() < MAGIC.len() + SALT_LEN {
         return Err(TlsError::Envelope(
@@ -175,6 +188,7 @@ pub fn check_locked_file(file: &[u8]) -> Result<(), TlsError> {
             file.len()
         )));
     }
+    krypto::blob_key_id(&file[MAGIC.len() + SALT_LEN..]).map_err(blob_not_accepted)?;
     Ok(())
 }
 
@@ -378,6 +392,17 @@ pub(crate) mod tests {
         let text = format!("{err}");
         assert!(text.contains("the locked file was not accepted"), "{text}");
         assert!(text.contains("FAFN"), "{text}");
+    }
+
+    #[test]
+    fn a_blob_that_is_not_a_krypto_blob_is_refused_without_a_password() {
+        // 0.12.0: `check_locked_file` takes no password, so the refusal comes
+        // before a key is derived from it; the answer is the one `unlock` gives.
+        let file = framed(b"not a krypto blob");
+        let err = check_locked_file(&file).unwrap_err();
+        assert!(matches!(err, TlsError::Envelope(_)), "{err:?}");
+        let from_unlock = unlock(&pw("secret"), &file).unwrap_err();
+        assert_eq!(format!("{err}"), format!("{from_unlock}"));
     }
 
     /// The locked file the child run of `unlock_under_a_low_memlock_limit`

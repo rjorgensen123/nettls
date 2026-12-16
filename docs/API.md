@@ -2429,9 +2429,11 @@ large after opening, is `Envelope`.
 over `krypto::MAX_DATA_BYTES`, and `check_locked_file` the `Envelope` that `unlock` gives, in the
 same order, for a file too short for the header and the salt, without nettls's header, or too
 long, both without a password: a caller can refuse such an input before it holds the password in
-locked memory. `lock`, `lock_with` and `unlock` make the same checks themselves, after the
-password's length. A blob after the header that is not a krypto blob is found only once the key
-has been derived from the password.
+locked memory. `check_locked_file` then has krypto read the header of the blob after the salt,
+without a key, and gives what `unlock` gives for it: `Envelope` for a content that is not a krypto
+blob, `ProofInvalid` for a blob header krypto refuses otherwise. `lock`, `lock_with` and `unlock`
+make the same checks themselves, after the password's length, so a content that is not a krypto
+blob is refused before a key is derived from the password.
 
 ---
 
@@ -2924,7 +2926,7 @@ before it takes anything *(0.12.0)*.
 | | Rust | Python |
 |---|---|---|
 | Private keys the crate holds (`TlsMaterial`, `Announcer`, `RecipientKey`) | `Announcer` and `RecipientKey`: in krypto's locked memory, kept out of core dumps on Linux, wiped on drop. `TlsMaterial`: rustls' `PrivateKeyDer` in `Zeroizing`, wiped on drop, ordinary heap, not locked; rustls holds its own parsed copy for as long as a config or resolver built from it lives, the resolver an `Announcer` switches included | The same: the objects hold Rust memory |
-| What goes in | `SecretBuf`, `SecretString` | Copied in. The `bytes` or `str` passed stays as Python keeps it, neither locked nor wiped. A key given inside a tuple (`Announcement.new`, `OwnMaterial(…)`) passes through an ordinary buffer made by PyO3, which is wiped as the key is taken into locked memory *(0.12.0)*. It is not wiped when the call is refused before that because an argument cannot be converted, and any other copy PyO3 makes while converting is not nettls's to wipe. `lockbox.lock`, `lock_with` and `unlock` check the password's length, then the plaintext or the file with the Rust `lockbox::check_plaintext` or `check_locked_file`, and only then take the password into locked memory: a plaintext over the bound is `ParamsError`, and a file too short for the header and the salt, without nettls's header, or too long is `EnvelopeError`, as from Rust, also when memory cannot be locked; memory that cannot be locked for the password is `LockedMemoryError`, also for a file with nettls's header whose blob is not a krypto blob, since that is found only after the password is held and the key derived *(0.12.0)* |
+| What goes in | `SecretBuf`, `SecretString` | Copied in. The `bytes` or `str` passed stays as Python keeps it, neither locked nor wiped. A key given inside a tuple (`Announcement.new`, `OwnMaterial(…)`) passes through an ordinary buffer made by PyO3, which is wiped as the key is taken into locked memory *(0.12.0)*. It is not wiped when the call is refused before that because an argument cannot be converted, and any other copy PyO3 makes while converting is not nettls's to wipe. `lockbox.lock`, `lock_with` and `unlock` check the password's length, then the plaintext or the file with the Rust `lockbox::check_plaintext` or `check_locked_file`, and only then take the password into locked memory: a plaintext over the bound is `ParamsError`, and a file too short for the header and the salt, without nettls's header, too long, or whose content after the salt is not a krypto blob is `EnvelopeError`, as from Rust, also when memory cannot be locked; memory that cannot be locked for the password is `LockedMemoryError` *(0.12.0)* |
 | What comes out | `SecretBuf` | `bytes`: a copy Python holds, neither locked nor wiped |
 | Locked memory | Counted against `RLIMIT_MEMLOCK` of the process | The same, in the Python process |
 | `fork` | The child's copies of locked pages are not locked | The same |

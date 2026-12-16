@@ -3,9 +3,10 @@
 //! without the GIL.
 //!
 //! Each call checks the password's length, then the plaintext's size or the
-//! locked file's length and header with nettls's own check, before it holds
-//! the password in locked memory, so such an input is refused as from Rust
-//! also when locked memory cannot be had (0.12.0).
+//! locked file's length, its header and the header of the krypto blob after
+//! the salt with nettls's own check, before it holds the password in locked
+//! memory, so such an input is refused as from Rust also when locked memory
+//! cannot be had (0.12.0).
 
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyModule};

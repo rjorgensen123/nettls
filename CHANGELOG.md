@@ -83,6 +83,12 @@ Only an announcer with a password writes that file, so the start is `Io`
 naming it and saying that the password setup has changed. It went on with
 the anchor when the previous-key file was missing.
 
+### Changed — a locked file that holds no krypto blob is refused before a key is derived *(2026-12-16)*
+
+`check_locked_file`, and `unlock` through it, lets krypto read the header of
+the blob without a key. `unlock` answers as before; the answer now comes
+before the key is derived from the password.
+
 ## [0.12.0-rc3] — 2026-12-10
 
 *A third pre-release. A certificate can carry an ML-DSA-65 key, and that is the
